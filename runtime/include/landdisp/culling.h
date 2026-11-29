@@ -258,7 +258,10 @@ u32 atomic_world_sphere(P& p, u32 atomic) {
             const float t = p.rf(atomic + A::kRecipTime) * p.rf(atomic + A::kPosition);
             const u32 s0 = sphere_of(start), s1 = sphere_of(end);
             const float r0 = p.rf(s0 + 12u);
-            p.wf(atomic + A::kLocalSphere + 12u, fmadds(t, p.rf(s1 + 12u) - r0, r0));
+            if constexpr (M == Mutation::SphereBlendUnfused)
+                p.wf(atomic + A::kLocalSphere + 12u, t * (p.rf(s1 + 12u) - r0) + r0);
+            else
+                p.wf(atomic + A::kLocalSphere + 12u, fmadds(t, p.rf(s1 + 12u) - r0, r0));
             for (u32 a = 0; a < 3u; ++a) p.wf(atomic + A::kLocalSphere + 4u * a, p.rf(s1 + 4u * a) - p.rf(s0 + 4u * a));
             for (u32 a = 0; a < 3u; ++a) p.wf(atomic + A::kLocalSphere + 4u * a, p.rf(atomic + A::kLocalSphere + 4u * a) * t);
             for (u32 a = 0; a < 3u; ++a)
@@ -293,12 +296,7 @@ u32 atomic_world_sphere(P& p, u32 atomic) {
             };
             const float right = len2(0x00u), up = len2(0x10u), at = len2(0x20u);
             const float up_or_at = up >= at ? up : at;
-            float largest;
-            if constexpr (M == Mutation::SphereRadiusStrictMax) {
-                largest = right > up_or_at ? right : up_or_at;
-            } else {
-                largest = right >= up_or_at ? right : up_or_at;
-            }
+            const float largest = right >= up_or_at ? right : up_or_at;
             p.wf(atomic + A::kWorldSphere + 12u, p.rf(atomic + A::kLocalSphere + 12u) * rw_sqrt(p, largest));
         }
         p.w8(atomic + A::kPrivate, static_cast<u8>(p.r8(atomic + A::kPrivate) & 0xFEu));
@@ -453,21 +451,22 @@ void camera_update_z(P& p, u32 camera) {
         n = p.rf(camera + L::camera::kNear);
     } else {
         const float one = p.rf(L::kCameraOne);
-        f = one / p.rf(camera + L::camera::kFar);
-        n = one / p.rf(camera + L::camera::kNear);
+        f = gk_div(one, p.rf(camera + L::camera::kFar));
+        n = gk_div(one, p.rf(camera + L::camera::kNear));
     }
-    const float range = z_far - z_near;
-    const float diff = f - n;
-    const float sum = f + n;
-    const float eps = p.rf(L::kCameraZEpsilon) * range;
-    z_far = z_far - eps;
-    z_near = z_near + eps;
-    const float span = z_far - z_near;
-    const float total = z_far + z_near;
-    const float scale = span / diff;
+    // generated NaNs (0 / 0, inf - inf from zero or infinite planes) take the Gekko's default NaN
+    const float range = gk_sub(z_far, z_near);
+    const float diff = gk_sub(f, n);
+    const float sum = gk_add(f, n);
+    const float eps = gk_mul(p.rf(L::kCameraZEpsilon), range);
+    z_far = gk_sub(z_far, eps);
+    z_near = gk_add(z_near, eps);
+    const float span = gk_sub(z_far, z_near);
+    const float total = gk_add(z_far, z_near);
+    const float scale = gk_div(span, diff);
     const float shift_twice = M == Mutation::SetterZShiftSign ? std::fmaf(-scale, sum, total) : fnmsubs(scale, sum, total);
     p.wf(camera + L::camera::kZScale, scale);
-    p.wf(camera + L::camera::kZShift, p.rf(L::kCameraHalf) * shift_twice);
+    p.wf(camera + L::camera::kZShift, gk_mul(p.rf(L::kCameraHalf), shift_twice));
 }
 
 /// RwCameraSetFarClipPlane 0x8048665C. The guest far plane: written ONLY by the game (camera manager, TFogSet, events -
@@ -497,8 +496,8 @@ u32 camera_set_view_window(P& p, u32 camera, u32 window) {
     p.w32(camera + L::camera::kViewWindow + 0u, p.r32(window + 0u));
     p.w32(camera + L::camera::kViewWindow + 4u, p.r32(window + 4u));
     const float one = p.rf(L::kCameraOne);
-    p.wf(camera + L::camera::kRecipViewWindow + 0u, one / p.rf(camera + L::camera::kViewWindow + 0u));
-    p.wf(camera + L::camera::kRecipViewWindow + 4u, one / p.rf(camera + L::camera::kViewWindow + 4u));
+    p.wf(camera + L::camera::kRecipViewWindow + 0u, gk_div(one, p.rf(camera + L::camera::kViewWindow + 0u)));
+    p.wf(camera + L::camera::kRecipViewWindow + 4u, gk_div(one, p.rf(camera + L::camera::kViewWindow + 4u)));
     const u32 frame = p.r32(camera + L::camera::kFrame);
     if (frame != 0) frame_update_objects(p, frame);
     return camera;

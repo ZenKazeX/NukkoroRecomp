@@ -15,15 +15,16 @@
 
 namespace landdisp {
 
-/// The coefficient rule of 0x800390A0: scale x coefficient (fmuls), NaN and negatives -> 0, above 1 -> 1.
+/// The coefficient rule of 0x800390A0: scale x coefficient (fmuls), below 0 -> 0, above 1 -> 1; a NaN passes through
+/// unchanged (fcmpo + bge / ble: an unordered compare takes both "keep" branches).
 template <Mutation M = Mutation::None>
 inline float env_map_clamp(float scaled, float zero, float one) {
     if constexpr (M == Mutation::EnvClampNaNToOne) {
         if (std::isnan(scaled)) return one;
     }
     float v = scaled;
-    if (!(v >= zero)) v = zero;
-    if (!(v <= one)) v = one;
+    if (v < zero) v = zero;
+    if (v > one) v = one;
     return v;
 }
 
@@ -35,7 +36,7 @@ u32 material_env_map_scale(P& p, u32 material) {
     if (p.call(L::fn::kMatFXGetEffects, {material}) != 2u || !p.ok()) return material;
     p.call(L::fn::kMatFXGetEnvCoefficient, {material});
     if (!p.ok()) return material;
-    const float scaled = p.rf(L::kEnvMapScale) * p.f1();
+    const float scaled = gk_mul(p.rf(L::kEnvMapScale), p.f1());
     p.call_f(L::fn::kMatFXSetEnvCoefficient, {material}, env_map_clamp<M>(scaled, p.rf(L::kFloatZero), p.rf(L::kFloatOne)));
     return material;
 }

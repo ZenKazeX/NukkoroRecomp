@@ -542,6 +542,15 @@ Compare suite_test_sphere(const char* dol, bool verbose) {
             if (p.pick(300) == 0) v = p.pick(2) ? INFINITY : std::bit_cast<float>(0xFFC00001u);
             p.both.wf(sphere + 4u * w, v);
         }
+        if (p.pick(3) == 0) {
+            // a sphere exactly on a plane's boundary: radius = |the fused distance to plane k| (the original keeps a
+            // sphere at d == r; an unfused distance differs from the fused one in the last bits)
+            const u32 pl = cam + L::camera::kPlanes + p.pick(6) * L::camera::kPlaneStride;
+            const auto rf = [&p](u32 a) { return std::bit_cast<float>(p.A.m().read32(a)); };
+            const float d = ld::plane_dot(rf(sphere), rf(sphere + 4u), rf(sphere + 8u), rf(pl), rf(pl + 4u), rf(pl + 8u)) -
+                            rf(pl + 12u);
+            if (std::isfinite(d)) p.both.wf(sphere + 12u, std::fabs(d));
+        }
         p.A.g.call(kTestSphere.entry, {cam, sphere});
         u32 native = 0;
         run_native(p, [&](MemPort& port) { native = ld::frustum_test_sphere<M>(port, cam, sphere); });
@@ -1168,7 +1177,7 @@ int main(int argc, char** argv) {
         nc &= negative<Mutation::WalkFloatCompare>(dol, suite_world_sync<Mutation::WalkFloatCompare>, "WalkFloatCompare");
         nc &= negative<Mutation::WalkGrowBy49>(dol, suite_world_sync<Mutation::WalkGrowBy49>, "WalkGrowBy49");
         nc &= negative<Mutation::WalkOrderInverted>(dol, suite_world_sync<Mutation::WalkOrderInverted>, "WalkOrderInverted");
-        nc &= negative<Mutation::SphereRadiusStrictMax>(dol, suite_sphere<Mutation::SphereRadiusStrictMax>, "SphereRadiusStrictMax");
+        nc &= negative<Mutation::SphereBlendUnfused>(dol, suite_sphere<Mutation::SphereBlendUnfused>, "SphereBlendUnfused");
         nc &= negative<Mutation::SphereIgnoreOrthonormal>(dol, suite_sphere<Mutation::SphereIgnoreOrthonormal>, "SphereIgnoreOrthonormal");
         nc &= negative<Mutation::LoopStampVisibleOnly>(dol, suite_world_pass<Mutation::LoopStampVisibleOnly>, "LoopStampVisibleOnly");
         nc &= negative<Mutation::BeginNoRenderFrame>(dol, suite_world_pass<Mutation::BeginNoRenderFrame>, "BeginNoRenderFrame");

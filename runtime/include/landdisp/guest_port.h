@@ -30,6 +30,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 
 namespace landdisp {
 using gekko::s16;
@@ -38,10 +39,26 @@ using gekko::u16;
 using gekko::u32;
 using gekko::u8;
 
+/// The Gekko's default NaN: an operation whose inputs are not NaN but whose result is (0 / 0, inf - inf, inf x 0)
+/// gives 0x7FC00000 on the Gekko and 0xFFC00000 on x86. A NaN INPUT propagates alike on both (the first NaN operand,
+/// quieted). gk() applies the Gekko's rule to a result whose inputs were all numbers.
+inline float gekko_default_nan(float r) { return std::isnan(r) ? std::bit_cast<float>(0x7FC00000u) : r; }
+inline float gk_sub(float a, float b) { const float r = a - b; return std::isnan(a) || std::isnan(b) ? r : gekko_default_nan(r); }
+inline float gk_add(float a, float b) { const float r = a + b; return std::isnan(a) || std::isnan(b) ? r : gekko_default_nan(r); }
+inline float gk_mul(float a, float b) { const float r = a * b; return std::isnan(a) || std::isnan(b) ? r : gekko_default_nan(r); }
+inline float gk_div(float a, float b) { const float r = a / b; return std::isnan(a) || std::isnan(b) ? r : gekko_default_nan(r); }
+
 /// fmadds a * c + b, one rounding.
 inline float fmadds(float a, float c, float b) { return std::fmaf(a, c, b); }
 /// fnmsubs -(a * c - b), one rounding; the negation keeps the zero sign the Gekko gives (-(+0) = -0).
-inline float fnmsubs(float a, float c, float b) { return -std::fmaf(a, c, -b); }
+inline float fnmsubs(float a, float c, float b) {
+    // PowerPC: the negation does not touch NaNs: a NaN operand propagates as is (frA, frB, frC priority, quieted),
+    // a generated NaN is the positive default
+    for (const float v : {a, b, c})
+        if (std::isnan(v)) return std::bit_cast<float>(std::bit_cast<u32>(v) | 0x00400000u);
+    const float r = std::fmaf(a, c, -b);
+    return std::isnan(r) ? std::bit_cast<float>(0x7FC00000u) : -r;
+}
 /// RenderWare's plane dot as the originals form it: z * n.z + (x * n.x + y * n.y), fused (0x80486718, 0x804626A8).
 inline float plane_dot(float x, float y, float z, float nx, float ny, float nz) {
     return fmadds(z, nz, fmadds(x, nx, y * ny));
@@ -69,7 +86,7 @@ enum class Mutation : int {
     WalkFloatCompare,             // 0x804626A8: reject on d > 0.0f (original: the bits as int32 > 0)
     WalkGrowBy49,                 // 0x804626A8: sector array grows by 49
     WalkOrderInverted,            // 0x804626A8: front-to-back / back-to-front swapped
-    SphereRadiusStrictMax,        // 0x80457720: right > max(up, at) picks right (original: >=)
+    SphereBlendUnfused,           // 0x80457720: the morph radius blend rounded per operation (original: fmadds)
     SphereIgnoreOrthonormal,      // 0x80457720: radius scaled even when the LTM type is orthonormal
     LoopStampVisibleOnly,         // 0x804603E0: only accepted atomics are stamped
     BeginNoRenderFrame,           // 0x80461B6C: renderFrame not incremented

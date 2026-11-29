@@ -77,15 +77,20 @@ band = farther walk - listed; (5) guest memory (objects and heap) is unchanged b
 
 **Negative controls** (`landdisp::Mutation`; each must be detected or the test fails): the sphere test rejecting at
 `d >= r` and computing its dot product unfused; the walk rejecting on `d > 0.0f` instead of the bits as int32, growing by
-49, inverting the render order; the sphere radius picking `right > max` instead of `>=` and ignoring the orthonormal
-type; the sector loop stamping only accepted atomics; the begin hook not incrementing renderFrame; RemoveCamera keeping
+49, inverting the render order; the morph radius blend unfused and the radius ignoring the orthonormal type; the sector loop stamping only accepted atomics; the begin hook not incrementing renderFrame; RemoveCamera keeping
 the count; the setters' fnmsubs written as `fma(-a, c, b)` (zero sign); the punch recipe setting Z test before Z write;
-the layer draw querying the mask with mode 0; the env-map clamp sending NaN to 1; the flip-book time by `fmod`.
+the layer draw querying the mask with mode 0; the env-map clamp sending NaN to 1; the flip-book time by `fmod`. (A first candidate, `right > max` instead of `>=` in the radius,
+was dropped: equal values give the same radius, so it is not a different function. The two sphere-test controls are
+found by the cases that put a sphere exactly on a plane's fused distance.)
 
-Floating point: no contraction (`/fp:precise`; `-ffp-contract=off` elsewhere); fmadds / fnmsubs are `std::fmaf` with
-the Gekko's sign rule (`guest_port.h`). One hardware difference stays outside every domain: a NaN the arithmetic
-GENERATES (inf - inf, inf x 0) is 0x7FC00000 on the Gekko and 0xFFC00000 on x86, and the walk decides on the sign of a
-distance's bits; it needs infinite plane normals or boxes, which neither frustum builder nor the world reader produce.
+Floating point: no contraction (`/fp:precise`; `-ffp-contract=off` elsewhere); fmadds / fnmsubs are `std::fmaf`
+(`guest_port.h`). NaNs: a NaN the arithmetic GENERATES (0 / 0, inf - inf, inf x 0) is 0x7FC00000 on the Gekko and
+0xFFC00000 on x86. Where such a value is STORED or passed on (the setters' zScale / zShift / reciprocal window, the
+env-map coefficient) the native code applies the Gekko's rule (`gk_sub` / `gk_add` / `gk_mul` / `gk_div`; fnmsubs leaves
+a NaN's sign alone, as PowerPC specifies). The first run found both cases (setters with near / far 0, coefficient 0 x
+inf). In the sector walk, which decides on the sign of a distance's bits, a generated NaN needs infinite plane normals or
+boxes, which neither frustum builder nor the world reader produce; that stays outside the domain (NaN / inf appear only
+as input distances).
 
 Results of the run: section 6.
 
@@ -159,13 +164,19 @@ Seams with other pieces (guest calls today, interfaces named in `guest_layout.h`
   what can run on the game's memory. Not duplicated: the frustum build itself (rwcore's).
 - **MatFX** (rw-merged `rw-matfx`): 0x804A3334 / 0x804A39F8 / 0x804A38D8 are guest calls.
 
-## 6. Results
+## 6. Results (2026-11-29, tests tree `.build	ests`, MSVC 19.52, Release, through the machine coordinator)
 
-See section 7 of this file after the run (filled in by the run below).
+`landdisp_tests H:/ShadowTheHedgehogDiskGC_Extract/game/sys/main.dol`: **PASS**. All 11 suites without a mismatch (counts
+in section 2); host band over the 750 realistic cases: 1,587 listed sectors, 3,009 band sectors, 711 band atomics at
+4 x the guest far; the host walk equals the original's list in all 1,500 cases; guest memory unchanged by the host
+functions. All 15 negative controls detected (between 58 and 2,923 mismatching cases each).
 
-## 7. Run record
+The first run failed in two suites, both fixed in the native code (not in the expectations): the setters stored x86's
+default NaN where the Gekko stores 0x7FC00000 (near = far = 0 etc.), and 0x800390A0 passes a NaN coefficient through
+(corrected reading, section 8). Two controls (`d >= r`, unfused dot) were undetected until cases with a sphere exactly
+at a plane's fused distance were added; a third (`right > max`) turned out equivalent and was replaced.
 
-(pending)
+Not run: the tape gate and A/B timing (nothing is installed, section 3).
 
 ## 8. Corrections to the RE record
 
@@ -182,4 +193,6 @@ See section 7 of this file after the run (filled in by the run below).
   every other value, including invalid ones, takes the reciprocal path.
 - 04 section 4.5: RwCameraForAllSectorsInFrustum loops while its count is non-zero (a negative count would run ~2^32
   times); the count and the array pointer are read once.
+- 04 section 4.9: 0x800390A0's clamp lets a NaN coefficient through unchanged (fcmpo, then bge / ble: an unordered
+  compare takes both "keep" branches); "clamp(0.45 x coef, 0, 1)" holds only for numbers. Found by the oracle's first run.
 - 04 section 4.9: 0x8004F0FC takes the cutscene clock when it is >= 0.0 (a NaN clock selects the set's own clock).
