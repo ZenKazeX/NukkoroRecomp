@@ -1,7 +1,9 @@
 // SCAFFOLDING (R2): RwRenderStateSet / Get, the alpha-test entries and the texture LOD entries of the GameCube driver, natively - deleted by R5: the render tree's lift sets draw state on the renderer directly
+#include <cstdio>
 #include <cstring>
 
 #include "gekko/cpu.h"
+#include "gekko/game_memory_end.h"
 #include "rw_driver.h"
 
 // Every case transcribes the driver's own code (RwRenderStateSet 0x80498954 with its table 0x8056FAD4,
@@ -203,6 +205,10 @@ u32 RwDriver::render_state_get(Cpu& c, u32 state, u32 out) {
     case kFogEnable:
         return put(states_.fog_enable);
     case kFogColour:
+        // Its only caller is TFogSet's exec at 0x8016A9B4, after its gates (data ready, no event freeze) and after
+        // 0x8016A788 chose the active entries: E5 takes its step here, reading only.
+        if (e5_on_)
+            e5_step(c);
         return put(states_.fog_colour);
     case kFogType:
         return put(states_.fog_type);
@@ -317,7 +323,112 @@ shadow::render::Recipe RwDriver::recipe() const {
                                           static_cast<float>(fog & 0xFFu) / 255.0f,
                                           static_cast<float>(fog >> 24) / 255.0f};
     r.alpha_cutoff = 0.0f;
+    if (fog_e5_)
+        far_fog(r);
     return r;
+}
+
+// ---- Far World / erratum E5: the stage fog as the renderer draws it (far_world/haze.h) -----------------------------
+
+namespace {
+
+// TFogSet (vtable 0x8052C84C, task +0x2C its first-ready flag) and its static fog manager (getter 0x8016A8AC:
+// +0 state, +4 the .fog data, 24 entries of 0x28 bytes); the game state's stage id (0x8057E760 + 0xA8).
+constexpr u32 kTFogSetVtable =
+    0x8052C84Cu;  // liveness-roots: value-only
+constexpr u32 kFogManager =
+    0x80581230u;  // liveness-roots: value-only
+constexpr u32 kTaskVtable = 0x18u, kFogSetFirst = 0x2Cu;
+constexpr u32 kFogManagerData = 0x04u, kFogEntrySize = 0x28u;
+constexpr u32 kActiveFlagsOnStack = 0x10u;  // 0x8016A96C: addi r4, r1, 0x10 (the flags 0x8016A788 fills)
+constexpr u32 kStageId = 0xA8u;             // kSystemObject + 0xA8 (FogMgr_BuildPath 0x8016A5E4)
+
+bool guest_word_address(u32 address) {
+    return address >= 0x80000000u && address < gekko::game_memory_end() && (address & 3u) == 0u;
+}
+
+}  // namespace
+
+void RwDriver::e5_step(Cpu& c) {
+    const u32 task = c.gpr[23];  // 0x8016A944: mr r23, r3 (the task the walker runs)
+    if (!guest_word_address(task) || c.mem_read32(task + kTaskVtable) != kTFogSetVtable)
+        return;
+    const u32 data = c.mem_read32(kFogManager + kFogManagerData);
+    if (!guest_word_address(data))
+        return;
+    far_world::FogEntry entries[far_world::kFogEntries];
+    std::uint8_t active[far_world::kFogEntries];
+    const u32 flags = c.gpr[1] + kActiveFlagsOnStack;
+    for (u32 i = 0; i < far_world::kFogEntries; ++i) {
+        const u32 e = data + i * kFogEntrySize;
+        far_world::FogEntry& f = entries[i];
+        for (u32 k = 0; k < 4u; ++k)
+            f.mask[k] = c.mem_read32(e + 4u * k);
+        f.near_plane = read_f32(c, e + 0x10u);
+        f.far_plane = read_f32(c, e + 0x14u);
+        f.on = c.mem_read32(e + 0x18u);
+        f.start = read_f32(c, e + 0x1Cu);
+        f.end = read_f32(c, e + 0x20u);
+        f.b = c.mem_read8(e + 0x24u);
+        f.g = c.mem_read8(e + 0x25u);
+        f.r = c.mem_read8(e + 0x26u);
+        active[i] = c.mem_read8(flags + i);
+    }
+    if (task != e5_task_) {
+        e5_.reset();  // a new TFogSet: a new stage (or the same one built again)
+        e5_task_ = task;
+    }
+    const bool first = c.mem_read8(task + kFogSetFirst) != 0u;
+    e5_.step(entries, active, first);
+    e5_stage_ = c.mem_read32(layout::kSystemObject + kStageId);
+    e5_valid_ = true;
+    const u32 camera = c.mem_read32(layout::kInStageCameraHolder);
+    if (camera != 0u)
+        e5_fog_start_ = read_f32(c, camera + layout::kCameraFogPlane);
+    if (e5_logged_task_ != task && e5_.has_colour()) {
+        e5_logged_task_ = task;
+        std::fprintf(stderr,
+                     "[far-world] E5 stage %u: fog colour (%.1f, %.1f, %.1f) end %.1f at step %llu (guest word %08X)\n",
+                     e5_stage_, static_cast<double>(e5_.red()), static_cast<double>(e5_.green()),
+                     static_cast<double>(e5_.blue()), static_cast<double>(e5_.end()),
+                     static_cast<unsigned long long>(e5_.steps()), states_.fog_colour);
+    }
+}
+
+// E5's state belongs to the stage running now only while its TFogSet is alive (the task's vtable word still the
+// TFogSet's: the destructor resets it) in the same stage; otherwise the guest's own values are drawn.
+void RwDriver::e5_refresh(Cpu& c) {
+    if (!e5_on_)
+        return;
+    e5_valid_ = e5_task_ != 0u && guest_word_address(e5_task_) &&
+                c.mem_read32(e5_task_ + kTaskVtable) == kTFogSetVtable &&
+                c.mem_read32(layout::kSystemObject + kStageId) == e5_stage_;
+}
+
+// A draw the guest fogs (FOGENABLE, the layer flags and the land's +0x1809 decide that, as in the original): E5's
+// colour in the authored channel order (D1) without the stall (D2); without Far World its fog end is the eased
+// authored end (D3); with Far World the haze: planes from the horizon, the share capped at kHazeCap. Additive draws fog
+// toward black (frame_math.h fog_word). Idempotent: every value comes from E5's state, none from `r`'s fog fields.
+void RwDriver::far_fog(shadow::render::Recipe& r) const {
+    if (!r.fog || (!e5_valid_ && !far_world_))
+        return;
+    // Without E5's state for this stage (no .fog, or its TFogSet not run yet) the guest's colour stays; with Far World
+    // the haze still caps it (nothing is ever concealed).
+    if (e5_valid_ && e5_.has_colour())
+        r.fog_colour = shadow::render::Float4{e5_.red() / 255.0f, e5_.green() / 255.0f, e5_.blue() / 255.0f, 1.0f};
+    else
+        r.fog_colour.w = 1.0f;
+    r.fog_mode = shadow::render::kFogCapped;
+    if (far_world_ && haze_horizon_ > 0.0f) {
+        const far_world::FogPlanes planes =
+            e5_valid_ && e5_.has_end() ? far_world::haze_planes(e5_fog_start_, e5_.end(), haze_horizon_)
+                                       : far_world::FogPlanes{0.0f, haze_horizon_};
+        r.fog_start = planes.start;
+        r.fog_end = planes.end;
+        r.fog_colour.w = far_world::kHazeCap;
+    } else if (e5_valid_ && e5_.has_end()) {
+        r.fog_end = e5_.end();
+    }
 }
 
 // The cached compare as a cut-off (a texel at or below it is not drawn): the levels use GREATER 1 (opaque) and

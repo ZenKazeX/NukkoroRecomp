@@ -54,6 +54,20 @@
 //   state machine; the subtitle stays on screen until its voice really ends (drawn natively, no game state), and the next
 //   part with its own voice waits for that voice instead of cutting it. Details: docs/GAME_ERRATA.md E4.
 
+//
+// E5 (Far World, 2026-11-29) The stage fog's colour, stall and end (D1-D3 of distance-streaming-re\05-fog): renderer
+//   only, in the RenderWare driver layer (far_world/haze.h, scaffold/rw_driver render_states.cpp); on with --far-world.
+//
+// E6 (Far World, 2026-11-29) An event script's far plane is read byte-reversed (D4).
+//   The .scr loader's completion 0x8017438C byte-swaps every field of each 0x80-byte command it uses except the far
+//   plane +0x44, which EventScr_Tick 0x801740B8 then reads big-endian: event8001 sets far 1.3549568e9 instead of 50000
+//   and event8004 never sets its 15000 (distance-streaming-re\05-fog section 6). Fix (with --far-world only, it changes
+//   the guest camera's far plane during those scenes): at the completion's entry, before its own swaps, the field is
+//   stored in the order the tick reads - for every command whose authored (little-endian) value is a far plane
+//   (>= kEventFarPlausible: the smallest far plane any .fog authors is 1500). event1001's +0x44 values 1, 48, 516 and
+//   0xDBDBCC are not far planes (a far of 48 would cull the scene away) and stay as the original reads them.
+//   SHADOW_ERRATA_E6=0 (or SHADOW_ERRATA=0) leaves it out.
+
 #include "gekko/types.h"
 
 namespace gekko {
@@ -85,6 +99,16 @@ constexpr u32 kObjLandLayers = 15u;
 constexpr u32 kObjLandLayerHandle = 0x0Cu;        // + 12 k: the layer's set handle (0x80046438)
 constexpr u32 kObjLandLayerStride = 0x0Cu;
 
+// E6.
+constexpr u32 kEventScriptLoaded = 0x8017438Cu;   // the .scr read's completion (r3 = the request: +4 the buffer)
+constexpr u32 kEventRequestBuffer = 0x04u;
+constexpr u32 kEventScriptCount = 0x04u;          // header +4: the command count (little-endian until the swap)
+constexpr u32 kEventScriptCommands = 0x188u;      // commands from +0x188, 0x80 bytes each
+constexpr u32 kEventCommandStride = 0x80u;
+constexpr u32 kEventCommandFar = 0x44u;
+constexpr u32 kEventScriptMaxCommands = 4096u;    // a sanity bound (the largest script on the disc has 12)
+constexpr s32 kEventFarPlausible = 1000;
+
 struct Stats {
     u64 ai_constructed = 0;   // EnemyBaseAI constructors entered
     u64 ai_lock_cleared = 0;  // ... whose lock byte held garbage (nonzero) and was cleared
@@ -93,6 +117,8 @@ struct Stats {
     u64 land_layers_ready = 0;       // land layers loaded (0x80038148 entered, E3)
     u64 land_pattern_sets = 0;       // ... live land pattern sets seen there, summed
     u64 land_clocks_aligned = 0;     // ... whose clock differed from the oldest set's and was set to it
+    u64 event_scripts = 0;           // event scripts loaded (0x8017438C entered, E6)
+    u64 event_far_fixed = 0;         // ... far-plane fields stored in the order the tick reads
 };
 
 // The fix's effect at the constructor's entry (r3 = this): the lock byte becomes 0. Declines (false): the
@@ -107,6 +133,12 @@ bool land_layer_ready_entry(Cpu& c, Stats& stats);
 
 // Installs every fix unless SHADOW_ERRATA=0 (an A/B against the original only). Returns whether they are installed.
 bool install(Cpu& cpu, Stats& stats);
+
+// E6 at 0x8017438C's entry (r3 = the read request): the far-plane fields made readable. Declines.
+bool event_script_loaded_entry(Cpu& c, Stats& stats);
+// The Far World errata (E6; E5 is the renderer's): installed with --far-world unless SHADOW_ERRATA=0 or
+// SHADOW_ERRATA_E6=0. Returns whether E6 is installed.
+bool install_far_world(Cpu& cpu, Stats& stats);
 // E4 is installed with the native message system (native_message_voice_owner.cpp), not here: it needs the owner.
 
 }  // namespace errata

@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 
 // shadow_render's include root is runtime/lift only; the schedule offset is shared with the game thread and the audio
@@ -1788,8 +1789,11 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
         t.view = view_of(view.camera);
         const float view_canvas_aspect =
             canvas_aspect_of(view.canvas, static_cast<float>(width), static_cast<float>(height));
+        Camera projection_camera = view.camera;  // Far World: no far plane (frame_math.h projection_of)
+        if (packet.far_world && !projection_camera.parallel)
+            projection_camera.far_plane = std::numeric_limits<float>::infinity();
         t.view_projection = multiply(
-            projection_of(view.camera, static_cast<float>(width) / height, view_canvas_aspect), t.view);
+            projection_of(projection_camera, static_cast<float>(width) / height, view_canvas_aspect), t.view);
 
         // The view's history, when this frame saves or draws it: kept across frames at the view's size (a new size
         // makes a new, invalid one).
@@ -1971,6 +1975,12 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                 depth_camera.near_plane = view_depth_near;
                 depth_camera.far_plane = view_depth_far;
             }
+            // Far World: no far plane (depth = near / z); canvas depths follow (frame_math.h canvas_depth_scale).
+            float canvas_depth = 1.0f;
+            if (packet.far_world && !camera.parallel) {
+                canvas_depth = canvas_depth_scale(true, depth_camera.near_plane, depth_camera.far_plane);
+                depth_camera.far_plane = std::numeric_limits<float>::infinity();
+            }
             const Mat4 pass_view_projection =
                 multiply(projection_of(depth_camera, aspect, view_canvas_aspect), pass_view);
             // The view's canvas for each anchor (canvas draws), and the canvas's own rectangle there: a canvas draw is
@@ -1980,8 +1990,10 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
             std::array<Mat4, kAnchorCount> canvas_placement;
             std::array<D3D12_RECT, kAnchorCount> canvas_scissor;
             for (std::size_t a = 0; a < canvas_placement.size(); ++a) {
-                const Mat4 p = canvas_projection(view.canvas, static_cast<Anchor>(a), static_cast<float>(width),
-                                                 static_cast<float>(height));
+                Mat4 p = canvas_projection(view.canvas, static_cast<Anchor>(a), static_cast<float>(width),
+                                           static_cast<float>(height));
+                if (canvas_depth != 1.0f)
+                    p.m[2][2] *= canvas_depth;
                 canvas_placement[a] = p;
                 canvas_scissor[a] = to_rect(shadow::render::canvas_scissor(
                     view.canvas, static_cast<Anchor>(a), p, static_cast<float>(width), static_cast<float>(height)));
@@ -2027,7 +2039,7 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                 },
                 [this, pass, &packet, &t, &draws, &skip, &particles, &immediates, &hud_deferred, target, target_desc,
                  glare_sources,
-                 glare_tiles, read_only_depth, &light_blocks, no_lights, pass_view, pass_view_projection, canvas_placement,
+                 glare_tiles, read_only_depth, &light_blocks, no_lights, pass_view, pass_view_projection, canvas_placement, canvas_depth,
                  canvas_scissor, full_scissor, pass_snapshots, history, &skin_element, &skin_origin,
                  pass_grid = scene_tiles(name, pass_ordinal)](PassContext& c) {
                     if (pass == nullptr)
@@ -2207,7 +2219,7 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.flags =
                                 (batch->particle_colours ? kParticleColours : 0u) | skip_clear_flag(base_recipe);
                             constants.cutoff = draw.recipe.alpha_cutoff > 0.0f ? draw.recipe.alpha_cutoff : -1.0f;
-                            constants.fog_enabled = draw.recipe.fog ? 1u : 0u;
+                            constants.fog_enabled = fog_word(draw.recipe, base_recipe.dst);
                             constants.fog_start = draw.recipe.fog_start;
                             constants.fog_end = draw.recipe.fog_end;
                             constants.fog_colour = packed(draw.recipe.fog_colour);
@@ -2291,6 +2303,8 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                                                   im->anchor, static_cast<float>(colour.width),
                                                   static_cast<float>(colour.height), &region_placement,
                                                   &region_box);
+                            if (in_region && canvas_depth != 1.0f)
+                                region_placement.m[2][2] *= canvas_depth;  // Far World (canvas_depth_scale)
                             const D3D12_RECT region_scissor = to_rect(region_box);
                             const Mat4& placement = in_region ? region_placement
                                                     : im->space == Space::Canvas
@@ -2312,7 +2326,7 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.sampler = sampler_index(im->sampler.filter, im->sampler.u, im->sampler.v);
                             constants.cutoff = base_recipe.alpha_cutoff > 0.0f ? base_recipe.alpha_cutoff : -1.0f;
                             constants.flags = skip_clear_flag(base_recipe);
-                            constants.fog_enabled = base_recipe.fog ? 1u : 0u;
+                            constants.fog_enabled = fog_word(base_recipe, base_recipe.dst);
                             constants.fog_start = base_recipe.fog_start;
                             constants.fog_end = base_recipe.fog_end;
                             constants.fog_colour = packed(base_recipe.fog_colour);
@@ -2396,7 +2410,7 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                         constants.cutoff = draw.recipe.alpha_cutoff > 0.0f ? draw.recipe.alpha_cutoff : -1.0f;
                         constants.ka = material.ka;
                         constants.coefficient = 0.0f;
-                        constants.fog_enabled = draw.recipe.fog ? 1u : 0u;
+                        constants.fog_enabled = fog_word(draw.recipe, base_recipe.dst);
                         constants.fog_start = draw.recipe.fog_start;
                         constants.fog_end = draw.recipe.fog_end;
                         constants.fog_colour = packed(draw.recipe.fog_colour);
@@ -2475,11 +2489,13 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                                 recipe.src = Blend::One;
                                 recipe.dst = Blend::One;
                                 second.coefficient = extra.coefficient;
+                                second.fog_enabled = fog_word(draw.recipe, recipe.dst);  // additive: toward black (Far World / E5)
                                 second.cutoff = -1.0f;
                                 issue(Program::Environment, recipe, second);
                             } else {
                                 recipe.src = extra.src;
                                 recipe.dst = extra.dst;
+                                second.fog_enabled = fog_word(draw.recipe, recipe.dst);
                                 second.flags = (constants.flags & ~kSkipClear) | skip_clear_flag(recipe);
                                 second.uv_set = extra.second_uv_set ? 1u : 0u;
                                 for (int row = 0; row < 2; ++row)
@@ -3302,7 +3318,7 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.sampler = sampler_index(im.sampler.filter, im.sampler.u, im.sampler.v);
                             constants.cutoff = draw.recipe.alpha_cutoff > 0.0f ? draw.recipe.alpha_cutoff : -1.0f;
                             constants.flags = skip_clear_flag(draw.recipe);
-                            constants.fog_enabled = draw.recipe.fog ? 1u : 0u;
+                            constants.fog_enabled = fog_word(draw.recipe, draw.recipe.dst);
                             constants.fog_start = draw.recipe.fog_start;
                             constants.fog_end = draw.recipe.fog_end;
                             constants.fog_colour = packed(draw.recipe.fog_colour);

@@ -174,8 +174,16 @@ float3 fogged(float3 rgb, float depth)
 {
     if (fog_enabled == 0)
         return rgb;
-    precise const float3 fog = float3(fog_colour & 0xFF, (fog_colour >> 8) & 0xFF, (fog_colour >> 16) & 0xFF) / 255.0;
-    precise const float f = saturate((depth - fog_start) / max(fog_end - fog_start, 1e-6));
+    precise float3 fog = float3(fog_colour & 0xFF, (fog_colour >> 8) & 0xFF, (fog_colour >> 16) & 0xFF) / 255.0;
+    precise float f = saturate((depth - fog_start) / max(fog_end - fog_start, 1e-6));
+    // Far World / erratum E5 (frame_math.h fog_word): 2 = the share capped by the colour's alpha byte, 3 = the same
+    // toward black (an additive draw). 1 (GX) leaves both as they are.
+    if (fog_enabled >= 2)
+    {
+        f = f * (float(fog_colour >> 24) / 255.0);
+        if (fog_enabled == 3)
+            fog = float3(0.0, 0.0, 0.0);
+    }
     precise const float3 result = lerp(rgb, fog, f);
     return result;
 }

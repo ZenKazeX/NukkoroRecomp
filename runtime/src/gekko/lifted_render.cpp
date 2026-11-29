@@ -8,6 +8,7 @@
 #include "gekko/native_rw_raster.h"
 
 #include "gekko/display_geometry.h"
+#include "far_world/far_render.h"
 
 #include "game/game_owners.h"
 #include "gekko/native_gx_state.h"
@@ -575,6 +576,24 @@ void LiftedRender::effect_layer_keys(unsigned keys) {
         impl_->effect_overlay.keys(keys);
 }
 
+void LiftedRender::set_far_world(bool on) noexcept {
+    far_world::set_enabled(on);
+    if (!impl_->driver)
+        return;
+    const char* errata = std::getenv("SHADOW_ERRATA");
+    const char* e5 = std::getenv("SHADOW_ERRATA_E5");
+    const bool errata_off = errata != nullptr && errata[0] == '0';
+    const bool e5_off = errata_off || (e5 != nullptr && e5[0] == '0');
+    const bool e5_alone = !errata_off && e5 != nullptr && e5[0] == '1';
+    // E5 off with Far World: the haze keeps the guest's colour (capped, from the horizon) - set_far_world(on, false)
+    // still caps it (render_states.cpp far_fog); the GX colour decode stays the original's.
+    impl_->driver->set_far_world(on, on ? !e5_off : e5_alone);
+    if (on || e5_alone)
+        std::fprintf(stderr, "[far-world] %s; fog erratum E5 %s\n",
+                     on ? "on: infinite reverse-Z far, stage horizon, haze capped at 0.35" : "off",
+                     (on ? !e5_off : e5_alone) ? "on" : "off");
+}
+
 void LiftedRender::set_draw_distance(float range_scale) noexcept {
     if (!impl_->driver)
         return;
@@ -653,6 +672,7 @@ void LiftedRender::set_logic_aspect(float aspect) {
 }
 
 void LiftedRender::set_output_aspect(std::uint32_t width, std::uint32_t height) {
+    far_world::set_output_pixels(width, height);  // Far World's host views (far_world/far_render.h)
     if (impl_->driver && width != 0u && height != 0u)
         impl_->driver->set_output_aspect(static_cast<float>(width) / static_cast<float>(height));
     impl_->output_width = width;
