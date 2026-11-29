@@ -161,7 +161,7 @@ entities than layout entries keeps them in its own native store, never in these 
 ## 8. Results
 
 `setobj_contract_tests` (Release, tests tree of this branch at the commit that adds this section; MSVC 19.52; run through
-the machine coordinator, session ds-setobj; log `.build\ds-scratch	est_run.log`):
+the machine coordinator, session ds-setobj; log `.build\ds-scratch\test_run.log`):
 
 ```
 owners: 100, cases: 104
