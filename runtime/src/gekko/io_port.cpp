@@ -115,7 +115,7 @@ public:
     bool ready(Ticket ticket) const override {
         std::lock_guard lock(mutex_);
         auto it = requests_.find(ticket);
-        return it == requests_.end() || it->second.state == State::Done;
+        return it == requests_.end() || it->second.state == State::Done || it->second.forget;  // settled: consumed
     }
 
     void cancel(Ticket ticket) override {
