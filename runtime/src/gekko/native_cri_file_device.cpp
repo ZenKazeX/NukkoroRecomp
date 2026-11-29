@@ -145,6 +145,14 @@ private:
     const u64 size_;
 };
 
+// Only a file the storage backend serves in place is paged in. A native replacement (ProviderKind::Memory: the composed
+// voice archive is a virtual one, mods' deltas) has no view, and acquiring it would materialise the whole asset on a
+// worker - the opposite of what read-ahead is for. Such a file is read by the hand-off as before.
+bool pageable(const assets::AssetSystem& assets, assets::AssetId id) noexcept {
+    const assets::AssetRecord* record = assets.registry().get(id);
+    return record != nullptr && record->provider == assets::ProviderKind::Storage;
+}
+
 }  // namespace
 
 bool NativeCriFileDevice::afs_range(Cpu& c, u32 partition, u32 file, AfsRange& out) {
@@ -206,7 +214,7 @@ void NativeCriFileDevice::afs_start(Cpu& c, u32 partition, u32 file) {
     Archive& archive = archives_[static_cast<u32>(entry)];
     if (archive.group == 0u) {
         const assets::AssetId id = assets_.asset_of(static_cast<u32>(entry));
-        if (!id.valid()) {
+        if (!id.valid() || !pageable(assets_, id)) {
             archives_.erase(static_cast<u32>(entry));
             ++stats_.afs_unresolved;
             return;
@@ -224,7 +232,7 @@ void NativeCriFileDevice::stream_open(u32 index, u32 entry) {
     if (engine_ == nullptr || resources_ == nullptr || index >= kHandles) return;
     stream_close(index);
     const assets::AssetId id = assets_.asset_of(entry);
-    if (!id.valid()) return;
+    if (!id.valid() || !pageable(assets_, id)) return;
     Stream& st = streams_[index];
     st.group = engine_->open_group();
     st.source = std::make_shared<AssetSource>(*resources_, id, assets_.names().entry(entry).size);

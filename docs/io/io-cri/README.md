@@ -36,20 +36,36 @@ brief keeps ("the CRI decoders and the ADX/Sofdec playback logic stay as they ar
 
 ### 2.1 The I/O engine seam (`runtime/include/gekko/cri_io.h`, `runtime/src/gekko/cri_io.cpp`)
 
-io-core's `nio` header did not exist while this piece was built (H:\NukkoroGit-io-core had no `runtime/include/nio/`), so,
-as the brief's interface protocol says, the piece codes against its own adapter of the same shape. `cri_io::Engine`:
+io-core's `nio` header did not exist when this piece started; it appeared during the work (rewrite/io-core db16572, API
+1.0). `cri_io` therefore has two backends behind one API, chosen at compile time:
 
-- asynchronous requests on a worker pool (2 workers in the game), three priorities (Demand > ReadAhead > Idle, FIFO in
+- **on nio** - when the tree has nio (`__has_include("nio/engine.h")`, i.e. after the coordinator merges rewrite/io-core
+  first, as the brief orders): every request is a job on `nio::Engine` (`Engine::post` with a group key from a range
+  of its own, `cancel_group` for a stream's cancel); the game's engine is `nio::Engine::shared()`, the process engine
+  every reader uses, so one worker pool serves RtGCNFS, TBGRead, the sync loads and CRI. Priorities map Demand -> High,
+  ReadAhead -> Normal, Idle -> Low. Jobs hold the bookkeeping by shared_ptr and check a stopping flag, so a job nio
+  dequeues after the CRI engine is gone never touches its source. Syntax-checked against io-core's headers
+  (`cl /Zs /W4`, headers copied into `.build\io-scratch`, not into the tree); its tests run in the merged tree
+  (`cri_io_tests` constructs private engines with explicit worker counts, which on nio are private `nio::Engine`s);
+- **own pool** - in this branch (no nio sources): the same semantics on its own worker threads (2 for the game).
+
+No nio header is vendored into the tree (the merge brings the real ones; nothing to conflict). `cri_io::Engine`:
+
+- asynchronous requests on a worker pool (nio's, or 2 own workers), three priorities (Demand > ReadAhead > Idle, FIFO in
   each), cancellation per group (a stream), 64-bit offsets and sizes throughout, a budget on queued + in-flight bytes
   (64 MiB in the game), coalescing of ranges already asked for, a coverage query (None / Queued / InFlight / Resident),
-  telemetry counters, no globals that assume one guest thread (an instance per System; `shared()` is unused by the game);
+  telemetry counters, no globals that assume one guest thread (an instance per System; every member callable from any
+  thread);
 - `cri_io::Source` = a file as the engine sees it: a 64-bit size and "make this range resident". The game's source
   (`AssetSource` in native_cri_file_device.cpp) acquires the asset through the resource manager (thread-safe; the same
   path the asyncio Prefetcher and Far World's workers use), asks the OS to read the range ahead (`assets::prefault_range`:
   PrefetchVirtualMemory / MADV_WILLNEED, so the portable fallback is the same call) and touches one byte per page.
   Workers read host memory only.
 
-The switch to nio is a change of these two files: the device talks to `cri_io::Engine` and `cri_io::Source` only.
+The device talks to `cri_io::Engine` and `cri_io::Source` only. Why the device does not read through
+`nio_assets::submit` into guest memory: the hand-off must stay at the original call (2.3), and there the synchronous
+`device_read` - itself on nio after the merge (NIO_API.md "device_read itself now runs on the same engine") - is the
+read; what CRI gains from the engine is that the range is resident before that call.
 
 ### 2.2 gcCi on the engine (`native_cri_file_device.cpp`)
 
