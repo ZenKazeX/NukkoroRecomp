@@ -87,6 +87,7 @@ public:
     }
 
     runtime::v1::ConstBytes view(std::uint64_t key) override {
+        if (key >= vfs_.file_count()) return {};
         const nio::SourcePtr source = vfs_.source(nio::FileId{static_cast<std::uint32_t>(key)});
         if (!source) return {};
         const std::span<const std::byte> v = source->view();
