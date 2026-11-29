@@ -43,11 +43,13 @@ public:
     // so a wait never sits behind other requests). Unknown / 0 / cancelled tickets return at once. True when the
     // bytes are resident (false: the host could not read them - the copy then takes the slow path and reports it).
     virtual bool wait(Ticket ticket) = 0;
-    // The publication point's choice (io-callers' transfer gate): a request already complete -> Ready; one a worker is
-    // running -> block until it completes (Waited); one still queued -> it is dropped (Dropped) and the copy itself
-    // reads the bytes (it would do the same work, without the queue). Consumes the ticket. Guest state is the same in
-    // all three cases: the copy always comes from the same host file at the same point.
-    enum class Settled : u8 { Ready, Waited, Dropped };
+    // The publication point (io-callers' transfer gate): never blocks. A request already complete -> Ready; one still
+    // queued or running -> InFlight: it is raised to the front and left to finish beside the copy (the copy and the
+    // worker bring the same pages in; the OS serves whichever touches a page first). Consumes the ticket. Guest state
+    // is the same in both cases: the copy always comes from the same host file at the same point. (A blocking variant -
+    // wait for a running request, drop a queued one - measured +0.7 % game-thread cycles on the Westopolis tape: the
+    // game thread then faulted most pages itself. README section 3.)
+    enum class Settled : u8 { Ready, InFlight };
     virtual Settled settle(Ticket ticket) = 0;
     // True when wait() would not block.
     virtual bool ready(Ticket ticket) const = 0;
@@ -61,7 +63,7 @@ public:
         u64 waits = 0;          // wait() calls with a live ticket
         u64 waits_blocked = 0;  // ... that found the request running and blocked
         u64 waits_stolen = 0;   // ... that found it still queued and ran it on the game thread
-        u64 settled_ready = 0, settled_waited = 0, settled_dropped = 0;  // settle()
+        u64 settled_ready = 0, settled_in_flight = 0;  // settle()
         u64 wait_ns = 0, wait_ns_max = 0;
         u64 bytes = 0, pages = 0, worker_ns = 0;
         u64 max_queued = 0;

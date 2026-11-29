@@ -719,16 +719,14 @@ void port_tests() {
             port->drain_for_test();
             check(port->settle(fresh) == io::ReadPort::Settled::Ready, "port: settle of a complete request");
             check(port->settle(fresh) == io::ReadPort::Settled::Ready, "port: settle of a consumed ticket");
-            u32 seen_dropped = 0u;
             for (u32 i = 0; i < 64u; ++i) {
                 const io::Ticket t = port->submit(ids[i % ids.size()], io::Priority::Open);
-                const io::ReadPort::Settled r = port->settle(t);
-                if (r == io::ReadPort::Settled::Dropped) ++seen_dropped;
-                check(port->ready(t), "port: a settled ticket must be ready");
+                port->settle(t);  // never blocks; an in-flight request finishes in the background
+                check(port->ready(t), "port: a settled ticket must be consumed (ready)");
             }
+            port->drain_for_test();
             const io::ReadPort::Stats st2 = port->stats();
-            check(st2.settled_ready + st2.settled_waited + st2.settled_dropped == 65u, "port: settle counts (a consumed ticket is not counted)");
-            (void)seen_dropped;
+            check(st2.settled_ready + st2.settled_in_flight == 65u, "port: settle counts (a consumed ticket is not counted)");
         }
         // Destruction with requests queued must join cleanly.
         for (u32 i = 0; i < 50u; ++i) port->submit(ids[i % ids.size()], io::Priority::Open);

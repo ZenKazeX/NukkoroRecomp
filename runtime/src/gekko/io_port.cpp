@@ -88,31 +88,28 @@ public:
     }
 
     Settled settle(Ticket ticket) override {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(mutex_);
         auto it = requests_.find(ticket);
         if (it == requests_.end()) return Settled::Ready;
-        Settled result = Settled::Ready;
-        if (it->second.state == State::Queued) {
+        if (it->second.state == State::Done) {
+            ++stats_.settled_ready;
+            requests_.erase(it);
+            return Settled::Ready;
+        }
+        if (it->second.state == State::Queued && it->second.priority != Priority::Publication) {
             auto& q = queues_[static_cast<std::size_t>(it->second.priority)];
             q.erase(std::find(q.begin(), q.end(), ticket));
-            result = Settled::Dropped;
-            ++stats_.settled_dropped;
-        } else if (it->second.state == State::Running) {
-            const u64 started = now_ns();
-            done_.wait(lock, [&] {
-                auto r = requests_.find(ticket);
-                return r == requests_.end() || r->second.state == State::Done;
-            });
-            const u64 ns = now_ns() - started;
-            stats_.wait_ns += ns;
-            stats_.wait_ns_max = std::max(stats_.wait_ns_max, ns);
-            result = Settled::Waited;
-            ++stats_.settled_waited;
-        } else {
-            ++stats_.settled_ready;
+            it->second.priority = Priority::Publication;
+            queues_[0].push_front(ticket);  // to the front: the copy is happening now
+            wake_.notify_one();
+        } else if (it->second.state == State::Queued) {
+            auto& q = queues_[0];
+            q.erase(std::find(q.begin(), q.end(), ticket));
+            q.push_front(ticket);
         }
-        requests_.erase(ticket);
-        return result;
+        it->second.forget = true;  // finishes in the background; nobody waits for it
+        ++stats_.settled_in_flight;
+        return Settled::InFlight;
     }
 
     bool ready(Ticket ticket) const override {

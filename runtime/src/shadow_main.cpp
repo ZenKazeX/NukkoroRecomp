@@ -8946,8 +8946,8 @@ int run(Options options) {
             const auto st = io->stats();
             std::cout << "io-callers: host reads queued at opens " << st.opens_queued << ", first copies "
                       << st.first_copies << " (ready already " << st.waited_ready << "), closed unread "
-                      << st.closed_unread << "; first copies settled ready " << st.port.settled_ready << " / waited "
-                      << st.port.settled_waited << " / dropped " << st.port.settled_dropped << "; port submitted " << st.port.submitted << ", completed "
+                      << st.closed_unread << "; first copies settled ready " << st.port.settled_ready << " / in flight "
+                      << st.port.settled_in_flight << "; port submitted " << st.port.submitted << ", completed "
                       << st.port.completed << ", failed " << st.port.failed << ", cancelled " << st.port.cancelled
                       << ", waits " << st.port.waits << " (blocked " << st.port.waits_blocked << ", run on the game thread "
                       << st.port.waits_stolen << ", " << st.port.wait_ns / 1000000u << " ms, max "

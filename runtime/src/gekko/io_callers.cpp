@@ -1041,8 +1041,9 @@ void IoCallers::install() {
         auto it = pending_.find(file);
         if (it == pending_.end()) return;
         ++stats_.first_copies;
-        // The publication point: the first copy out of the file. A host read in flight is waited for here; one not
-        // started yet is dropped (the copy reads the bytes itself). Guest state is the same either way.
+        // The publication point: the first copy out of the file, at the original's point. The host read is complete
+        // (Ready) or still finishing beside the copy (InFlight, raised to the front); the copy never waits for it and
+        // guest state is the same either way (README section 3).
         if (port_->settle(it->second) == io::ReadPort::Settled::Ready) ++stats_.waited_ready;
         pending_.erase(it);
     });

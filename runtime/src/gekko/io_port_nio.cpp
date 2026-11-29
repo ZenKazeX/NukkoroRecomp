@@ -83,23 +83,14 @@ public:
     Settled settle(Ticket ticket) override {
         nio::Ticket t = take(ticket);
         if (!t.valid()) return Settled::Ready;  // unknown / consumed / 0: nothing to settle (not counted)
+        std::lock_guard lock(mutex_);
         if (t.ready()) {
-            std::lock_guard lock(mutex_);
             ++stats_.settled_ready;
             return Settled::Ready;
         }
-        if (t.cancel()) {  // not started: the copy reads the bytes itself
-            std::lock_guard lock(mutex_);
-            ++stats_.settled_dropped;
-            ++stats_.cancelled;
-            return Settled::Dropped;
-        }
-        const u64 started = now_ns();
-        t.wait();
-        count_wait(now_ns() - started, false);
-        std::lock_guard lock(mutex_);
-        ++stats_.settled_waited;
-        return Settled::Waited;
+        t.raise(nio::Priority::Critical);  // the copy is happening now; the job finishes beside it, nobody waits
+        ++stats_.settled_in_flight;
+        return Settled::InFlight;
     }
 
     bool ready(Ticket ticket) const override {
