@@ -87,8 +87,8 @@ The C++ owner (`ds_asyncio::serve_exists`):
 
 The pure model (`NameListGate`) builds the same index from the list and answers `Yes / No / Unknown` (Unknown: a first
 byte past 'Z', or an unterminated buffer against a name of 0x80+ bytes - the two cases where the original reads memory
-outside the list). `NameListGate::shared()` is published from guest memory at the first exists call of a run (the
-declining hook does this even with the owner off) and is the far-visibility query "is this a disc file the game could
+outside the list). `NameListGate::shared()` is published from guest memory at the owner's first call (switch on; otherwise it stays null
+and Far World keeps the namespace answer) and is the far-visibility query "is this a disc file the game could
 request" (`contains`).
 
 ## 4. TBGRead byte counts (VERIFIED)
@@ -136,9 +136,7 @@ gain is the cold first load after boot.
 - CRI shares no drive queue here: in the native file API a read completes inside its entry point
   (native_file_api.h), so the console's single DVD FIFO at priority 2 (r2-04 2a) is not modelled; it was never
   gameplay-visible (r2-04 2a rule).
-- Far World's file-exists source should be `NameListGate::shared()->contains()` (the game's own admission) instead of
-  the mounted namespace; with Far World off nothing changes. Not wired in this branch (the call site is in
-  `lifted_render.cpp`, owned by Far World; see the report's seams).
+- Far World's file-exists check (`lifted_render.cpp`) now also requires `NameListGate::shared()->contains()` - the game's own admission - when the list is published (switch on); a file a mod adds outside the list is then not cached far either. With Far World off nothing changes; with the list unpublished the namespace answers as before.
 
 ## 8. Errata candidates (not implemented; keep with the feature off)
 
@@ -162,10 +160,24 @@ See "Installation status" at the end of this file (filled from the gate and timi
 
 ## Installation status
 
-Default build (both switches unset): the original exists filter runs (a declining hook at 0x801E2A28 only reads the
-list once to publish `NameListGate::shared()`), no prefetch; the read_sync counters and the exit-report line are new.
-Nothing guest-visible changes.
+**Not installed (proven library behind switches).** Default build (both switches unset): nothing of this piece is
+installed into the running game - no hook at 0x801E2A28, no prefetch thread, no open observer. What the default build
+does carry: the read_sync counter (`yields_elided_not_noop`, a pure count), `prefault_range` (MappedFile::prefault is
+now a call of it; it still has no other caller), the exit-report line, and Far World's exists check against
+`NameListGate::shared()` (null without the switch, so the namespace answers as before).
 
-The owner (`SHADOW_DS_NAME_GATE=1`) and the prefetcher (`SHADOW_DS_PREFETCH=1`) stay off by default until the tape gate
-(12/12 with them on) and the A/B tape timing (same executable, switches off vs on) accept them. Results: see the
-branch's final report / the section below when filled.
+`SHADOW_DS_NAME_GATE=1` (the frame-exact owner, proven equal to the original on 18,110 inputs) and
+`SHADOW_DS_PREFETCH=1` (host page-in, not observable by construction) are not defaults because the acceptance runs did
+not happen: the release image build, the tape gate (12/12 with both switches on) and the A/B tape timing (same exe,
+switches off vs on, exclusive) were not reached through the machine queue during this session (8+ sessions queued).
+Commands, once the queue allows:
+
+    cmake --build .build\release --config Release --target ShadowTheHedgehog -- /m:2 /nr:false
+    tools\native\gate.ps1 -Exe .build\release\bin\Release\ShadowTheHedgehog.exe -Out .build\gate\asyncio-on `
+        -Session ds-asyncio -Env SHADOW_RETAIL_SHOE_JETS=1,SHADOW_DS_NAME_GATE=1,SHADOW_DS_PREFETCH=1
+    tools\native\ab_tape.ps1 -ExeA <exe> -ExeB <exe> -Out .build\ab\asyncio -Session ds-asyncio `
+        -Env SHADOW_RETAIL_SHOE_JETS=1 -EnvB SHADOW_RETAIL_SHOE_JETS=1,SHADOW_DS_NAME_GATE=1,SHADOW_DS_PREFETCH=1
+
+Expected: the gate equal (the owner writes the original's frame and result; the prefetcher touches no guest state);
+timing within noise on the warm-cache tapes (the exists filter runs a few times per stage; the prefetcher costs the
+game thread one mutex per open). The gain is cold-cache loads, which the tapes do not measure.

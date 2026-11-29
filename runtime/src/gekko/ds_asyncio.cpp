@@ -289,7 +289,9 @@ void AsyncIo::install() {
         prefetcher_ = std::make_unique<Prefetcher>(assets_);
         prefetcher_->start();
     }
-    // The exists filter: the C++ original when owned; either way the first call publishes the list for native callers.
+    // The exists filter, only with the switch: the C++ original, and its first call publishes the list for native callers.
+    // Without it nothing is installed (the default build runs exactly as before this piece).
+    if (!own_name_gate_) return;
     cpu_.install_hle(
         kExists,
         [this](Cpu& c) {
@@ -297,7 +299,6 @@ void AsyncIo::install() {
                 if (std::optional<NameListGate> gate = NameListGate::from_guest(c))
                     NameListGate::publish(std::make_shared<const NameListGate>(std::move(*gate)));
             }
-            if (!own_name_gate_) return false;
             ++stats_.gate_calls;
             if (!serve_exists(c)) {
                 ++stats_.gate_declined;
@@ -306,8 +307,7 @@ void AsyncIo::install() {
             if (c.gpr[3] != 0u) ++stats_.gate_yes;
             return true;
         },
-        own_name_gate_ ? "ds asyncio: the exists filter 0x801E2A28 (C++ original)"
-                       : "ds asyncio: the exists filter's name list for native callers (declines)");
+        "ds asyncio: the exists filter 0x801E2A28 (C++ original)");
 }
 
 void AsyncIo::on_open(u32 entry) {

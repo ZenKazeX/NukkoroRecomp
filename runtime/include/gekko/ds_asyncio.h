@@ -190,8 +190,8 @@ private:
 //   SHADOW_DS_NAME_GATE=1   the C++ owner of 0x801E2A28 (default: off - a proven library until the tape gate and the
 //                           A/B timing accept it; see the README's "Installed" section)
 //   SHADOW_DS_PREFETCH=1    the host page-in of every RtGCNFS open (default: off, same reason)
-// The shared NameListGate for native callers is published either way when the owner is installed, else at the first
-// call the owner would have served (a declining hook that only reads).
+// The shared NameListGate for native callers is published at the owner's first call; without the switch nothing is
+// installed and NameListGate::shared() stays null (Far World then falls back to the mounted namespace).
 class AsyncIo {
 public:
     AsyncIo(Cpu& cpu, assets::AssetSystem& assets) noexcept : cpu_(cpu), assets_(assets) {}
