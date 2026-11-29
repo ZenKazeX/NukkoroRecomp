@@ -675,6 +675,35 @@ public:
 
     // ---- synchronous reads ----
 
+    // The hot path of every game read (device_read -> storage -> here): a source with a view, a caller-owned
+    // destination, no callback. One copy on the caller's thread, the counters, no request object. False: take the
+    // general path.
+    bool fast_read(const ReadRequest& r, Completion& out) {
+        if (!config_.inline_view_reads || !r.source || r.dest == nullptr || r.on_complete) return false;
+        if (r.length != 0u && r.offset > std::numeric_limits<std::uint64_t>::max() - r.length) return false;
+        const std::span<const std::byte> view = r.source->view();
+        if (view.empty()) return false;
+        const std::uint64_t size = r.source->size();
+        if (!r.zero_fill && (r.offset > size || (r.offset == size && r.length != 0u))) return false;
+        const std::uint64_t available = r.offset < size ? std::min(r.length, size - r.offset) : 0u;
+        if (view.size() < r.offset + available) return false;
+        if (available) std::memcpy(r.dest, view.data() + r.offset, static_cast<std::size_t>(available));
+        if (r.zero_fill && available < r.length)
+            std::memset(r.dest + available, 0, static_cast<std::size_t>(r.length - available));
+        out = Completion{};
+        out.status = Status::Ok;
+        out.bytes = available;
+        out.length = r.length;
+        out.id = next_id_.fetch_add(1, std::memory_order_relaxed);
+        counters_.submitted.fetch_add(1, std::memory_order_relaxed);
+        counters_.sync_reads.fetch_add(1, std::memory_order_relaxed);
+        counters_.sync_inline.fetch_add(1, std::memory_order_relaxed);
+        counters_.view_copies.fetch_add(1, std::memory_order_relaxed);
+        counters_.completed.fetch_add(1, std::memory_order_relaxed);
+        counters_.bytes.fetch_add(available, std::memory_order_relaxed);
+        return true;
+    }
+
     Completion read_sync(const std::shared_ptr<RequestState>& s) {
         counters_.sync_reads.fetch_add(1, std::memory_order_relaxed);
         counters_.submitted.fetch_add(1, std::memory_order_relaxed);
@@ -908,6 +937,8 @@ Ticket Engine::submit(ReadRequest request) {
 
 Completion Engine::read(ReadRequest request) {
     auto& core = *impl_->core;
+    Completion fast;
+    if (core.fast_read(request, fast)) return fast;
     auto s = core.make_state(detail::Kind::Read, Priority::Critical);
     s->request = std::move(request);
     s->request.priority = Priority::Critical;
