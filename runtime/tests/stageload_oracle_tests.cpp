@@ -5,7 +5,8 @@
 //
 // Every guest function the owners call that is outside this piece is a recording stand-in on BOTH machines: it logs
 // its target, its link (LR), r1, its argument registers (per callee, the registers its code reads; varargs by the
-// format string) and a hash of the 0x20 stack bytes behind any argument that points into the stack, then answers from a
+// format string) and a hash of the stack bytes behind any argument that points into the stack (a holder's / record's
+// 0x10 bytes, a report's string), then answers from a
 // generator seeded identically on both machines (objects in a scratch area, NULL now and then, bools, the 1 MiB heap
 // size untouched). Now and then a stand-in also writes one of the globals the owners read (stage id / index, mode
 // bytes, TBlockManage readiness, the current StageManager, the dat.one slot ...), so an owner that reads a value at
@@ -112,7 +113,7 @@ struct Stand {
 void chaos_write(Cpu& c, Rng& r) {
     const auto rows = stageload::stage_rows();
     switch (r.below(12)) {
-    case 0: c.mem_write32(kGame + 0xA8u, r.below(5) == 0u ? r.next() : static_cast<u32>(rows[r.below(59)].id)); break;
+    case 0: c.mem_write32(kGame + 0xA8u, r.below(5) == 0u ? r.below(10000u) : static_cast<u32>(rows[r.below(59)].id)); break;
     case 1: c.mem_write32(kGame + 0xACu, r.below(62) - 1u); break;
     case 2: c.mem_write8(kGame + 0x124u, static_cast<u8>(r.below(3))); break;
     case 3: c.mem_write8(kGame + 0x126u, static_cast<u8>(r.below(2))); break;
@@ -175,8 +176,17 @@ struct Machine {
             call.n = n;
             for (u32 k = 0; k < n && k < 6u; ++k) {
                 call.args[k] = c.gpr[3 + k];
-                if (call.args[k] >= kStackLow && call.args[k] < kStack + 0x100u)
-                    call.stack_hash ^= hash_bytes(c, call.args[k], 0x20u) + k;
+                // what the callee can read behind a stack pointer: the 0x10 bytes of a holder / record argument (not the
+                // caller's register save area further up, whose contents come from the original's register allocation),
+                // the string of a report, nothing behind sprintf's output buffer
+                if (call.args[k] >= kStackLow && call.args[k] < kStack + 0x100u && !(kind == Ret::Printf && k == 0u)) {
+                    u32 bytes = 0x10u;
+                    if (kind == Ret::Report || kind == Ret::Printf) {
+                        bytes = 0;
+                        while (bytes < 0x100u && c.mem_read8(call.args[k] + bytes) != 0u) ++bytes;
+                    }
+                    call.stack_hash ^= hash_bytes(c, call.args[k], bytes) + k;
+                }
             }
             if (address == 0x801771ECu || address == 0x80044670u) call.f1 = c.fpr[1].bits[0];
             stand.log.push_back(call);
@@ -396,8 +406,17 @@ u32 random_id(Rng& g) {
     }
 }
 
-void setup_world(Pair& p, Rng& g) {
+// The current stage id (G+0xA8) as the game can hold it: a table id, or an unknown one of at most four decimal
+// characters. Longer ids overflow the dat.one request's 0x1C-byte name buffer (sp+8) into its register save area
+// (sp+0x24); unreachable (the ctor takes the id from the stage table) and not reproduced through nested owners, whose
+// non-volatile registers guest_call restores.
+u32 current_id(Rng& g) {
     const u32 id = random_id(g);
+    return (id == 0xFFFFFFFFu || id < 10000u) ? id : g.below(10000u);
+}
+
+void setup_world(Pair& p, Rng& g) {
+    const u32 id = current_id(g);
     p.write32(kGame + 0xA8u, id);
     p.write32(kGame + 0xACu, g.below(4) == 0u ? g.below(62) - 1u : static_cast<u32>(stageload::index_of(static_cast<int>(id))));
     p.write8(kGame + 0x124u, static_cast<u8>(g.below(3)));
@@ -566,7 +585,7 @@ void stage_family(Pair& p, Rng& g, unsigned rounds) {
         setup_world(p, g);
         fill_objects(p, g);
         switch (g.below(9)) {
-        case 6: p.run("manager ctor", sg::kManagerCtor, {kManager, random_id(g), g.below(3) | (g.next() & ~0xFFu)}, true, seed++);
+        case 6: p.run("manager ctor", sg::kManagerCtor, {kManager, current_id(g), g.below(3) | (g.next() & ~0xFFu)}, true, seed++);
             break;
         case 7: p.run("request end", sg::kRequestEnd, {kManager}, false, seed++); break;
         case 8: p.run("set teardown", sg::kSetTeardown, {kManager}, false, seed++); break;
