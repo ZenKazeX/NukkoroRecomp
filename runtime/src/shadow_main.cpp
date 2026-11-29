@@ -864,8 +864,9 @@ struct Options {
     // authored range; 8 = wherever the object still covers a pixel.
     float draw_distance = 1.0f;  // the original until the far-object proxies leave alpha (user 2026-10-30)
     bool draw_distance_explicit = false;  // given on the command line: display.cfg's draw_distance does not apply
-    // Far World (docs/far-world/WC_NOTES.md): no GameCube far-plane limit in the host renderer, the fog as thin haze
-    // (erratum E5) and the event far-plane erratum E6. Off: the original game, bit for bit.
+    // Far World (docs/far-world/): real far entities with their gameplay held to the original range and random
+    // isolation (WB_NOTES.md); no GameCube far-plane limit in the host renderer, the fog as thin haze (erratum E5)
+    // and the event far-plane erratum E6 (WC_NOTES.md). Off: the original game, bit for bit.
     bool far_world = false;
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): layers off, a soloed layer, a solo
     // without the world. A viewing tool: the game runs the same, only what is drawn changes. F6 in the window too.
@@ -954,8 +955,6 @@ struct Options {
     // late. Opt-in since 2026-09-16 (--frame-interpolation).
     bool frame_interpolation = false;
     bool frame_interpolation_explicit = false;  // given on the command line: display.cfg's key does not apply
-    // Far World (docs/far-world/ARCHITECTURE.md): real far entities, random isolation; off = the original game.
-    bool far_world = false;
     // Present completed guest frames in arrival order when two land inside one
     // present interval, instead of always the newest (which skipped one and
     // repeated the next). UI thread only; --no-present-fifo is the A/B arm.
@@ -1502,7 +1501,8 @@ void print_usage() {
                  "                            magnify the guest raster in the fitted output\n"
                  "  --aspect <ratio>          Screen ratio: auto, W:H (4:3, 16:9, 32:10, 64:27, ...) or a number\n"
                  "  --draw-distance <scale>   Object draw distance: 1 (the original) to 8 (to a pixel); default 1\n"
-                 "  --far-world               Far World: no far-plane limit, the fog as thin haze (default off)\n"
+                 "  --far-world               Far World: real far objects and enemies (gameplay held to the original\n"
+                 "                            range), no far-plane limit, the fog as thin haze (default off)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
                  "                            --list-effect-layers)\n"
@@ -1729,8 +1729,6 @@ void print_usage() {
                  "                            (default on; off permits tearing when supported)\n"
                  "  --render-rate <hz|unlocked>  Independent presentation rate (default 60).\n"
                  "                            Supports 30/60/120/144/165/240 or any positive Hz\n"
-                 "  --far-world               Far World: real objects and enemies spawned at the far range, their\n"
-                 "                            gameplay held to the original range (docs/far-world/); default off\n"
                  "  --frame-interpolation / --no-frame-interpolation\n"
                  "                            Cross-fade completed XFB snapshots when the source\n"
                  "                            runs below 90% of the render rate (default OFF:\n"
