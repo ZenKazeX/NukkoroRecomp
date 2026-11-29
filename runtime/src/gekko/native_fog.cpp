@@ -726,13 +726,14 @@ bool serve_event_end(Cpu& c) {
     return true;
 }
 
+// FogMgr_Init 0x8016A734 is not an owner: the generator inlines that leaf into its only caller, the getter
+// (ppcrecomp --inline-leaves), so a hook there would never run; the native getter carries its body.
 const Owners::Address* Owners::addresses(std::size_t& count) noexcept {
     static constexpr Address kAddresses[] = {
         {kOnLoaded, "TFogSet .fog completion", &serve_on_loaded},
         {kBuildPath, "fog manager BuildPath", &serve_build_path},
         {kRelease, "fog manager Release", &serve_release},
         {kRequestLoad, "fog manager RequestLoad", &serve_request_load},
-        {kManagerInit, "fog manager Init", &serve_manager_init},
         {kClearOutputs, "TFogSet ClearOutputs", &serve_clear_outputs},
         {kSelect, "TFogSet SelectEntries", &serve_select},
         {kManagerGet, "fog manager Get", &serve_manager_get},

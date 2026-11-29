@@ -507,7 +507,7 @@ int small_tests(Machine& o, Machine& n, u32 seed, int cases, bool report) {
             m.w32(kEvent + fog::kEventScriptBuffer, end_buffer);
         }, fog::kEventEnd, {kEvent}, true, "event end");
     }
-    if (report) std::printf("small owners: %d cases x 14 functions, %d mismatching\n", cases, bad);
+    if (report) std::printf("small owners: %d cases x 14 functions (Init: the original on both), %d mismatching\n", cases, bad);
     return bad;
 }
 

@@ -20,7 +20,8 @@
 //      fmuls, single-rounding fmadds in FPSCR[NI] mode, the near clamp, divw + fctiwz lanes), `entry_active`,
 //      `event_far_of`, `fog_path`, and `GxFogDevice` (the RW GameCube driver's fog render states 0xE..0x11 and the
 //      GXSetFog parameters they issue, 0x80498954 / 0x804984C4 / 0x804986B8).
-//   2. Guest owners (`install`): every function of the TFogSet family and the event .scr completion / start / end,
+//   2. Guest owners (`install`): every function of the TFogSet family (FogMgr_Init inside the getter: the generator
+//      inlines that leaf) and the event .scr completion / start / end,
 //      on guest memory, calling the game's own callees (RwCameraSetNear/FarClipPlane, the RW render-state dispatch
 //      through RwGlobals, Task::Task / ~Task, RwFree, the TBGRead request) through guest_call in the original order.
 //      Proven against the original instructions in the reference interpreter (fog_contract_tests, with negative
@@ -57,7 +58,7 @@ constexpr u32 kOnLoaded = 0x8016A4ECu;       // .fog read completion (r3 = the r
 constexpr u32 kBuildPath = 0x8016A5E4u;      // sprintf(mgr + 9, "stg%04d/stg%04d.fog", id, id)
 constexpr u32 kRelease = 0x8016A624u;        // mgr state 0, free the data
 constexpr u32 kRequestLoad = 0x8016A66Cu;    // queue the .fog read
-constexpr u32 kManagerInit = 0x8016A734u;    // mgr state 0
+constexpr u32 kManagerInit = 0x8016A734u;    // mgr state 0 (inlined leaf: not hooked)  // liveness-roots: value-only
 constexpr u32 kClearOutputs = 0x8016A740u;   // +0x1809 = 0, clear colour = (0, 0, 0, r31)
 constexpr u32 kSelect = 0x8016A788u;         // the 24 active-entry flags
 constexpr u32 kManagerGet = 0x8016A8ACu;     // the fog manager singleton
