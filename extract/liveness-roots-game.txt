@@ -11,9 +11,11 @@
 #   runtime/src/gekko/native_hud.cpp
 #   runtime/src/gekko/native_immediate.cpp
 #   runtime/src/gekko/native_renderer.cpp
+#   runtime/src/gekko/native_set_manager.cpp
 #   runtime/src/gekko/render/gpu_transfer.cpp
 #   runtime/src/gekko/render/upload_arena.cpp
 #   runtime/src/gekko/rw_capture.cpp
+#   runtime/src/setobj/set_objects.cpp
 #   runtime/tests/compiler_body_tests.cpp
 # This build compiles no test, so the literals of runtime/tests/ root nothing here.
 0x80000000
