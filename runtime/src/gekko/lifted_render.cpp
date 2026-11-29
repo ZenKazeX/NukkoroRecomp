@@ -11,6 +11,7 @@
 
 #include "gekko/display_geometry.h"
 #include "far_world/far_render.h"
+#include "far_world/haze.h"
 
 #include "game/game_owners.h"
 #include "gekko/native_gx_state.h"
@@ -596,6 +597,8 @@ void LiftedRender::set_far_world(bool on) noexcept {
     const bool e5_alone = !errata_off && e5 != nullptr && e5[0] == '1';
     // E5 off with Far World: the haze keeps the guest's colour (capped, from the horizon) - set_far_world(on, false)
     // still caps it (render_states.cpp far_fog); the GX colour decode stays the original's.
+    if (on)
+        ::far_world::set_haze_policy(::far_world::haze_policy_from_environment());
     impl_->driver->set_far_world(on, on ? !e5_off : e5_alone);
     if (on || e5_alone)
         std::fprintf(stderr, "[far-world] %s; fog erratum E5 %s\n",

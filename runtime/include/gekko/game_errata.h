@@ -58,7 +58,7 @@
 // E5 (Far World, 2026-11-29) The stage fog's colour, stall and end (D1-D3 of distance-streaming-re\05-fog): renderer
 //   only, in the RenderWare driver layer (far_world/haze.h, scaffold/rw_driver render_states.cpp); on with --far-world.
 //
-// E6 (Far World, 2026-11-29) An event script's far plane is read byte-reversed (D4).
+// E6 (2026-11-29) An event script's far plane is read byte-reversed (D4).
 //   The .scr loader's completion 0x8017438C byte-swaps every field of each 0x80-byte command it uses except the far
 //   plane +0x44, which EventScr_Tick 0x801740B8 then reads big-endian: event8001 sets far 1.3549568e9 instead of 50000
 //   and event8004 never sets its 15000 (distance-streaming-re\05-fog section 6). Fix (with --far-world only, it changes
@@ -66,7 +66,8 @@
 //   stored in the order the tick reads - for every command whose authored (little-endian) value is a far plane
 //   (>= kEventFarPlausible: the smallest far plane any .fog authors is 1500). event1001's +0x44 values 1, 48, 516 and
 //   0xDBDBCC are not far planes (a far of 48 would cull the scene away) and stay as the original reads them.
-//   SHADOW_ERRATA_E6=0 (or SHADOW_ERRATA=0) leaves it out.
+//   Off by default (ds-fog, 2026-11-29: it changes guest state, so it is not tied to Far World): SHADOW_ERRATA_E6=1
+//   turns it on; SHADOW_ERRATA=0 keeps it off.
 
 #include "gekko/types.h"
 
@@ -136,9 +137,12 @@ bool install(Cpu& cpu, Stats& stats);
 
 // E6 at 0x8017438C's entry (r3 = the read request): the far-plane fields made readable. Declines.
 bool event_script_loaded_entry(Cpu& c, Stats& stats);
-// The Far World errata (E6; E5 is the renderer's): installed with --far-world unless SHADOW_ERRATA=0 or
-// SHADOW_ERRATA_E6=0. Returns whether E6 is installed.
-bool install_far_world(Cpu& cpu, Stats& stats);
+// E6 is its own switch, OFF by default (it changes guest state: the camera's far plane in those scenes):
+// SHADOW_ERRATA_E6=1 turns it on, with or without Far World; SHADOW_ERRATA=0 keeps it off. With the native fog owner
+// installed (gekko/native_fog.h) the owner of 0x8017438C applies it; otherwise a declining hook does. Returns whether
+// E6 is on.
+bool e6_requested() noexcept;
+bool install_event_far_erratum(Cpu& cpu, Stats& stats);
 // E4 is installed with the native message system (native_message_voice_owner.cpp), not here: it needs the owner.
 
 }  // namespace errata

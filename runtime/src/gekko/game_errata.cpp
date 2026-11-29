@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "gekko/cpu.h"
+#include "gekko/native_fog.h"
 
 namespace gekko::errata {
 
@@ -96,20 +97,29 @@ bool event_script_loaded_entry(Cpu& c, Stats& stats) {
         if (authored < kEventFarPlausible) continue;
         c.mem_write32(field, static_cast<u32>(authored));
         ++stats.event_far_fixed;
-        std::fprintf(stderr, "[far-world] E6 event script command %u: far plane %d (the original read %d)\n", i,
+        std::fprintf(stderr, "[errata] E6 event script command %u: far plane %d (the original read %d)\n", i,
                      authored, static_cast<s32>(byte_reversed(static_cast<u32>(authored))));
     }
     return false;
 }
 
-bool install_far_world(Cpu& cpu, Stats& stats) {
+bool e6_requested() noexcept {
     const char* env = std::getenv("SHADOW_ERRATA");
     if (env != nullptr && env[0] == '0') return false;
     const char* e6 = std::getenv("SHADOW_ERRATA_E6");
-    if (e6 != nullptr && e6[0] == '0') return false;
+    return e6 != nullptr && e6[0] == '1';
+}
+
+bool install_event_far_erratum(Cpu& cpu, Stats& stats) {
+    if (!e6_requested()) return false;
+    // The native fog owner serves 0x8017438C itself and applies E6 inside it (gekko/native_fog.h).
+    if (fog::exec_owned()) {
+        fog::set_e6(true);
+        return true;
+    }
     cpu.install_hle(
         kEventScriptLoaded, [&stats](Cpu& c) { return event_script_loaded_entry(c, stats); },
-        "errata E6 (Far World): event script far planes stored in the order the tick reads (declines)");
+        "errata E6: event script far planes stored in the order the tick reads (declines)");
     return true;
 }
 

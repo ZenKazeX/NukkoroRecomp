@@ -5,6 +5,7 @@
 #include "gekko/cpu.h"
 #include "gekko/game_memory_end.h"
 #include "rw_driver.h"
+#include "gekko/native_fog.h"
 
 // Every case transcribes the driver's own code (RwRenderStateSet 0x80498954 with its table 0x8056FAD4,
 // RwRenderStateGet 0x804984C4 with 0x8056FA58, alpha-test mode 0x804987C8, full compare 0x80498F74, LOD 0x8049B568 /
@@ -207,7 +208,8 @@ u32 RwDriver::render_state_get(Cpu& c, u32 state, u32 out) {
     case kFogColour:
         // Its only caller is TFogSet's exec at 0x8016A9B4, after its gates (data ready, no event freeze) and after
         // 0x8016A788 chose the active entries: E5 takes its step here, reading only.
-        if (e5_on_)
+        // With the native fog owner installed (gekko/native_fog.h) the exec reports its runs itself (e5_observe).
+        if (e5_on_ && !gekko::fog::exec_owned())
             e5_step(c);
         return put(states_.fog_colour);
     case kFogType:
@@ -349,16 +351,29 @@ bool guest_word_address(u32 address) {
 
 }  // namespace
 
+// The original exec's read-back (0x8016A9B4): r23 = the task, sp + 0x10 = the flags 0x8016A788 has just computed.
 void RwDriver::e5_step(Cpu& c) {
     const u32 task = c.gpr[23];  // 0x8016A944: mr r23, r3 (the task the walker runs)
     if (!guest_word_address(task) || c.mem_read32(task + kTaskVtable) != kTFogSetVtable)
         return;
-    const u32 data = c.mem_read32(kFogManager + kFogManagerData);
+    std::uint8_t active[::far_world::kFogEntries];
+    const u32 flags = c.gpr[1] + kActiveFlagsOnStack;
+    for (u32 i = 0; i < ::far_world::kFogEntries; ++i)
+        active[i] = c.mem_read8(flags + i);
+    e5_observe(c, task, c.mem_read32(kFogManager + kFogManagerData), active, c.mem_read8(task + kFogSetFirst) != 0u);
+}
+
+// The native exec's report (gekko::fog::Run), the same point of the same run.
+void RwDriver::e5_run(void* context, Cpu& c, const gekko::fog::Run& run) {
+    auto* driver = static_cast<RwDriver*>(context);
+    if (driver->e5_on_ && guest_word_address(run.task) && c.mem_read32(run.task + kTaskVtable) == kTFogSetVtable)
+        driver->e5_observe(c, run.task, run.data, run.active, run.first_ready);
+}
+
+void RwDriver::e5_observe(Cpu& c, u32 task, u32 data, const std::uint8_t* active, bool first) {
     if (!guest_word_address(data))
         return;
     ::far_world::FogEntry entries[::far_world::kFogEntries];
-    std::uint8_t active[::far_world::kFogEntries];
-    const u32 flags = c.gpr[1] + kActiveFlagsOnStack;
     for (u32 i = 0; i < ::far_world::kFogEntries; ++i) {
         const u32 e = data + i * kFogEntrySize;
         ::far_world::FogEntry& f = entries[i];
@@ -372,13 +387,11 @@ void RwDriver::e5_step(Cpu& c) {
         f.b = c.mem_read8(e + 0x24u);
         f.g = c.mem_read8(e + 0x25u);
         f.r = c.mem_read8(e + 0x26u);
-        active[i] = c.mem_read8(flags + i);
     }
     if (task != e5_task_) {
         e5_.reset();  // a new TFogSet: a new stage (or the same one built again)
         e5_task_ = task;
     }
-    const bool first = c.mem_read8(task + kFogSetFirst) != 0u;
     e5_.step(entries, active, first);
     e5_stage_ = c.mem_read32(layout::kSystemObject + kStageId);
     e5_valid_ = true;
@@ -420,12 +433,15 @@ void RwDriver::far_fog(shadow::render::Recipe& r) const {
         r.fog_colour.w = 1.0f;
     r.fog_mode = shadow::render::kFogCapped;
     if (far_world_ && haze_horizon_ > 0.0f) {
+        // The haze policy hooks (far_world/haze.h HazePolicy): the cap per colour, the start share limit.
         const ::far_world::FogPlanes planes =
-            e5_valid_ && e5_.has_end() ? ::far_world::haze_planes(e5_fog_start_, e5_.end(), haze_horizon_)
-                                       : ::far_world::FogPlanes{0.0f, haze_horizon_};
+            e5_valid_ && e5_.has_end()
+                ? ::far_world::haze_planes(e5_fog_start_, e5_.end(), haze_horizon_, haze_policy_.start_share_max)
+                : ::far_world::FogPlanes{0.0f, haze_horizon_};
         r.fog_start = planes.start;
         r.fog_end = planes.end;
-        r.fog_colour.w = ::far_world::kHazeCap;
+        r.fog_colour.w = ::far_world::haze_cap_for(haze_policy_, r.fog_colour.x * 255.0f, r.fog_colour.y * 255.0f,
+                                                   r.fog_colour.z * 255.0f);
     } else if (e5_valid_ && e5_.has_end()) {
         r.fog_end = e5_.end();
     }

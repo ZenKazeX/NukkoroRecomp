@@ -70,7 +70,26 @@ struct FogPlanes {
     float start = 0.0f, end = 1.0f;
 };
 // The haze's planes: [share * horizon, horizon], share = fog_start / fog_end (the authored start's share of the
-// authored range, clamped to [0, kHazeStartShareMax]; 0 when the range is empty).
-FogPlanes haze_planes(float fog_start, float fog_end, float horizon) noexcept;
+// authored range, clamped to [0, start_share_max]; 0 when the range is empty).
+FogPlanes haze_planes(float fog_start, float fog_end, float horizon, float start_share_max = kHazeStartShareMax) noexcept;
+
+// The haze policy hooks (ds-fog, 2026-11-29; distance-streaming-re\05-fog README 12 "Far-visibility haze policy"):
+// what the haze looks like, apart from where it applies (that stays the guest's FOGENABLE). The defaults are W-C's
+// first values, so a run without overrides draws exactly what W-C drew. Per-stage look decisions (the black-fog
+// stages of chapters 5-6, 0700, 0800, 0802) go through `black_cap`; nothing here reaches guest state.
+struct HazePolicy {
+    float cap = kHazeCap;                          // fog share at the horizon; kept below 1 (nothing concealed)
+    float black_cap = kHazeCap;                    // the cap when the stage's fog colour is black
+    float black_level = 1.0f;                      // a colour whose lanes (0..255) are all at or below this is black
+    float start_share_max = kHazeStartShareMax;    // the haze never starts later than this share of the horizon
+};
+inline constexpr float kHazeCapLimit = 0.95f;      // any cap is clamped to [0, kHazeCapLimit]
+// The policy the driver uses; set before the game runs (set_far_world reads it). Values are clamped.
+HazePolicy haze_policy() noexcept;
+void set_haze_policy(const HazePolicy& policy) noexcept;
+// SHADOW_FAR_HAZE_CAP / SHADOW_FAR_HAZE_BLACK_CAP / SHADOW_FAR_HAZE_START_MAX override the defaults (unset: W-C's).
+HazePolicy haze_policy_from_environment() noexcept;
+// The cap for a fog colour (lanes 0..255).
+float haze_cap_for(const HazePolicy& policy, float red, float green, float blue) noexcept;
 
 }  // namespace far_world

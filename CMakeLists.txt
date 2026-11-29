@@ -1039,6 +1039,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_one.cpp
     runtime/src/gekko/native_cri.cpp
     runtime/src/gekko/game_errata.cpp
+    runtime/src/gekko/native_fog.cpp      # the stage fog, native (TFogSet, .fog, event far planes; docs/distance-streaming/fog)
     runtime/src/far_world/far_render.cpp  # Far World W-C: host render distance + culling API (docs/far-world/WC_NOTES.md)
     runtime/src/far_world/haze.cpp        # Far World W-C: erratum E5 fog evaluation + haze planes
     runtime/src/far_world/far_edge.cpp    # Far World W-E: frustum-test caller census + the seam to the driver (docs/far-world/WE_NOTES.md)
@@ -3768,6 +3769,15 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME game_errata_tests COMMAND game_errata_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(game_errata_tests PROPERTIES TIMEOUT 120 LABELS "reference;errata")
+        # The stage fog's native owners against the original instructions (gekko/native_fog.h).
+        add_executable(fog_contract_tests runtime/tests/fog_contract_tests.cpp)
+        target_link_libraries(fog_contract_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(fog_contract_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET fog_contract_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME fog_contract_tests COMMAND fog_contract_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(fog_contract_tests PROPERTIES TIMEOUT 900 LABELS "reference;native-contract;errata")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

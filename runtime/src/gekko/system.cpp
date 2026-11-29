@@ -13,6 +13,7 @@
 #include "gekko/native_gx_display.h"
 #include "gekko/native_gx_texobj.h"
 #include "gekko/native_shoe_jets.h"
+#include "gekko/native_fog.h"
 #include "far_world/entity_range.h"
 #include "far_world/far_edge.h"
 #include "far_world/far_world.h"
@@ -3042,6 +3043,12 @@ void System::start() {
     stream_ring_->install();
     attached_effects_->install();
     shoe_jets::install(cpu_);  // Shadow's fourth shoe jet (gekko/native_shoe_jets.h; SHADOW_RETAIL_SHOE_JETS=1: retail)
+    // The stage fog, native (gekko/native_fog.h; proven by fog_contract_tests): SHADOW_NATIVE_FOG=1 only, until the
+    // tape gate and the A/B timing accept it as the default (docs/distance-streaming/fog/README.md).
+    if (fog::requested()) {
+        fog::install(cpu_, fog::Options{errata::e6_requested()});
+        std::fprintf(stderr, "[fog] native stage fog owners installed (TFogSet, .fog, event far planes)\n");
+    }
     // EXIT in the main menu (gekko/main_menu_exit.h; SHADOW_MAIN_MENU_EXIT=0: the original three entries).
     main_menu_exit_.on_exit = [this] { player_exit_requested_.store(true, std::memory_order_release); };
     main_menu_exit::install(cpu_, main_menu_exit_);

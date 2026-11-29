@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace far_world {
 
@@ -49,13 +50,53 @@ void FogErratum::step(const FogEntry* entries, const std::uint8_t* active, bool 
     }
 }
 
-FogPlanes haze_planes(float fog_start, float fog_end, float horizon) noexcept {
+FogPlanes haze_planes(float fog_start, float fog_end, float horizon, float start_share_max) noexcept {
     float share = 0.0f;
     if (fog_start > 0.0f && fog_end > fog_start && std::isfinite(fog_end))
-        share = std::min(fog_start / fog_end, kHazeStartShareMax);
+        share = std::min(fog_start / fog_end, start_share_max);
     if (!(horizon > 0.0f) || !std::isfinite(horizon))
         return FogPlanes{fog_start, fog_end};
     return FogPlanes{share * horizon, horizon};
+}
+
+namespace {
+HazePolicy g_policy;
+
+float clamp_cap(float v) noexcept {
+    return std::isfinite(v) ? std::clamp(v, 0.0f, kHazeCapLimit) : kHazeCap;
+}
+float env_float(const char* name, float fallback) noexcept {
+    const char* v = std::getenv(name);
+    if (v == nullptr || v[0] == 0)
+        return fallback;
+    char* end = nullptr;
+    const float f = std::strtof(v, &end);
+    return end != v && std::isfinite(f) ? f : fallback;
+}
+}  // namespace
+
+HazePolicy haze_policy() noexcept { return g_policy; }
+
+void set_haze_policy(const HazePolicy& policy) noexcept {
+    g_policy.cap = clamp_cap(policy.cap);
+    g_policy.black_cap = clamp_cap(policy.black_cap);
+    g_policy.black_level = std::isfinite(policy.black_level) ? std::clamp(policy.black_level, 0.0f, 255.0f) : 1.0f;
+    g_policy.start_share_max = std::isfinite(policy.start_share_max)
+                                   ? std::clamp(policy.start_share_max, 0.0f, kHazeStartShareMax)
+                                   : kHazeStartShareMax;
+}
+
+HazePolicy haze_policy_from_environment() noexcept {
+    HazePolicy p;
+    p.cap = env_float("SHADOW_FAR_HAZE_CAP", p.cap);
+    p.black_cap = env_float("SHADOW_FAR_HAZE_BLACK_CAP", p.cap);
+    p.start_share_max = env_float("SHADOW_FAR_HAZE_START_MAX", p.start_share_max);
+    return p;
+}
+
+float haze_cap_for(const HazePolicy& policy, float red, float green, float blue) noexcept {
+    const bool black = red <= policy.black_level && green <= policy.black_level && blue <= policy.black_level;
+    return black ? policy.black_cap : policy.cap;
 }
 
 }  // namespace far_world
