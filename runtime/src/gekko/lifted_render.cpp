@@ -308,6 +308,13 @@ struct LiftedRender::Impl {
             std::cerr << '\n';
         }
 #endif
+        // Far World's telemetry line in captures (only with Far World on and the FPS counter on).
+        render::FramePacket with_side_text;
+        if (effect_overlay.side_text_in_captures()) {
+            with_side_text = *rendering;
+            effect_overlay.append(with_side_text, renderer, capture.width, capture.height);
+            rendering = &with_side_text;
+        }
         // Windowed, this frame is presented right after: render it without committing the views' histories.
         const bool rendered =
             renderer.render_to_image(*rendering, capture.width, capture.height, &rgba, &error, headless);

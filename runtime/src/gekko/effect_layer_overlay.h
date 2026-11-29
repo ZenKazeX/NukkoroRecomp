@@ -36,6 +36,9 @@ public:
     // Lines shown on the LEFT side under the FPS counter's switch (Far World's telemetry, docs/far-world/WA_NOTES.md):
     // `source` is asked once per overlay, from the thread that appends it. Unset: nothing.
     void set_side_text(std::function<std::string()> source) { side_text_ = std::move(source); }
+    // Captures normally never carry the overlay; with side text and the FPS counter on (Far World's telemetry
+    // evidence) they do.
+    bool side_text_in_captures() const { return fps_ && static_cast<bool>(side_text_); }
 
 private:
     bool font(shadow::render::Renderer& renderer);
