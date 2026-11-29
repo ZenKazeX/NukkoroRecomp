@@ -240,7 +240,7 @@ struct Machine {
     }
     bool run() {
         u64 steps = 0;
-        while (cpu.pc != kReturn && !cpu.stopped() && steps++ < 400'000'000ull) cpu.run_steps(1u);
+        while (cpu.pc != kReturn && !cpu.stopped() && steps++ < 60'000'000ull) cpu.run_steps(1u);
         return cpu.pc == kReturn && !cpu.stopped() && cpu.gpr[1] == kStack;
     }
 };
@@ -433,9 +433,9 @@ World make_world(Rng& r) {
     w.put8(kR13 + 0x3298u, r.chance(50) ? 1u : 0u);
     w.put32(kR13 + 0x32A0u, r.chance(50) ? kR13 + 0x329Cu : 0u);
     w.put8(kR13 + 0x328Cu, r.chance(50) ? 1u : 0u);
-    w.put32(kR13 + 0x3288u, r.u());
+    w.put32(kR13 + 0x3288u, 0x804B7768u);  // the swap-format statics hold the only values ever stored there
     w.put8(kR13 + 0x3294u, r.chance(50) ? 1u : 0u);
-    w.put32(kR13 + 0x3290u, r.u());
+    w.put32(kR13 + 0x3290u, kR2 - 0x65FCu);
     w.put32(kR13 + 0xFFFFB158u, r.u());  // r13 - 0x4EA8 (Gadget ctor)
     w.put8(kStageStruct + 0xB2u, two ? 1u : 0u);
     w.put8(kStageStruct + 0x125u, r.chance(30) ? 1u : 0u);
@@ -448,7 +448,7 @@ World make_world(Rng& r) {
 int g_failures = 0;
 long g_compared = 0;
 
-bool same(Machine& o, Machine& n, bool ret, std::string& detail) {
+bool same(Machine& o, Machine& n, bool ret, bool ret_f1, std::string& detail) {
     const auto block = [&](u32 base, u32 size, const char* what) {
         const u8* a = o.memory.peek_pointer(base, size);
         const u8* b = n.memory.peek_pointer(base, size);
@@ -493,6 +493,10 @@ bool same(Machine& o, Machine& n, bool ret, std::string& detail) {
         detail = "LR differs";
         return false;
     }
+    if (ret_f1 && (o.cpu.fpr[1].bits[0] != n.cpu.fpr[1].bits[0] || o.cpu.fpr[1].bits[1] != n.cpu.fpr[1].bits[1])) {
+        detail = "f1 differs";
+        return false;
+    }
     if (ret && o.cpu.gpr[3] != n.cpu.gpr[3]) {
         detail = "r3: original " + hex(o.cpu.gpr[3]) + " native " + hex(n.cpu.gpr[3]);
         return false;
@@ -511,6 +515,7 @@ struct Case {
     unsigned iterations;
     bool ret;
     std::function<void(World&, Rng&, Call&, Disc&)> setup;
+    bool ret_f1 = false;  // the function returns a single in f1 (both halves compared)
 };
 
 u32 any_slot(Rng& r) { return kSlots + 0x20u * r.below(0x800u); }
@@ -575,6 +580,19 @@ std::vector<Case> make_cases(const std::vector<std::vector<u8>>& retail_layouts,
     slot_case("Slot_Remove", 0x800C9F1Cu, false);
     slot_case("Slot_Release", 0x800C9FD0u, false);
     slot_case("Slot_ClearEdited", 0x800CA0E0u, false);
+    // NativeObjectRange's four owners (installed in the game), against the original words.
+    slot_case("Slot_IsOutOfRange (NativeObjectRange)", 0x800C9D54u, true, 400);
+    c.push_back({"Slot_RangePlus100 (NativeObjectRange)", 0x800C9D20u, 300, false,
+                 [](World&, Rng& r, Call& k, Disc&) { k.args[0] = any_slot(r); }, true});
+    c.push_back({"Slot_Range100 (NativeObjectRange)", 0x800CA200u, 300, false, [](World&, Rng& r, Call& k, Disc&) {
+                     k.args[0] = any_slot(r);
+                     k.args[1] = kBuffers + 4u * r.below(32);
+                 }});
+    c.push_back({"InRange (NativeObjectRange)", 0x800CA970u, 400, true, [](World&, Rng& r, Call& k, Disc&) {
+                     k.args[0] = kMgr;
+                     k.args[1] = any_slot(r);
+                     k.args[2] = r.chance(50) ? kEye0Obj + 8u : kEye1Obj + 8u;
+                 }});
     slot_case("Slot_IsEdited", 0x800CA0FCu, true);
     slot_case("Slot_ClassId", 0x800CA10Cu, true);
     c.push_back({"Slot_MiscPtr", 0x800CA118u, 300, true, [](World& w, Rng& r, Call& k, Disc&) {
@@ -644,7 +662,10 @@ std::vector<Case> make_cases(const std::vector<std::vector<u8>>& retail_layouts,
     mgr_case("AllLeave_A", 0x800CA57Cu, false, 40);
     mgr_case("FullReset", 0x800CA5C8u, false, 12);
     mgr_case("AllLeave_B", 0x800CA640u, false, 40);
-    mgr_case("AssignFactoryIndices", 0x800CA6B4u, false, 30);
+    c.push_back({"AssignFactoryIndices", 0x800CA6B4u, 30, false, [](World& w, Rng&, Call& k, Disc&) {
+                     k.args[0] = kMgr;
+                     w.put32(kMgr + 0x14u, kTable);  // its only caller sets the table first (0x800CBD60)
+                 }});
     mgr_case("SetId_Free", 0x800CAEF0u, false, 100);
     mgr_case("SetManager_Clear", 0x800CAF38u, false, 8);
     c.push_back({"SetManager_ForEachSaved", 0x800CA350u, 120, false, [](World& w, Rng& r, Call& k, Disc&) {
@@ -778,7 +799,10 @@ std::vector<Case> make_cases(const std::vector<std::vector<u8>>& retail_layouts,
     holder_case("Holder_AllLeave_A", 0x800CBB40u, false, 30);
     holder_case("Holder_FullReset", 0x800CBB80u, false, 10);
     holder_case("Holder_AllLeave_B", 0x800CBBC8u, false, 30);
-    holder_case("Holder_Unload", 0x800CBC08u, false, 6);
+    c.push_back({"Holder_Unload", 0x800CBC08u, 6, false, [](World& w, Rng&, Call& k, Disc&) {
+                     w.put32(kHolder, kMgr);  // called only with a manager (stage teardown 0x80178280)
+                     k.args[0] = kHolder;
+                 }});
     c.push_back({"Holder_Unlink", 0x800CB91Cu, 200, false, [](World& w, Rng& r, Call& k, Disc&) {
                      const u32 slot = any_slot(r);
                      k.args[0] = kHolder;
@@ -816,6 +840,7 @@ std::vector<Case> make_cases(const std::vector<std::vector<u8>>& retail_layouts,
                      }
                      w.put32(kMgr, 0u);
                      w.put32(kMgr + 0x424u, 0u);
+                     w.put32(kHolder, kMgr);  // the stage build calls it after the holder made its manager
                      k.args[0] = kHolder;
                      k.args[1] = static_cast<u32>(stage);
                      k.args[2] = r.below(64);
@@ -911,7 +936,7 @@ unsigned run_case(Machine& o, Machine& n, const Case& c, unsigned iterations, u6
         std::string detail;
         bool ok = ran_o && ran_n;
         if (!ok) detail = std::string("run failed: original ") + (ran_o ? "ok" : "stopped") + ", native " + (ran_n ? "ok" : "stopped");
-        else ok = same(o, n, c.ret, detail);
+        else ok = same(o, n, c.ret, c.ret_f1, detail);
         if (!ok) {
             ++mismatches;
             if (!quiet) {
@@ -1107,7 +1132,7 @@ int main(int argc, char** argv) {
             require(target != nullptr, std::string("control case missing: ") + ctl.case_name);
             Machine o(dol, false), n(dol, true);
             o.memory.write32(ctl.address, ctl.word);
-            const unsigned caught = run_case(o, n, *target, std::min(target->iterations, 60u), 777, true);
+            const unsigned caught = run_case(o, n, *target, target->iterations, 777, true);
             std::printf("control %-52s caught %u\n", ctl.name, caught);
             if (caught == 0) {
                 ++g_failures;

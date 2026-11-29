@@ -119,6 +119,23 @@ enum : u32 {
     kCbRelease = 0x801EDA30u,
 };
 
+// The original's own stack frame (stwu r1, -size(r1)), where an owner passes the address of a frame slot to a callee
+// that records it: the slot then lies at the original's address whatever r1's alignment.
+class OriginalFrame {
+public:
+    OriginalFrame(Cpu& c, u32 size) : c_(c), sp0_(c.gpr[1]) {
+        c_.gpr[1] = sp0_ - size;
+        c_.mem_write32(c_.gpr[1], sp0_);
+    }
+    ~OriginalFrame() { c_.gpr[1] = sp0_; }
+    OriginalFrame(const OriginalFrame&) = delete;
+    OriginalFrame& operator=(const OriginalFrame&) = delete;
+
+private:
+    Cpu& c_;
+    u32 sp0_;
+};
+
 // A guest call that did not return stops the owner (the run is already stopped by guest_call).
 struct Stopped {};
 
@@ -713,8 +730,8 @@ u32 setid_load(X& x, u32 manager, u32 name) {
     const u32 fs = x.call(kFileSystem, 0x800CB060u, {manager, name});
     u32 file = 0;
     {
-        GuestFrame frame(x.c, 0x10u);  // the original passes r1 + 8 for the size it does not read
-        file = x.call(kReadWholeFile, 0x800CB06Cu, {fs, name, frame.base()});
+        OriginalFrame frame(x.c, 0x20u);  // the original's 0x20-byte frame; it passes r1 + 8 for the size it does not read
+        file = x.call(kReadWholeFile, 0x800CB06Cu, {fs, name, x.c.gpr[1] + 8u});
     }
     x.swap32_block(file + 4u, 4);  // 0x800CB728 (no null check on the file: the original reads through it)
     const u32 count = x.r32(file + 4u);
@@ -744,8 +761,11 @@ void holder_load(X& x, u32 holder, s32 stage, s32 stage_index) {
     x.w32(x.sda(kSdaGlobalLeave), 0u);
     setid_load(x, x.r32(holder), kSetIdName);
     factories_mark_used(x, x.r32(holder), kFactoryTable, stage_index);
-    GuestFrame frame(x.c, 0x80u);  // the original's four 0x20-byte name buffers
-    const u32 cmn = frame.base() + 0x60u, hrd = frame.base() + 0x40u, nrm = frame.base() + 0x20u, ds1 = frame.base();
+    // The original's 0xA0-byte frame and its four 0x20-byte name buffers at r1 + 8 / 0x28 / 0x48 / 0x68: the file
+    // system getter and the reader receive their addresses, so they sit where the original puts them.
+    OriginalFrame frame(x.c, 0xA0u);
+    const u32 sp = x.c.gpr[1];
+    const u32 ds1 = sp + 0x08u, nrm = sp + 0x28u, hrd = sp + 0x48u, cmn = sp + 0x68u;
     write_path(x, cmn, setobj::LayerKind::Cmn, stage);
     load_file(x, x.r32(holder), cmn);
     if (x.r8(kStageStruct + kStageHard) != 0u) {
