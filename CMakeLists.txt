@@ -587,6 +587,27 @@ if(MSVC)
     set_property(TARGET far_world_probe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+# ---- landstream: the native landscape block streamer (docs/distance-streaming/landstream/README.md) -------------------
+# TBlockManage, the land manager, LandALoadMananger, the BDT and file-table readers, collision block selection and Far
+# World's extended resident set, as a native library (no guest memory, no gekko/ header). Proven against the original
+# instructions by landstream_reference_tests; not installed into the running game (README "Installed").
+add_library(shadow_landstream STATIC
+    runtime/src/landstream/bdt.cpp
+    runtime/src/landstream/block_manage.cpp
+    runtime/src/landstream/land_manager.cpp
+    runtime/src/landstream/land_loader.cpp
+    runtime/src/landstream/collision_select.cpp
+    runtime/src/landstream/extended_set.cpp
+    runtime/src/landstream/streamer.cpp)
+target_include_directories(shadow_landstream PUBLIC runtime/src)
+target_compile_features(shadow_landstream PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(shadow_landstream PRIVATE /W4 /permissive-)
+    set_property(TARGET shadow_landstream PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    target_compile_options(shadow_landstream PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # ---- mods: the mod loader's model, installer and plan (runtime/mods/include/shadow/mods/*.h), shared by the game and the
 # mod manager. Its own include root: it uses no gekko/ header (native_host_isa_consistency keys on runtime/include).
 # Pure C++20 plus Win32 process start for archive types the native zip reader does not take; no game code.
@@ -2115,6 +2136,14 @@ if(SHADOW_BUILD_TESTS)
     # with the D3D12 debug layer: device floor, bindless descriptors, upload
     # ring, copy-queue batches, frame graph, 4x resolve, determinism, swap chain.
     if(WIN32)
+        add_executable(landstream_native_tests runtime/tests/landstream_native_tests.cpp)
+        target_link_libraries(landstream_native_tests PRIVATE shadow_landstream)
+        if(MSVC)
+            target_compile_options(landstream_native_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET landstream_native_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME landstream_native_tests COMMAND landstream_native_tests)
+        set_tests_properties(landstream_native_tests PROPERTIES TIMEOUT 120 LABELS "native-contract")
         add_executable(packet_queue_tests runtime/tests/packet_queue_tests.cpp)
         target_include_directories(packet_queue_tests PRIVATE runtime/lift)
         target_compile_features(packet_queue_tests PRIVATE cxx_std_20)
@@ -3186,6 +3215,15 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME native_hermite_tests COMMAND native_hermite_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_hermite_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
+        # The native landscape block streamer against the original instructions (docs/distance-streaming/landstream).
+        add_executable(landstream_reference_tests runtime/tests/landstream_reference_tests.cpp)
+        target_link_libraries(landstream_reference_tests PRIVATE shadow_landstream shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(landstream_reference_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET landstream_reference_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME landstream_reference_tests COMMAND landstream_reference_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(landstream_reference_tests PROPERTIES TIMEOUT 900 LABELS "reference;native-contract")
         # The native RenderWare core against the original RenderWare instructions (rwcore/README.md).
         add_executable(rwcore_matrix_tests runtime/tests/rwcore_matrix_tests.cpp)
         target_link_libraries(rwcore_matrix_tests PRIVATE rwcore shadow_runtime_reference)
