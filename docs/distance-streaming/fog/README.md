@@ -107,7 +107,18 @@ tick: the tick is the original's), L6 (stale completion: the completion owner is
 
 ## 6. Results and open items
 
-(Filled in from the runs; see the final report of the piece.)
+**Oracle** (`fog_contract_tests`, tests tree, cl 19.52, 2026-11-29): exec 2000 cases + 80 sequences of 300 frames,
+0 mismatching; small owners 150 scenes x 14 functions, 0 mismatching; GX fog device 300 sequences x 40 states,
+0 mismatching; tick far rule 400 words, 0 mismatching; E5: guest lane stalls at 51, E5 colour (0, 50, 150), end 3500.
+Negative controls caught: UnfusedEase (65 mismatching), RoundedLanes (107), NoNearClamp (5), IgnoreFirstReady (38),
+ClearInLaneOrder (131), SwapEventFar (20), DeviceColourRgba (50). `game_errata_tests`: 0 failures.
+
+Found while proving: the exec saves f26..f31 with `stfd` + `psq_st` (GQR0) and restores them with `psq_l` + `lfd`,
+so a ps1 half that is not a single comes back rounded. The native owner leaves FPRs untouched; the two agree for every
+value the game keeps in a non-volatile FPR (singles - paired-single results and `lfs` loads). Domain of the test:
+singles in both halves.
+
+**Gate / timing**: see the final report (release tree `.build\release`, `SHADOW_NATIVE_FOG=1`).
 
 Open:
 - The RW driver scaffold's fog cases are a transcription reviewed equal to `GxFogDevice`, not wired to it (R5 deletes
