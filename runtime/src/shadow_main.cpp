@@ -7469,6 +7469,7 @@ int run(Options options) {
                   // silent aliasing into this number.
                   << " unmapped " << stats.reads_unmapped
                   << " out-of-range " << stats.reads_out_of_range << " anomalies " << stats.anomalies
+                  << " removed-DVD-entries " << stats.removed_entries  // MUST be zero: the DVD SDK is removed
                   << " read-ms " << static_cast<double>(stats.read_ns) / 1.0e6 << " worst-ms "
                   << static_cast<double>(stats.read_ns_max) / 1.0e6 << "\n";
     }
@@ -8939,9 +8940,9 @@ int run(Options options) {
         if (const gekko::ds_asyncio::AsyncIo* io = system.async_io()) {
             const auto st = io->stats();
             std::cout << "ds asyncio: exists filter "
-                      << (io->name_gate_owned() ? "C++ owner (SHADOW_DS_NAME_GATE=1)" : "original") << " calls "
+                      << (io->name_gate_owned() ? "C++ owner (default)" : "original (SHADOW_DS_NAME_GATE=0)") << " calls "
                       << st.gate_calls << " (found " << st.gate_yes << ", declined " << st.gate_declined
-                      << "); prefetch " << (io->prefetching() ? "on (SHADOW_DS_PREFETCH=1)" : "off") << " submitted "
+                      << "); prefetch " << (io->prefetching() ? "on (default)" : "off (SHADOW_DS_PREFETCH=0)") << " submitted "
                       << st.prefetch.submitted << " (coalesced " << st.prefetch.coalesced << "), paged in "
                       << st.prefetch.prefetched << " files / " << st.prefetch.bytes << " bytes / "
                       << st.prefetch.pages << " pages (failed " << st.prefetch.failed << ") in "

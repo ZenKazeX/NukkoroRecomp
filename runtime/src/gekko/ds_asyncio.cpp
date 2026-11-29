@@ -23,9 +23,10 @@ constexpr u32 kBuffer = 0x8u;          // addi r4, r1, 8
 constexpr u32 kSave = 0x90u;           // stmw r28, 0x90(r1)
 constexpr u32 kNameLimit = 0x10000u;   // a guest name longer than this is not a name (the owner then declines)
 
-bool truthy_env(const char* name) {
+// Default on (since the DVD removal); "0" turns a switch off - the A/B control and the escape hatch.
+bool switch_on(const char* name) {
     const char* v = std::getenv(name);
-    return v != nullptr && v[0] == '1' && v[1] == '\0';
+    return v == nullptr || !(v[0] == '0' && v[1] == '\0');
 }
 
 // The copy loop's byte transform (0x801E2A48..0x801E2A90): signed compares, so bytes >= 0x80 pass unchanged.
@@ -284,8 +285,8 @@ void Prefetcher::work(std::stop_token stop) {
 // ---- AsyncIo ----------------------------------------------------------------------------------------------------------
 
 void AsyncIo::install() {
-    own_name_gate_ = truthy_env("SHADOW_DS_NAME_GATE");
-    if (truthy_env("SHADOW_DS_PREFETCH")) {
+    own_name_gate_ = switch_on("SHADOW_DS_NAME_GATE");
+    if (switch_on("SHADOW_DS_PREFETCH")) {
         prefetcher_ = std::make_unique<Prefetcher>(assets_);
         prefetcher_->start();
     }

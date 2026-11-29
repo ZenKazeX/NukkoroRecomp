@@ -304,7 +304,7 @@ struct Pair {
         table.install(&sink, 1u);
         native.cpu.attach_recompiled(&table);
         api = std::make_unique<gekko::NativeFileApi>(native.cpu, native.bus, *files);
-        api->install();
+        api->install_dvd_oracle_fixture();  // the test-only fixture against the original SDK words
 
         for (Machine* m : {&original, &native}) {
             m->bus.write_block(kFst, published.data(), published.size());

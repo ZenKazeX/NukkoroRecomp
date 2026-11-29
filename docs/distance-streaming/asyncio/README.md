@@ -181,3 +181,67 @@ Commands, once the queue allows:
 Expected: the gate equal (the owner writes the original's frame and result; the prefetcher touches no guest state);
 timing within noise on the warm-cache tapes (the exists filter runs a few times per stage; the prefetcher costs the
 game thread one mutex per open). The gain is cold-cache loads, which the tapes do not measure.
+
+## DVD SDK removal (user directive 2026-11-29: "remove the DVD SDK completely and rewrite it with a modern system")
+
+### Census (how every DVD SDK function and every former DVD caller is reached; table in INVENTORY.md)
+
+The image is generated from main.dol with `extract/native-owners*.txt` (thunks for owned functions) and the lift-site
+lists (lowered call sites); everything without a live caller is pruned. Classification per function: OWNER (thunk),
+PRUNED (no body in the image), EMITTED (translated body). VERIFIED on the generated code (`recomp_pruned.csv`, and a
+search of every generated shard for a call of a DVD SDK function); census script `.build/ds-scratch/dvd/census_md.py`.
+
+| piece | functions | how it was reached before | now |
+|---|---|---|---|
+| SDK DVD library 0x803798F8..0x8037E300 (DVDLow*, __DVDFSInit / DVDConvertPathToEntrynum / FST walk, the drive state machine, the waiting queue 0x8037DA88.., error store, __fstLoad, the DI handler) | 128 | only from the 22 entry points below and from each other | 106 PRUNED; 22 entry points are thunks, now REFUSING owners |
+| __OSGetDIConfig 0x80371768 | 1 | EXI's devkit test (pruned) | refusing owner |
+| OS reboot from disc 0x80373A00.. (__OSBootDol path: ReadAbs / CheckDisk / CancelStream / Prepare reset) | 8 | OSResetSystem (a native owner that ends the program) | PRUNED |
+| OSInit's DVDInit / DVDInquiryAsync, game init's DVDInit, DVDSetAutoFatalMessaging, OnReset's __DVDTestAlarm | 5 sites | translated call sites | lowered to nothing (`lift-sites-native.txt`; OSInit is a native owner) |
+| RenderWare RtGCNFS 0x8047B818..0x8047C4E0 | 46 | RwFopen / RwFread through the fs table | open / read / close / sync / abort are native owners over `device_read` (no DVD call); submit, callback, drive switch PRUNED; fs helpers without DVD calls stay translated |
+| CRI gcCi 0x803CDA00..0x803CEB00 (cvFs "DVD" device under ADXF / ADXSTM / Sofdec) | 26 | through its interface table 0x80569FC8 | the 14 entries are native owners over `device_read` (NativeCriFileDevice); the rest PRUNED except 3 small helpers without DVD calls |
+| disc-error / cover screen 0x8032D138..0x8032E290 | 22 | per-frame drive check from game main, the RtGCNFS error callback, the readers' load-hold query | the drive check's call site is lowered to nothing; the hold query (always 0) and the RtGCNFS error callback (always "retry ok") are native owners; the screen 0x8032D4CC and its texts PRUNED |
+| directory scan 0x80044ED4 (DVDOpenDir / ReadDir) | 1 | debug movie list | native owner over the namespace |
+| TBGRead reader thread, sync loads 0x800450C4, ONE Open | - | RwFread -> RtGCNFS | W2 owner + RtGCNFS owners; no thread, no DVD |
+| ARAM / AR | - | memory <-> ARAM only (motion clips, GCAX banks, CRI ring) | not DVD; unchanged |
+| boot (apploader / FST) | - | the console's IPL and apploader | never run: the executable boots the DOL directly; no FST in guest memory (0x80000038/3C stay 0); the namespace is built from files/ |
+
+Calls of a DVD SDK function from translated code in the generated image: **none**. Data words naming a DVD SDK function:
+one (0x805EEC38, the SDK's default callback pointer), read only by pruned SDK code.
+
+### What changed in this branch
+
+- **The emulation is gone from the game.** `NativeFileApi::install()` (production) installs the 23 DVD SDK entry
+  points and the SDK callback-return entry as REFUSING owners: entering one stops the run with
+  "file API <name> entered from LR <caller>: the DVD SDK is removed" and counts `removed_entries` (exit report
+  `[file-api] ... removed-DVD-entries`). No DVDFileInfo, command block, callback continuation ('NFCB'), disc ID,
+  inquiry, drive status, cancel or FST logic remains in the game binary. The addresses stay in
+  `extract/native-owners.txt` only so the generator emits a thunk instead of the SDK's body.
+- **The oracle survives as a test fixture.** The old emulation moved verbatim to
+  `runtime/tests/support/dvd_oracle_fixture.cpp` (`NativeFileApi::install_dvd_oracle_fixture`), linked only into the
+  six reference tests that run ORIGINAL RtGCNFS / gcCi / directory-scan / TBGRead code (native_bg_read_tests,
+  native_cri_file_device_tests, native_directory_scan_tests, native_rtgcnfs_tests, native_file_api_tests,
+  native_file_api_reference_tests). `native_file_api_tests` gains "the DVD SDK is removed in production" (every entry
+  stops the machine, is counted, writes nothing; negative control: the fixture's DriveStatus does not stop).
+- **The one read**: `NativeFileApi::device_read(token, address, length)` is the native file system's read for every
+  former DVD caller. Host side: path -> entry in `AssetNamespace` (files/ plus mod replacements, 64-bit sizes),
+  token -> (asset, 64-bit offset) in `AssetAddressSpace`, one copy out of a memory-mapped file.
+- **Async host I/O, prefetch, caching** (now default ON): `ds_asyncio::Prefetcher` pages every opened file in on a host
+  thread (PrefetchVirtualMemory + touch); the OS page cache is the cache (mapped views, shared, evictable).
+- **The disc-error and cover-open states are impossible**: no drive exists, so no drive status, cover, retry, fatal or
+  wrong-disc state can be produced. The game's per-frame drive check is not called; the load-hold query answers 0 and
+  the RtGCNFS error callback answers "no error" unconditionally; the screen's code is not in the image.
+
+### What stays guest-visible (bit-for-bit with Far World off)
+
+- The 32-bit token each guest record keeps (RtFile +0x70, gcCi handles): guest memory is digested by the gate, so the
+  values are unchanged. They are handles, not disc offsets: host-side offsets and sizes are 64-bit. A file whose size
+  does not fit the guest's 32-bit length word is refused at open (no disc file comes close).
+- Completion visibility, request order, the read pause, byte counts and sizes, the name-list drop, CRI status timing:
+  unchanged (sections 2-4); nothing in the removal touches them.
+
+### Not kept (not observable)
+
+DVD priorities, the drive FIFO shared with CRI, chunking and sector alignment inside the device, the 0x800 cache's
+meaning as a drive optimisation (its bytes in guest memory are kept by the RtGCNFS owner), thread priorities of the
+reader, the fatal-message flag, the disc ID / BI2 as read through the SDK (the boot still writes the 0x20-byte header
+and BI2 to low memory, which OS code and the gate digest read).

@@ -177,7 +177,7 @@ struct Fixture {
         cpu.attach_recompiled(&code);
         cpu.gpr[1] = stack;
         cpu.lr = caller_return;
-        api.install();
+        api.install_dvd_oracle_fixture();  // the emulation is the unit under test (test-only fixture)
     }
 
     void put_string(u32 at, const std::string& text) {
@@ -487,6 +487,43 @@ void console_reboot_stops() {
     }
 }
 
+// The DVD SDK is removed (docs/distance-streaming/asyncio/README.md): the production install() makes every entry point
+// a refusing owner - entering one stops the machine with an execution fault naming it, writes no guest memory, and is
+// counted. Negative control: the oracle fixture's DVDGetDriveStatus does NOT stop.
+void dvd_sdk_removed_in_production() {
+    std::size_t count = 0;
+    const NativeFileApi::Address* entries = NativeFileApi::addresses(count);
+    require(count == 24u, "the DVD SDK's entry list changed");
+    for (std::size_t i = 0; i < count; ++i) {
+        GuestMemory bus;
+        Cpu cpu{bus};
+        assets::AssetSystem assets;
+        std::string error;
+        require(shadow::backends::mount_host_directory(assets, mount_root(), identity_bytes(), error),
+                "the fixture's assets did not mount");
+        NativeFileApi api{cpu, bus, assets};
+        cpu.reset();
+        api.install();
+        const std::vector<u8> before = bus.window_bytes(GuestMemory::kImageBase, GuestMemory::kLegacyHeapEnd);
+        cpu.gpr[1] = stack;
+        cpu.gpr[3] = block;
+        cpu.gpr[4] = destination;
+        cpu.lr = caller_return;
+        cpu.pc = entries[i].address;
+        require(cpu.try_hle(entries[i].address), "a removed entry point has no owner");
+        require(cpu.stopped() && cpu.stop().reason == StopReason::ExecutionFault &&
+                    cpu.stop().detail.find(entries[i].name) != std::string::npos &&
+                    cpu.stop().detail.find("removed") != std::string::npos,
+                (std::string("entering ") + entries[i].name + " did not stop the machine as removed").c_str());
+        require(api.stats().removed_entries == 1u, "the removed entry was not counted");
+        require(bus.window_bytes(GuestMemory::kImageBase, GuestMemory::kLegacyHeapEnd) == before,
+                "a removed entry point wrote guest memory");
+    }
+    auto f = std::make_unique<Fixture>();
+    f->call(kDriveStatus, {});
+    require(!f->cpu.stopped() && f->cpu.gpr[3] == 0u, "negative control: the oracle fixture's DVDGetDriveStatus stopped");
+}
+
 // extract/native-owners.txt must list every address an owner installs: the file
 // API, the native interrupt delivery, the native video, the native controller
 // input, the native audio platform, the frame limiter, the native GX sync, the
@@ -675,6 +712,7 @@ int main(int argc, char** argv) {
         {"status, close and cancel", status_close_and_cancel},
         {"configuration flags", configuration_flags},
         {"the console reboot path stops", console_reboot_stops},
+        {"the DVD SDK is removed in production (refusing owners)", dvd_sdk_removed_in_production},
     };
     for (const auto& test : tests) {
         try {

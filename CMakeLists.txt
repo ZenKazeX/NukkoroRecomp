@@ -3621,7 +3621,7 @@ if(SHADOW_BUILD_TESTS)
         # words in the reference interpreter, on the API contract
         # (docs/native-asset-pipeline-20261005/README.md).
         add_executable(native_file_api_reference_tests runtime/tests/native_file_api_reference_tests.cpp
-                       runtime/tests/support/fst_oracle.cpp)
+                       runtime/tests/support/fst_oracle.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_include_directories(native_file_api_reference_tests PRIVATE runtime/tests)
         target_link_libraries(native_file_api_reference_tests PRIVATE shadow_runtime_reference)
         if(MSVC)
@@ -3643,7 +3643,7 @@ if(SHADOW_BUILD_TESTS)
         # Disc cut 2 (docs/DISC_SYSTEM_MAP.md): the native directory scan against the original 0x80044ED4 in the
         # reference interpreter, on the same image, namespace and heap stand-in.
         add_executable(native_directory_scan_tests runtime/tests/native_directory_scan_tests.cpp
-                       runtime/tests/support/fst_oracle.cpp)
+                       runtime/tests/support/fst_oracle.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_include_directories(native_directory_scan_tests PRIVATE runtime/tests)
         target_link_libraries(native_directory_scan_tests PRIVATE shadow_runtime_reference)
         if(MSVC)
@@ -3663,7 +3663,7 @@ if(SHADOW_BUILD_TESTS)
         add_test(NAME native_link_groups_tests COMMAND native_link_groups_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_link_groups_tests PROPERTIES TIMEOUT 600 LABELS "reference;native-runtime")
         # Disc cut 3: CRI's file device gcCi native, against its original words in the reference interpreter.
-        add_executable(native_cri_file_device_tests runtime/tests/native_cri_file_device_tests.cpp)
+        add_executable(native_cri_file_device_tests runtime/tests/native_cri_file_device_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_link_libraries(native_cri_file_device_tests PRIVATE shadow_runtime_reference)
         if(MSVC)
             target_compile_options(native_cri_file_device_tests PRIVATE /W4 /permissive-)
@@ -3672,7 +3672,7 @@ if(SHADOW_BUILD_TESTS)
         add_test(NAME native_cri_file_device_tests COMMAND native_cri_file_device_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_cri_file_device_tests PROPERTIES TIMEOUT 300 LABELS "reference;native-runtime")
         # Disc cut 4: RenderWare's RtGCNFS native, against its original words in the reference interpreter.
-        add_executable(native_rtgcnfs_tests runtime/tests/native_rtgcnfs_tests.cpp)
+        add_executable(native_rtgcnfs_tests runtime/tests/native_rtgcnfs_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_link_libraries(native_rtgcnfs_tests PRIVATE shadow_runtime_reference)
         if(MSVC)
             target_compile_options(native_rtgcnfs_tests PRIVATE /W4 /permissive-)
@@ -3682,7 +3682,7 @@ if(SHADOW_BUILD_TESTS)
         set_tests_properties(native_rtgcnfs_tests PROPERTIES TIMEOUT 300 LABELS "reference;native-runtime")
         # TBGRead's chunked background read served inline (docs/STAGE_LOADING.md 9d), against the original loop,
         # RwFread and RtGCNFS words in the reference interpreter.
-        add_executable(native_bg_read_tests runtime/tests/native_bg_read_tests.cpp)
+        add_executable(native_bg_read_tests runtime/tests/native_bg_read_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_link_libraries(native_bg_read_tests PRIVATE shadow_runtime_reference)
         if(MSVC)
             target_compile_options(native_bg_read_tests PRIVATE /W4 /permissive-)
@@ -4114,7 +4114,7 @@ if(SHADOW_BUILD_TESTS)
     endforeach()
     set_tests_properties(hw_runtime_tests PROPERTIES SKIP_RETURN_CODE 77)
 
-    add_executable(native_file_api_tests runtime/tests/native_file_api_tests.cpp)
+    add_executable(native_file_api_tests runtime/tests/native_file_api_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
     target_link_libraries(native_file_api_tests PRIVATE shadow_runtime)
     if(MSVC)
         target_compile_options(native_file_api_tests PRIVATE /W4 /permissive-)

@@ -177,7 +177,7 @@ struct Machine {
                   [](const RecompiledCode::Entry& a, const RecompiledCode::Entry& b) { return a.address < b.address; });
         code.install(entries.data(), entries.size());
         cpu.attach_recompiled(&code);
-        files.install();
+        files.install_dvd_oracle_fixture();  // the DVD SDK oracle for the ORIGINAL machine (test-only)
         published = test_support::fst_publication(assets);
         memory_owners.install();
         if (native) {
