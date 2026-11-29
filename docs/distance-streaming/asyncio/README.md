@@ -160,27 +160,36 @@ See "Installation status" at the end of this file (filled from the gate and timi
 
 ## Installation status
 
-**Not installed (proven library behind switches).** Default build (both switches unset): nothing of this piece is
-installed into the running game - no hook at 0x801E2A28, no prefetch thread, no open observer. What the default build
-does carry: the read_sync counter (`yields_elided_not_noop`, a pure count), `prefault_range` (MappedFile::prefault is
-now a call of it; it still has no other caller), the exit-report line, and Far World's exists check against
-`NameListGate::shared()` (null without the switch, so the namespace answers as before).
+**Installed as the default** (commit 11abaf1 and later): the DVD SDK removal, the exists-filter owner
+(`SHADOW_DS_NAME_GATE`, "0" = original) and the prefetcher (`SHADOW_DS_PREFETCH`, "0" = off).
 
-`SHADOW_DS_NAME_GATE=1` (the frame-exact owner, proven equal to the original on 18,110 inputs) and
-`SHADOW_DS_PREFETCH=1` (host page-in, not observable by construction) are not defaults because the acceptance runs did
-not happen: the release image build, the tape gate (12/12 with both switches on) and the A/B tape timing (same exe,
-switches off vs on, exclusive) were not reached through the machine queue during this session (8+ sessions queued).
-Commands, once the queue allows:
-
-    cmake --build .build\release --config Release --target ShadowTheHedgehog -- /m:2 /nr:false
-    tools\native\gate.ps1 -Exe .build\release\bin\Release\ShadowTheHedgehog.exe -Out .build\gate\asyncio-on `
-        -Session ds-asyncio -Env SHADOW_RETAIL_SHOE_JETS=1,SHADOW_DS_NAME_GATE=1,SHADOW_DS_PREFETCH=1
-    tools\native\ab_tape.ps1 -ExeA <exe> -ExeB <exe> -Out .build\ab\asyncio -Session ds-asyncio `
-        -Env SHADOW_RETAIL_SHOE_JETS=1 -EnvB SHADOW_RETAIL_SHOE_JETS=1,SHADOW_DS_NAME_GATE=1,SHADOW_DS_PREFETCH=1
-
-Expected: the gate equal (the owner writes the original's frame and result; the prefetcher touches no guest state);
-timing within noise on the warm-cache tapes (the exists filter runs a few times per stage; the prefetcher costs the
-game thread one mutex per open). The gain is cold-cache loads, which the tapes do not measure.
+- **Gate 12/12 PASS** (2026-11-29, `wt-fix-shoes\tools\native\gate.ps1 -Env SHADOW_RETAIL_SHOE_JETS=1`, the same script
+  and references Far World used; exe md5 e81416bf, `.build\gate\asyncio-default\result.json`): Westopolis state
+  6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd (behaviour_diff --exact PASS), 10 screenshots 5ff173d70e8e,
+  Final Haunt state 46e94ea3142c, audio fa2abc800651039e.
+- **Exit-report counters on every gate run**: `[file-api] opens 0 ... callbacks 0 ... removed-DVD-entries 0` (no DVD
+  entry point was entered); RtGCNFS `yields ... where OSYieldThread would not have returned at once 0`; exists filter
+  owner 24 calls (Westopolis; 22 found), 0 declined; prefetch ~109 opens submitted, ~95 files / ~11 MB paged in, 2-3 ms
+  of worker time per run.
+- **Tests** (Release `tests` tree): ds_asyncio_tests, native_file_api_tests (with "the DVD SDK is removed in
+  production"), native_file_api_reference_tests, native_bg_read_tests, native_cri_file_device_tests,
+  native_directory_scan_tests, native_rtgcnfs_tests, native_one_tests, native_expand_jobs_tests: 9 of 9 pass.
+- **A/B timing** (exclusive, Westopolis tape, 5 interleaved rounds, the same exe; A = new defaults, B =
+  `SHADOW_DS_NAME_GATE=0 SHADOW_DS_PREFETCH=0`; `.build/ab/asyncio2`): game-thread CPU A 20.109 s [19.766 .. 20.297] vs
+  B 20.094 s [19.875 .. 20.203], cycles 60.17 G vs 59.93 G, audio / frame-callback / reverb per frame equal - every metric
+  "inside the run-to-run spread" (ab_summary.py's rule): not slower. State md5 6d9d956eec70 in all 10 runs.
+  The DVD removal itself has no runtime cost by construction (no removed entry point is entered: counter 0).
+  Note: `wt-fix-shoes	ools
+ativeb_tape.ps1` passes `-Env` to run_tape comma-joined and run_tape does not split it,
+  so only the first variable of an arm reached the game; a first A/B (`.build/ab/asyncio`) was void for that reason.
+  The valid run used a scratch copy that calls run_tape in-process (`.build/ds-scratch/ab_tape_envfix.ps1`).
+- **Load time, warm cache** (`GEKKO_PF_LOAD_STAMP=1` in the same runs; ms since process start): stage build to first
+  gameplay frame (`state0` -> `play`) median 30.4 ms (A) vs 30.6 ms (B); process start to `play` median 327 ms (A) vs
+  340 ms (B), ranges overlapping (A 321.6 .. 353.7, B 317.6 .. 347.7). Warm: no measurable gain or loss - the files
+  were already resident.
+- **Load time, cold cache: NOT measured.** A cold run needs the OS standby list purged between runs (administrator
+  rights, e.g. RAMMap "Empty Standby List"), which this session does not have. That is where the prefetcher is meant
+  to pay (page-in on a host thread with PrefetchVirtualMemory instead of 4 KiB faults on the game thread).
 
 ## DVD SDK removal (user directive 2026-11-29: "remove the DVD SDK completely and rewrite it with a modern system")
 
