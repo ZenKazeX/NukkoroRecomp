@@ -152,7 +152,8 @@ below). Executables: `S\exeBase\ShadowTheHedgehog.exe` (md5 6c4be6f0) = clean `5
 | Executable | Result | Log |
 |---|---|---|
 | 13e9a3e (`exeGate.exe`) | **PASS, 12 of 12** equal the references: Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd + `behaviour_diff --exact` PASS, 10 screenshots 5ff173d70e8e, Final Haunt state 46e94ea3142c, audio fa2abc800651039e | `S\gate\off\result.json`, `S\gate_off.log` |
-| final (`exeFinal.exe`) | see 4.7 | `S\gate\final_off\result.json` |
+| final (`exeFinal.exe`), first run | 11 of 12: every state / audio / behaviour check equal; the screenshot set differed in ONE pixel by ONE level (f-7000.png, pixel 487,144) | `S\gate\final_off\result.json` |
+| final (`exeFinal.exe`), repeated | **PASS, 12 of 12** (screenshots 5ff173d70e8e again) | `S\gate\final_off2\result.json` |
 
 ### 4.2 Far World ON: the guest is untouched
 
@@ -236,9 +237,13 @@ How this cache meets W-E (the guest's own resident content drawn to the horizon)
   these are the designers' per-region backdrops. Whether the guest's current backdrop should be hidden when the real
   far city is drawn is a look decision (open item 6.2).
 
-### 4.7 Final commit
+### 4.7 Final executable
 
-(see below)
+The OFF path of the final commit is the same source as 13e9a3e's. Its first OFF gate run differed from the references
+in one screenshot pixel by one level; the repeated run passed 12 of 12 with the reference screenshot hash. The release
+validation records the same one-pixel, one-level flake on an unchanged executable (docs/RELEASE_VALIDATION.md, "One
+screenshot hash differed once"). The final ON gate (`S\gate\final_on\result.json`) gives the same result as 4.2: 11 of
+12, only the screenshot hash differs (83d3615b893d, the same as the 13e9a3e ON run).
 
 ## 5. Where the architecture was changed, and why
 
