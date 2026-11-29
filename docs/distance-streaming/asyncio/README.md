@@ -179,8 +179,7 @@ See "Installation status" at the end of this file (filled from the gate and timi
   B 20.094 s [19.875 .. 20.203], cycles 60.17 G vs 59.93 G, audio / frame-callback / reverb per frame equal - every metric
   "inside the run-to-run spread" (ab_summary.py's rule): not slower. State md5 6d9d956eec70 in all 10 runs.
   The DVD removal itself has no runtime cost by construction (no removed entry point is entered: counter 0).
-  Note: `wt-fix-shoes	ools
-ativeb_tape.ps1` passes `-Env` to run_tape comma-joined and run_tape does not split it,
+  Note: `wt-fix-shoes/tools/native/ab_tape.ps1` passes `-Env` to run_tape comma-joined and run_tape does not split it,
   so only the first variable of an arm reached the game; a first A/B (`.build/ab/asyncio`) was void for that reason.
   The valid run used a scratch copy that calls run_tape in-process (`.build/ds-scratch/ab_tape_envfix.ps1`).
 - **Load time, warm cache** (`GEKKO_PF_LOAD_STAMP=1` in the same runs; ms since process start): stage build to first
