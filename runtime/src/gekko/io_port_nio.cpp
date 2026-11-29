@@ -82,7 +82,8 @@ public:
 
     Settled settle(Ticket ticket) override {
         nio::Ticket t = take(ticket);
-        if (!t.valid() || t.ready()) {
+        if (!t.valid()) return Settled::Ready;  // unknown / consumed / 0: nothing to settle (not counted)
+        if (t.ready()) {
             std::lock_guard lock(mutex_);
             ++stats_.settled_ready;
             return Settled::Ready;

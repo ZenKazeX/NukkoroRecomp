@@ -725,7 +725,7 @@ void port_tests() {
                 check(port->ready(t), "port: a settled ticket must be ready");
             }
             const io::ReadPort::Stats st2 = port->stats();
-            check(st2.settled_ready + st2.settled_waited + st2.settled_dropped == 66u, "port: settle counts");
+            check(st2.settled_ready + st2.settled_waited + st2.settled_dropped == 65u, "port: settle counts (a consumed ticket is not counted)");
             (void)seen_dropped;
         }
         // Destruction with requests queued must join cleanly.
