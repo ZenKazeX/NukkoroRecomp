@@ -138,8 +138,7 @@ word (swap + carry-over); E5 computes the colour from the entries in authored or
 
 ## 6. Speed
 
-Westopolis tape (316 s budget, headless), `wt-fix-shoes	ools
-ative\run_tape.ps1 -Exclusive` (nothing else ran),
+Westopolis tape (316 s budget, headless), `wt-fix-shoes\tools\native\run_tape.ps1 -Exclusive` (nothing else ran),
 two rounds A / B OFF / B ON, two runs each (`far-world-scratch\render\speed.ps1`, log `speed\speed.log`).
 Game-thread cycles per run:
 
