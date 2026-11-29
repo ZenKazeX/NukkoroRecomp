@@ -64,7 +64,7 @@ public:
     // `first_saved` / `save_offset`: the original's stmw rN, off(r1) (or stw r31): the caller's non-volatile registers
     // are stored where the original stores them, so the frame bytes a callee can see are the original's.
     Frame(Cpu& c, u32 size, u32 first_saved = 32u, u32 save_offset = 0u)
-        : c_(c), sp0_(c.gpr[1]), lr_(c.lr), sp_(c.gpr[1] - size) {
+        : c_(c), sp0_(c.gpr[1]), lr_(c.lr), sp_(c.gpr[1] - size), first_saved_(first_saved), save_offset_(save_offset) {
         c_.mem_write32(sp_, sp0_);
         c_.mem_write32(sp0_ + 4u, lr_);
         for (u32 k = first_saved; k < 32u; ++k) c_.mem_write32(sp_ + save_offset + 4u * (k - first_saved), c_.gpr[k]);
@@ -83,7 +83,12 @@ public:
             c_.mem_write32(sp_ + offset + 4u * h, std::bit_cast<u32>(v));
         }
     }
-    ~Frame() { c_.gpr[1] = sp0_; }
+    // lmw rN, off(r1): the registers come back from the frame, as the original's epilogue reloads them (a callee that
+    // overruns a frame buffer into the save area changes them in the original too).
+    ~Frame() {
+        for (u32 k = first_saved_; k < 32u; ++k) c_.gpr[k] = c_.mem_read32(sp_ + save_offset_ + 4u * (k - first_saved_));
+        c_.gpr[1] = sp0_;
+    }
     Frame(const Frame&) = delete;
     Frame& operator=(const Frame&) = delete;
 
@@ -106,6 +111,7 @@ public:
 private:
     Cpu& c_;
     u32 sp0_, lr_, sp_;
+    u32 first_saved_, save_offset_;
 };
 
 // ---- the stage table and record (stage_table.h) -----------------------------------------------------------------
