@@ -85,6 +85,9 @@ public:
         // ADXF: AFS entries made resident when ADXT_StartAfs names them (voice lines), and the hand-offs that found
         // their range resident through the archive's entry prefetch.
         u64 afs_starts = 0, afs_prefetches = 0, afs_unresolved = 0;
+        // The voice TOC wait (Voice_LoadArchive's ADXF_GetPtStat loop, return address 0x801D84C8): calls, and the game
+        // time from the first to the last (time-base ticks). Few calls per retrace = the loop waits, it does not spin.
+        u64 toc_polls = 0, toc_first_tb = 0, toc_last_tb = 0;
     };
     const Stats& stats() const noexcept { return stats_; }
 

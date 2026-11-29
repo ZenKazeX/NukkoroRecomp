@@ -377,6 +377,33 @@ void NativeCriFileDevice::install() {
                      : std::string("CRI I/O engine: AFS entry prefetch (ADXT_StartAfs observer)"));
     }
 
+    // Evidence for the voice TOC wait (docs/io/io-cri/README.md 2.4): ADXF_GetPtStat 0x803C7770 called from
+    // Voice_LoadArchive's loop. A counter only; the original always runs.
+    {
+        constexpr u32 kAdxfGetPtStat = 0x803C7770u;
+        constexpr u32 kVoiceTocLoop = 0x801D84C8u;  // liveness-roots: value-only
+        Cpu::HleHandler previous;
+        std::string previous_name;
+        for (const auto& entry : cpu.hle_entries()) {
+            if (entry.address == kAdxfGetPtStat) {
+                previous = entry.handler;
+                previous_name = entry.name;
+            }
+        }
+        cpu.install_hle(
+            kAdxfGetPtStat,
+            [this, previous](Cpu& c) {
+                if (c.lr == kVoiceTocLoop) {
+                    const u64 now = c.time_base();
+                    if (stats_.toc_polls++ == 0u) stats_.toc_first_tb = now;
+                    stats_.toc_last_tb = now;
+                }
+                return previous ? previous(c) : false;
+            },
+            previous ? "CRI I/O engine: voice TOC wait counter + " + previous_name
+                     : std::string("CRI I/O engine: voice TOC wait counter (ADXF_GetPtStat observer)"));
+    }
+
     own(kGetInterface, "GetInterface", [](Cpu& c) {
         for (u32 i = 0u; i < kPrefixSize; ++i) c.mem_write8(kPrefix + i, 0u);
         c.mem_write32(kErrorFunction, 0u);

@@ -8959,7 +8959,8 @@ int run(Options options) {
                       << st.handoff_in_flight << " / queued " << st.handoff_queued << " / cold " << st.handoff_cold
                       << ", hand-off copies " << st.handoff_ns / 1000u << " us (longest " << st.handoff_ns_max / 1000u
                       << " us); AFS entries started " << st.afs_starts << " (made resident " << st.afs_prefetches
-                      << ", unresolved " << st.afs_unresolved << ")";
+                      << ", unresolved " << st.afs_unresolved << "); voice TOC wait " << st.toc_polls
+                      << " polls over " << (st.toc_last_tb - st.toc_first_tb) / 40500u << " ms of game time";
             if (const gekko::cri_io::Engine* engine = system.cri_io_engine()) {
                 const gekko::cri_io::Stats es = engine->stats();
                 std::cout << "; engine " << gekko::cri_io::Engine::backend() << ", " << engine->workers()
