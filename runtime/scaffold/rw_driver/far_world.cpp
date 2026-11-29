@@ -75,8 +75,8 @@ void land_layer_trampoline(Cpu& c, u32 task, bool before) {
         d->far_world_layer_drawn(c, task, before);
 }
 
-far_world::Camera far_camera(const render::Camera& rc, float aspect, float height_px) {
-    far_world::Camera f;
+::far_world::Camera far_camera(const render::Camera& rc, float aspect, float height_px) {
+    ::far_world::Camera f;
     for (int k = 0; k < 3; ++k) {
         f.right[k] = rc.frame.m[k][0];
         f.up[k] = rc.frame.m[k][1];
@@ -93,18 +93,18 @@ far_world::Camera far_camera(const render::Camera& rc, float aspect, float heigh
 
 }  // namespace
 
-void RwDriver::set_far_world(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
-                             std::function<bool(const std::string&, far_world::ArchiveBytes*)> read) {
+void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
+                             std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read) {
     if (!config.enabled || world_cache_)
         return;
-    far_world::Options options;
+    ::far_world::Options options;
     options.enabled = true;
     options.geometry_budget = config.geometry_budget;
     options.workers = config.workers;
-    far_world::Sources sources;
+    ::far_world::Sources sources;
     sources.exists = std::move(exists);
     sources.read = std::move(read);
-    far_world::GpuSink sink;
+    ::far_world::GpuSink sink;
     sink.mesh = [this](assets::MeshData&& mesh) -> std::uint32_t {
         std::string error;
         return renderer_.request_mesh(render::Scope::Session, std::move(mesh), &error).value;
@@ -149,7 +149,7 @@ void RwDriver::set_far_world(const FarWorldConfig& config, std::function<bool(co
     sink.release_texture = [this](std::uint32_t texture) {
         renderer_.release(render::TextureHandle{texture}, stats_.frames);
     };
-    world_cache_ = std::make_unique<far_world::WorldCache>(options, std::move(sources), std::move(sink));
+    world_cache_ = std::make_unique<::far_world::WorldCache>(options, std::move(sources), std::move(sink));
     gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
     if (const char* tint = std::getenv("SHADOW_FAR_WORLD_TINT"))
         g_far_world_tint = tint[0] == '1';
@@ -172,7 +172,7 @@ void RwDriver::far_world_read_guest(Cpu& c) {
     if (tbm == 0u)
         return;
     const u32 current = c.mem_read32(tbm + kTbmCurrentBuffer) != 0u ? 1u : 0u;
-    for (u32 b = 0; b < far_world::kMaxBlocks; ++b) {
+    for (u32 b = 0; b < ::far_world::kMaxBlocks; ++b) {
         const bool in0 = c.mem_read16(tbm + kTbmMasks + 2u * b) != 0u;
         const bool in1 = c.mem_read16(tbm + kTbmMasks + kTbmMaskBytes + 2u * b) != 0u;
         if (current == 0u ? in0 : in1)
@@ -185,7 +185,7 @@ void RwDriver::far_world_read_guest(Cpu& c) {
         if (c.mem_read32(slot) != kLandSlotResident)
             continue;
         const u32 block = c.mem_read32(slot + kLandSlotBlock);
-        if (block < far_world::kMaxBlocks && fw_.current_mask.test(block))
+        if (block < ::far_world::kMaxBlocks && fw_.current_mask.test(block))
             fw_.guest_drawn.set(block);
     }
 }
@@ -194,7 +194,7 @@ void RwDriver::far_world_layer_drawn(Cpu& c, u32 task, bool before) {
     if (!world_cache_ || !world_cache_->has_stage())
         return;
     const u32 layer_word = c.mem_read32(task + kLandTaskLayer);
-    if (layer_word >= static_cast<u32>(far_world::kLayerCount))
+    if (layer_word >= static_cast<u32>(::far_world::kLayerCount))
         return;
     const int layer = static_cast<int>(layer_word);
     ++fw_.hooks;
@@ -288,28 +288,41 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         r = layer_recipe(c, layer, &layer_cutoff);
         cutoff = layer_cutoff;
     }
-    const far_world::Camera view =
+    const ::far_world::Camera view =
         far_camera(bracket_camera_, output_aspect(), far_pixel_height_ > 0.0f ? far_pixel_height_ : 720.0f);
+    ::far_world::HostView host_view;
+    if (!::far_world::view(static_cast<unsigned>(bracket_view_), &host_view) || host_view.frame != stats_.frames)
+        host_view.valid = false;
     // The candidates: resident, holding this layer, not drawn by the guest, allowed by the skyline rule, in view.
     struct Candidate {
-        far_world::BlockInfo* block;
+        ::far_world::BlockInfo* block;
         float distance;
     };
     std::vector<Candidate> candidates;
-    for (far_world::BlockInfo& b : world_cache_->blocks()) {
-        if (b.state != far_world::BlockState::Resident || b.id < 0 || b.id >= far_world::kMaxBlocks)
+    for (::far_world::BlockInfo& b : world_cache_->blocks()) {
+        if (b.state != ::far_world::BlockState::Resident || b.id < 0 || b.id >= ::far_world::kMaxBlocks)
             continue;
-        const far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
+        const ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
         if (rl.mesh == 0u)
             continue;
         const auto id = static_cast<std::size_t>(b.id);
         if (fw_.guest_drawn.test(id) && !g_far_world_all)
             continue;
-        if ((far_world::is_skyline_layer(layer) || b.backdrop_only) && !fw_.current_mask.test(id))
+        if ((::far_world::is_skyline_layer(layer) || b.backdrop_only) && !fw_.current_mask.test(id))
             continue;
-        float pixels = 0.0f;
-        if (!far_world::sphere_in_view(view, rl.centre, rl.radius, 1.1f, &pixels) || pixels < 0.5f)
-            continue;
+        // W-C's host view of this viewport (far_world/far_render.h, published by this bracket's camera_begin): the
+        // displayed frustum, the horizon (the stage's farthest corner: it never rejects a block of the stage) and a
+        // one-pixel size cull. Without a published view (it is published only with Far World's renderer side on) the
+        // cache's own test: the same planes widened 10 %, the same one-pixel diameter.
+        if (host_view.valid) {
+            if (::far_world::classify_sphere(host_view, ::far_world::Vec3{rl.centre[0], rl.centre[1], rl.centre[2]},
+                                             rl.radius) != ::far_world::Visibility::Visible)
+                continue;
+        } else {
+            float pixels = 0.0f;
+            if (!::far_world::sphere_in_view(view, rl.centre, rl.radius, 1.1f, &pixels) || pixels < 0.5f)
+                continue;
+        }
         const float d[3] = {rl.centre[0] - view.position[0], rl.centre[1] - view.position[1],
                             rl.centre[2] - view.position[2]};
         candidates.push_back({&b, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]});
@@ -330,12 +343,12 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
     }
     builder_.set_key(0u);  // the land does not move
     for (const Candidate& candidate : candidates) {
-        far_world::BlockInfo& b = *candidate.block;
-        const far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
+        ::far_world::BlockInfo& b = *candidate.block;
+        const ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
         const bool prelit = (rl.world_format & 0x08u) != 0u;
         const bool modulate = (rl.world_format & 0x40u) != 0u;
         for (std::size_t j = 0; j < rl.materials.size(); ++j) {
-            const far_world::DrawMaterial& dm = rl.materials[j];
+            const ::far_world::DrawMaterial& dm = rl.materials[j];
             render::Material m;
             m.combine = render::Combine::OneStage;
             m.vertex_colours = prelit;
@@ -366,12 +379,12 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
 void RwDriver::far_world_frame(Cpu& c) {
     if (!world_cache_)
         return;
-    far_world::FrameInput input;
+    ::far_world::FrameInput input;
     input.frame = stats_.frames;
     const u32 tbm = c.mem_read32(kBlockManageRegistry);
     const u32 bdt = tbm != 0u ? c.mem_read32(tbm + kTbmBdt) : 0u;
     if (tbm != 0u && bdt != 0u) {
-        const u32 count = std::min<u32>(c.mem_read32(bdt + kBdtCount), static_cast<u32>(far_world::kMaxBlocks));
+        const u32 count = std::min<u32>(c.mem_read32(bdt + kBdtCount), static_cast<u32>(::far_world::kMaxBlocks));
         char name[kBdtNameBytes + 1u] = {};
         for (u32 i = 0; i < kBdtNameBytes; ++i) {
             name[i] = static_cast<char>(c.mem_read8(bdt + kBdtName + i));
@@ -386,7 +399,7 @@ void RwDriver::far_world_frame(Cpu& c) {
             fw_.boxes.clear();
             for (u32 r = 0; r < count; ++r) {
                 const u32 rec = bdt + kBdtRecords + kBdtRecordStride * r;
-                far_world::Box box;
+                ::far_world::Box box;
                 for (u32 k = 0; k < 3u; ++k) {
                     box.lo[k] = read_f32(c, rec + 4u + 4u * k);
                     box.hi[k] = read_f32(c, rec + 0x10u + 4u * k);
@@ -409,18 +422,18 @@ void RwDriver::far_world_frame(Cpu& c) {
     input.guest_drawn = fw_.guest_drawn;
     input.cameras = fw_.cameras;
     // Misses: blocks in a view this frame that the cache does not hold yet (and the guest does not draw).
-    for (const far_world::BlockInfo& b : world_cache_->blocks()) {
-        if (b.state == far_world::BlockState::Resident || b.state == far_world::BlockState::NoArchive || b.id < 0 ||
-            b.id >= far_world::kMaxBlocks || fw_.guest_drawn.test(static_cast<std::size_t>(b.id)))
+    for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
+        if (b.state == ::far_world::BlockState::Resident || b.state == ::far_world::BlockState::NoArchive || b.id < 0 ||
+            b.id >= ::far_world::kMaxBlocks || fw_.guest_drawn.test(static_cast<std::size_t>(b.id)))
             continue;
-        const far_world::Box& box = b.has_bounds ? b.bounds : b.region;
+        const ::far_world::Box& box = b.has_bounds ? b.bounds : b.region;
         const float centre[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]),
                                  0.5f * (box.lo[2] + box.hi[2])};
         const float radius = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
                                               (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
                                               (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
-        for (const far_world::Camera& cam : fw_.cameras)
-            if (far_world::sphere_in_view(cam, centre, radius, 1.1f, nullptr)) {
+        for (const ::far_world::Camera& cam : fw_.cameras)
+            if (::far_world::sphere_in_view(cam, centre, radius, 1.1f, nullptr)) {
                 ++fw_.misses;
                 break;
             }
@@ -454,7 +467,7 @@ std::string RwDriver::far_world_hud_text() const {
 std::string RwDriver::far_world_report() const {
     if (!world_cache_)
         return {};
-    const far_world::Telemetry& t = world_cache_->telemetry();
+    const ::far_world::Telemetry& t = world_cache_->telemetry();
     char line[1024];
     std::snprintf(line, sizeof(line),
                   "[far-world] %s\n[far-world] stages %llu; loads %llu (failures %llu), evictions %llu, worker time "

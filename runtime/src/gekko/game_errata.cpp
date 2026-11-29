@@ -3,6 +3,7 @@
 #include "gekko/game_errata.h"
 #include "gekko/game_memory_end.h"
 
+#include <cstdio>
 #include <cstdlib>
 
 #include "gekko/cpu.h"
@@ -72,6 +73,44 @@ bool land_layer_ready_entry(Cpu& c, Stats& stats) {
         }
     }
     return false;
+}
+
+namespace {
+
+u32 byte_reversed(u32 v) noexcept {
+    return (v >> 24) | ((v >> 8) & 0x0000FF00u) | ((v << 8) & 0x00FF0000u) | (v << 24);
+}
+
+}  // namespace
+
+bool event_script_loaded_entry(Cpu& c, Stats& stats) {
+    ++stats.event_scripts;
+    const u32 buffer = c.mem_read32(c.gpr[3] + kEventRequestBuffer);
+    if (!guest_object(buffer)) return false;
+    const u32 count = byte_reversed(c.mem_read32(buffer + kEventScriptCount));  // not swapped yet
+    if (count > kEventScriptMaxCommands) return false;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 field = buffer + kEventScriptCommands + i * kEventCommandStride + kEventCommandFar;
+        if (field + 4u > gekko::game_memory_end()) break;
+        const auto authored = static_cast<s32>(byte_reversed(c.mem_read32(field)));
+        if (authored < kEventFarPlausible) continue;
+        c.mem_write32(field, static_cast<u32>(authored));
+        ++stats.event_far_fixed;
+        std::fprintf(stderr, "[far-world] E6 event script command %u: far plane %d (the original read %d)\n", i,
+                     authored, static_cast<s32>(byte_reversed(static_cast<u32>(authored))));
+    }
+    return false;
+}
+
+bool install_far_world(Cpu& cpu, Stats& stats) {
+    const char* env = std::getenv("SHADOW_ERRATA");
+    if (env != nullptr && env[0] == '0') return false;
+    const char* e6 = std::getenv("SHADOW_ERRATA_E6");
+    if (e6 != nullptr && e6[0] == '0') return false;
+    cpu.install_hle(
+        kEventScriptLoaded, [&stats](Cpu& c) { return event_script_loaded_entry(c, stats); },
+        "errata E6 (Far World): event script far planes stored in the order the tick reads (declines)");
+    return true;
 }
 
 bool install(Cpu& cpu, Stats& stats) {

@@ -1,4 +1,5 @@
 // SCAFFOLDING (R2): camera brackets, clears and the present as views, passes and frame packets - deleted by R5: the render tree's lift describes views and passes to the renderer itself
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 
 #include "gekko/cpu.h"
 #include "gekko/gc_addr.h"
+#include "gekko/game_memory_end.h"
 #include "far_world/world_cache.h"
 #include "rw_driver.h"
 
@@ -202,7 +204,83 @@ u32 RwDriver::camera_begin(Cpu& c, u32 camera) {
         ++stats_.camera_mismatches;
     bracket_view_ = static_cast<std::size_t>(view - views_.data());
     bracket_valid_ = true;
+    if (e5_on_)
+        e5_refresh(c);
+    if (far_world_)
+        far_world_view(c, camera);
     return 1u;
+}
+
+// ---- Far World: the host render distance (far_world/far_render.h) -------------------------------------------------
+
+namespace {
+
+// TBlockManage (the registry 0x8051DFA8, element 0) holds the stage's block table, STGnnnn.BDT, swapped in place:
+// +0x40 the record count, records of 0x20 bytes from +0x44: {block, min[3], max[3], word} (distance-streaming-re 03,
+// SetBDT 0x8003AB90; the count is clamped to 168 there).
+constexpr u32 kBlockManageRegistry = 0x8051DFA8u;
+constexpr u32 kBlockManageBdt = 0x34u;
+constexpr u32 kBdtCount = 0x40u, kBdtRecords = 0x44u, kBdtRecordSize = 0x20u, kBdtMin = 0x04u, kBdtMax = 0x10u;
+constexpr u32 kBdtMaxRecords = 168u;
+
+bool guest_pointer(u32 address) {
+    return address >= 0x80000000u && address < gekko::game_memory_end() && (address & 3u) == 0u;
+}
+
+}  // namespace
+
+// At the in-stage camera's bracket (guest memory only read): the stage's extent from every BDT box, the horizon from
+// the eye, and the view published for host culling. The guest camera's planes are never written.
+void RwDriver::far_world_view(Cpu& c, u32 camera) {
+    if (camera != c.mem_read32(layout::kInStageCameraHolder) || bracket_camera_.parallel)
+        return;
+    far_world::StageExtent extent;
+    const u32 manager = c.mem_read32(kBlockManageRegistry);
+    const u32 bdt = guest_pointer(manager) ? c.mem_read32(manager + kBlockManageBdt) : 0u;
+    if (guest_pointer(bdt)) {
+        const u32 count = std::min(c.mem_read32(bdt + kBdtCount), kBdtMaxRecords);
+        for (u32 i = 0; i < count; ++i) {
+            const u32 record = bdt + kBdtRecords + i * kBdtRecordSize;
+            const far_world::Vec3 lo{read_f32(c, record + kBdtMin), read_f32(c, record + kBdtMin + 4u),
+                                     read_f32(c, record + kBdtMin + 8u)};
+            const far_world::Vec3 hi{read_f32(c, record + kBdtMax), read_f32(c, record + kBdtMax + 4u),
+                                     read_f32(c, record + kBdtMax + 8u)};
+            if (!std::isfinite(lo.x + lo.y + lo.z + hi.x + hi.y + hi.z))
+                continue;
+            if (!extent.valid) {
+                extent.min = lo;
+                extent.max = hi;
+                extent.valid = true;
+            } else {
+                extent.min = {std::min(extent.min.x, lo.x), std::min(extent.min.y, lo.y), std::min(extent.min.z, lo.z)};
+                extent.max = {std::max(extent.max.x, hi.x), std::max(extent.max.y, hi.y), std::max(extent.max.z, hi.z)};
+            }
+        }
+    }
+    far_world::set_stage_extent(extent);
+    const render::Camera& cam = bracket_camera_;
+    far_world::HostView v;
+    v.valid = true;
+    v.frame = stats_.frames;
+    v.right = {cam.frame.m[0][0], cam.frame.m[1][0], cam.frame.m[2][0]};
+    v.up = {cam.frame.m[0][1], cam.frame.m[1][1], cam.frame.m[2][1]};
+    v.forward = {cam.frame.m[0][2], cam.frame.m[1][2], cam.frame.m[2][2]};
+    v.eye = {cam.frame.m[0][3], cam.frame.m[1][3], cam.frame.m[2][3]};
+    const View& view = views_[bracket_view_];
+    const float share_w = view.screen_width > 0.0f ? view.width / view.screen_width : 1.0f;
+    const float share_h = view.screen_height > 0.0f ? view.height / view.screen_height : 1.0f;
+    const float shape = share_h > 0.0f ? share_w / share_h : 1.0f;
+    const render::ViewWindow window = render::displayed_window(
+        render::ViewWindow{cam.view_window_x, cam.view_window_y}, kDisplayAspect * shape, output_aspect() * shape,
+        cam.framing);
+    v.window_x = window.x;
+    v.window_y = window.y;
+    v.near_plane = cam.near_plane;
+    v.guest_far = cam.far_plane;
+    v.horizon = far_world::horizon_of(extent, v.eye, cam.far_plane);
+    v.pixels_high = static_cast<float>(far_world::output_pixels_high()) * share_h;
+    far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
+    haze_horizon_ = v.horizon;
 }
 
 bool RwDriver::ensure_pass() {
@@ -252,6 +330,13 @@ u32 RwDriver::camera_clear(Cpu& c, u32 camera, u32 colour, u32 mode) {
                                  static_cast<float>((rgba >> 16) & 0xFFu) / 255.0f,
                                  static_cast<float>((rgba >> 8) & 0xFFu) / 255.0f, 1.0f};
     background_set_ = true;
+    // Far World / E5: RenderStart clears with TFogSet's colour bytes (0x8057E760), which carry the truncation stall
+    // (D2); the clear takes E5's colour instead (the guest bytes stay as they are).
+    if (e5_on_ && colour == layout::kSystemObject) {
+        e5_refresh(c);
+        if (e5_valid_ && e5_.has_colour())
+            background_ = render::Float4{e5_.red() / 255.0f, e5_.green() / 255.0f, e5_.blue() / 255.0f, 1.0f};
+    }
     return 1u;
 }
 
@@ -269,6 +354,7 @@ void RwDriver::submit_frame(Cpu& c) {
     }
     render::FramePacket packet = builder_.finish();
     packet.background = background_;
+    packet.far_world = far_world_;
     packet.game_ticks = c.game_clock().now();
     if (event_framed_.load(std::memory_order_acquire)) {
         packet.content_aspect = 4.0f / 3.0f;

@@ -188,3 +188,26 @@ The first design (held requests, a pinned timer) is retired; see `docs/voice_sub
 - Failsafe: nothing is held beyond the ADX header length / 24 kHz + 0.5 s (120 s if unreadable); counted. A stuck stream cannot hold the queue or a linger.
 - Japanese voice language, switch off, `SHADOW_NATIVE_MESSAGE=off` and verify mode: no effect (the off and verify runs run the original / the faithful code).
 - Code: `gekko/native_message_system.h` `WindowLifetime`, `native_message_system.cpp`; test `native_message_voice_tests`; trace events `linger_start/end`, `gate_start/end`, `hold_failsafe`.
+
+## E5 - the stage fog's colour, stall and end (Far World, 2026-11-29; renderer only)
+
+The three GameCube-port defects of the stage fog task TFogSet (exec 0x8016A904; evidence
+`distance-streaming-re\05-fog\README.md` sections 5, 12 and `fog-colour-intel\NOTES.md`): D1 the FOGCOLOR word is
+packed for a little-endian reader (GX gets file G, R, 0), D2 the colour lanes are truncated every frame (a rising lane
+stalls ~50 (m + 1) / m below its target and carries over between stages, the clear colour too), D3 entry +0x20, the
+authored fog end, is never read. Fix: the renderer evaluates the active entries itself at the FOGCOLOR read-back
+0x8016A9B4 (once per TFogSet run past its gates, twice per frame in split screen), in floats with the guest's own
+0.98 / 0.02 rule; the guest's word, easing, planes, +0x1809 and clear-colour bytes stay bit for bit. Additive draws
+(destination factor One) fog toward black (the lamp squares, fog-colour-intel round 8). On with `--far-world`;
+`SHADOW_ERRATA_E5=0` / `SHADOW_ERRATA=0` off; `SHADOW_ERRATA_E5=1` on without Far World. Code:
+`runtime/include/far_world/haze.h`, `runtime/scaffold/rw_driver/render_states.cpp`. Details:
+`docs/far-world/WC_NOTES.md`.
+
+## E6 - an event script's far plane is read byte-reversed (Far World, 2026-11-29; guest state, Far World only)
+
+The `.scr` completion 0x8017438C swaps every used command field but +0x44, which EventScr_Tick 0x801740B8 reads
+big-endian (D4): event8001 sets far 1.3549568e9 instead of 50000, event8004 never applies 15000. Fix at the
+completion's entry: commands whose authored (little-endian) +0x44 is a far plane (>= 1000) get it stored in the order
+the tick reads; event1001's 1 / 48 / 516 / 0xDBDBCC are not far planes and stay as the original reads them. Installed
+with `--far-world` only (it changes the guest camera's far plane in those scenes); `SHADOW_ERRATA_E6=0` /
+`SHADOW_ERRATA=0` off. Code: `game_errata.h` / `game_errata.cpp`.

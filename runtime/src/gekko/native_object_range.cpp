@@ -141,6 +141,8 @@ void NativeObjectRange::in_range(Cpu& c) {
 
     if ((c.mem_read32(entry + kEntryFlags) & kAlwaysInRange) != 0u) {
         ++stats_.always_in_range;
+        // Far World: the spawn of an always-in-range entry is still a spawn the far range keeps its books of.
+        if (spawn && far_ != nullptr) (void)far_->spawn_test(c, c.gpr[3], c.gpr[4], entry, point, true);
         c.gpr[3] = 1u;
         return;
     }
@@ -148,7 +150,9 @@ void NativeObjectRange::in_range(Cpu& c) {
     read_position(c, entry, position);
     read_position(c, point, at);
     // fcmpu, then cror eq <- lt | eq: within or on the boundary; NaN is out.
-    const bool within = distance_squared(position, at) <= in_range_limit(c.mem_read8(entry + kEntryRange));
+    bool within = distance_squared(position, at) <= in_range_limit(c.mem_read8(entry + kEntryRange));
+    // Far World: the spawn may come from the far range (the policy keeps the original answer as orig_seen).
+    if (spawn && far_ != nullptr) within = far_->spawn_test(c, c.gpr[3], c.gpr[4], entry, point, within);
     if (spawn && within) {
         ++stats_.spawns;
         if (listener_ != nullptr) {
@@ -169,35 +173,57 @@ void NativeObjectRange::out_of_range(Cpu& c) {
         c.gpr[3] = 0u;
         return;
     }
-    // 0x80009548 creates the player list on first use; by the time any
-    // object asks, the stage has made it.
-    const u32 players = c.mem_read32(c.gpr[13] + kSdaPlayers);
-    if (players == 0u) {
-        stop(c, "an object asked before the player list exists");
-        return;
-    }
-    const u32 count = c.mem_read32(players + kPlayersCount);
-    const u32 measured = c.mem_read8(kFrameObject + kTwoPlayers) != 0u ? 2u : 1u;
-    // 0x8000DFD0's bounds check (the original stops in its assert).
-    if (count < measured) {
-        stop(c, "the player list holds " + std::to_string(count) + " of the " + std::to_string(measured) +
-                    " players measured");
-        return;
+    // Far World: an entity alive by the far range leaves by the far range (the policy declines everything else).
+    if (far_ != nullptr) {
+        bool far_out = false;
+        if (far_->leave_test(c, c.gpr[3], entry, far_out)) {
+            c.gpr[3] = far_out ? 1u : 0u;
+            return;
+        }
     }
     float position[3];
     read_position(c, entry, position);
     const float radius =
         out_of_range_radius(c.mem_read8(entry + kEntryRange), read_f32(c, c.gpr[13] + kSdaMargin));
     const float limit = radius * radius;
-    const u32 data = c.mem_read32(players + kPlayersData);
     bool out = true;
+    std::string error;
+    if (!every_player_outside(c, position, limit, out, error)) {
+        stop(c, error);
+        return;
+    }
+    c.gpr[3] = out ? 1u : 0u;
+}
+
+float NativeObjectRange::distance_squared(const float a[3], const float b[3]) noexcept {
+    return gekko::distance_squared(a, b);
+}
+
+bool NativeObjectRange::every_player_outside(Cpu& c, const float pos[3], float limit, bool& out, std::string& error) {
+    // 0x80009548 creates the player list on first use; by the time any
+    // object asks, the stage has made it.
+    const u32 players = c.mem_read32(c.gpr[13] + kSdaPlayers);
+    if (players == 0u) {
+        error = "an object asked before the player list exists";
+        return false;
+    }
+    const u32 count = c.mem_read32(players + kPlayersCount);
+    const u32 measured = c.mem_read8(kFrameObject + kTwoPlayers) != 0u ? 2u : 1u;
+    // 0x8000DFD0's bounds check (the original stops in its assert).
+    if (count < measured) {
+        error = "the player list holds " + std::to_string(count) + " of the " + std::to_string(measured) +
+                " players measured";
+        return false;
+    }
+    const u32 data = c.mem_read32(players + kPlayersData);
+    out = true;
     for (u32 index = 0; index < measured; ++index) {
         float player[3];
         read_position(c, c.mem_read32(data + index * 8u) + kPlayerPosition, player);
         // 0x80169FC8: a player strictly within the radius keeps the object.
-        if (distance_squared(player, position) < limit) out = false;
+        if (gekko::distance_squared(player, pos) < limit) out = false;
     }
-    c.gpr[3] = out ? 1u : 0u;
+    return true;
 }
 
 // (r3 slot) -> f1 = fmadds(100.0f, single(range), 100.0f).

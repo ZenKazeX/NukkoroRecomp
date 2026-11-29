@@ -1,4 +1,6 @@
 #include "gekko/lifted_render.h"
+
+#include "far_world/far_world.h"
 #include "gekko/asset_mount.h"
 #include "far_world/world_cache.h"
 #include "gekko/native_effect_update.h"
@@ -8,6 +10,7 @@
 #include "gekko/native_rw_raster.h"
 
 #include "gekko/display_geometry.h"
+#include "far_world/far_render.h"
 
 #include "game/game_owners.h"
 #include "gekko/native_gx_state.h"
@@ -582,11 +585,31 @@ void LiftedRender::effect_layer_keys(unsigned keys) {
         impl_->effect_overlay.keys(keys);
 }
 
+void LiftedRender::set_far_world(bool on) noexcept {
+    ::far_world::set_enabled(on);
+    if (!impl_->driver)
+        return;
+    const char* errata = std::getenv("SHADOW_ERRATA");
+    const char* e5 = std::getenv("SHADOW_ERRATA_E5");
+    const bool errata_off = errata != nullptr && errata[0] == '0';
+    const bool e5_off = errata_off || (e5 != nullptr && e5[0] == '0');
+    const bool e5_alone = !errata_off && e5 != nullptr && e5[0] == '1';
+    // E5 off with Far World: the haze keeps the guest's colour (capped, from the horizon) - set_far_world(on, false)
+    // still caps it (render_states.cpp far_fog); the GX colour decode stays the original's.
+    impl_->driver->set_far_world(on, on ? !e5_off : e5_alone);
+    if (on || e5_alone)
+        std::fprintf(stderr, "[far-world] %s; fog erratum E5 %s\n",
+                     on ? "on: infinite reverse-Z far, stage horizon, haze capped at 0.35" : "off",
+                     (on ? !e5_off : e5_alone) ? "on" : "off");
+}
+
 void LiftedRender::set_draw_distance(float range_scale) noexcept {
     if (!impl_->driver)
         return;
     // 1: the original (no proxies); above 1, proxies to that many times each entry's range; 8 and up: no limit
     // beyond the projected-size rule.
+    // Far World (far_world/far_world.h) replaces the proxies with the real far entities: no stand-in is drawn then.
+    if (gekko::far_world::enabled()) range_scale = 1.0f;
     impl_->driver->far_objects().set_enabled(range_scale > 1.0f);
     impl_->driver->far_objects().set_range_scale(range_scale >= 8.0f ? 0.0f : range_scale);
     // Measuring: the classes not yet verified are drawn too, and every handover compares their pose with the game's.
@@ -612,15 +635,18 @@ void LiftedRender::set_draw_distance(float range_scale) noexcept {
     }
 }
 
-void LiftedRender::set_far_world(const FarWorldSettings& settings, assets::AssetSystem* assets_system) {
+void LiftedRender::set_far_world_cache(const FarWorldSettings& settings, assets::AssetSystem* assets_system) {
     if (!impl_->driver || !settings.enabled)
+        return;
+    // Diagnostics: SHADOW_FAR_WORLD_CACHE=0 leaves the world cache out of a Far World run (A/B of the cache alone).
+    if (const char* cache = std::getenv("SHADOW_FAR_WORLD_CACHE"); cache != nullptr && cache[0] == '0')
         return;
     scaffold::RwDriver::FarWorldConfig config;
     config.enabled = true;
     config.geometry_budget = static_cast<std::size_t>(settings.geometry_budget_bytes);
     config.workers = settings.workers;
     std::function<bool(const std::string&)> exists;
-    std::function<bool(const std::string&, far_world::ArchiveBytes*)> read;
+    std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read;
     if (assets_system != nullptr && assets_system->mounted()) {
         // The guest's "exists" gate is the baked name list that equals the disc (distance-streaming-re/08); the
         // mounted namespace is the disc's tree (plus what mods replace, which the guest reads too).
@@ -630,7 +656,7 @@ void LiftedRender::set_far_world(const FarWorldSettings& settings, assets::Asset
         };
         // Any thread: the namespace is fixed after the mount and the resource manager takes its own lock; the handle
         // keeps the bytes (a mapped view or a replacement's) alive while the worker parses them.
-        read = [assets_system](const std::string& path, far_world::ArchiveBytes* out) {
+        read = [assets_system](const std::string& path, ::far_world::ArchiveBytes* out) {
             const s32 entry = assets_system->names().resolve(path);
             if (entry < 0)
                 return false;
@@ -646,7 +672,7 @@ void LiftedRender::set_far_world(const FarWorldSettings& settings, assets::Asset
             return true;
         };
     }
-    impl_->driver->set_far_world(config, std::move(exists), std::move(read));
+    impl_->driver->set_far_world_cache(config, std::move(exists), std::move(read));
     impl_->effect_overlay.set_side_text([driver = impl_->driver.get()] { return driver->far_world_hud_text(); });
 }
 
@@ -696,6 +722,7 @@ void LiftedRender::set_logic_aspect(float aspect) {
 }
 
 void LiftedRender::set_output_aspect(std::uint32_t width, std::uint32_t height) {
+    ::far_world::set_output_pixels(width, height);  // Far World's host views (far_world/far_render.h)
     if (impl_->driver && width != 0u && height != 0u)
         impl_->driver->set_output_aspect(static_cast<float>(width) / static_cast<float>(height));
     impl_->output_width = width;

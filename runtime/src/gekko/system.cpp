@@ -13,6 +13,7 @@
 #include "gekko/native_gx_display.h"
 #include "gekko/native_gx_texobj.h"
 #include "gekko/native_shoe_jets.h"
+#include "far_world/entity_range.h"
 #include "gekko/native_rw_alloc.h"
 #include "gekko/native_driver_callbacks.h"
 #include "gekko/menu_backgrounds.h"
@@ -3026,6 +3027,7 @@ void System::start() {
     }, "SE FrameSE (native)");
     frame_limiter_->install();
     object_range_->install();
+    far_world::install(cpu_, *object_range_);  // Far World entity range + random isolation (off: nothing; far_world/entity_range.h)
     motion_store_->install();
     motion_banks_->install();
     sound_banks_->install();

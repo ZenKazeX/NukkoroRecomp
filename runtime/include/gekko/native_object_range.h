@@ -27,6 +27,7 @@
 // larger range.
 
 #include <cstddef>
+#include <string>
 
 #include "gekko/types.h"
 
@@ -58,6 +59,28 @@ public:
     };
     void set_listener(Listener* listener) noexcept { listener_ = listener; }
 
+    // Far World (docs/far-world/ARCHITECTURE.md 2.2): the seam through which the far entity range takes part in the
+    // spawn and leave decisions. Unset (the default, and always with Far World off) the four functions above are the
+    // original's, unchanged.
+    class FarPolicy {
+    public:
+        virtual ~FarPolicy() = default;
+        // The spawn test of 0x800CA8D8 (manager, slot, entry, point): `within` is the original answer (flag 0x80800
+        // included). Returns the answer the spawn uses.
+        virtual bool spawn_test(Cpu& c, u32 manager, u32 slot, u32 entry, u32 point, bool within) = 0;
+        // A leave test 0x800C9D54 of `slot`: true when the policy decides it (`out` is then the answer), false to
+        // keep the original test.
+        virtual bool leave_test(Cpu& c, u32 slot, u32 entry, bool& out) = 0;
+    };
+    void set_far_policy(FarPolicy* policy) noexcept { far_ = policy; }
+
+    // 0x80169FC8's test, shared with the far range: true when every measured player's |position - pos|^2 is not
+    // below `limit` (pos = an entry's position). False with `error` set when the player list cannot be read (the
+    // original stops in its assert there); `out` is then unspecified.
+    static bool every_player_outside(Cpu& c, const float pos[3], float limit, bool& out, std::string& error);
+    // The original single-precision |a - b|^2 (0x8040DE54 then 0x8040DF7C).
+    static float distance_squared(const float a[3], const float b[3]) noexcept;
+
     struct Stats {
         u64 spawn_tests = 0;     // in_range from the spawn path (0x800CA8D8)
         u64 spawns = 0;          // ... that admitted the object
@@ -81,6 +104,7 @@ private:
 
     Cpu& cpu_;
     Listener* listener_ = nullptr;
+    FarPolicy* far_ = nullptr;
     Stats stats_{};
 };
 

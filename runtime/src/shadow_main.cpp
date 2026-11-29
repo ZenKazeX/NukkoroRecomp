@@ -62,6 +62,7 @@ static constexpr const char* kCodeVariant = "";
 #include "gekko/asset_trace.h"
 #include "gekko/measure_probes.h"
 #include "gekko/system.h"
+#include "far_world/far_world.h"
 #include "gekko/xinput_pad.h"
 #include "gekko/asset_mount.h"
 #if defined(SHADOW_RENDER_LIFTED)
@@ -863,9 +864,13 @@ struct Options {
     // authored range; 8 = wherever the object still covers a pixel.
     float draw_distance = 1.0f;  // the original until the far-object proxies leave alpha (user 2026-10-30)
     bool draw_distance_explicit = false;  // given on the command line: display.cfg's draw_distance does not apply
-    // Far World W-A (docs/far-world/WA_NOTES.md): the native world cache; off = the original game.
+    // Far World (docs/far-world/): real far entities with their gameplay held to the original range and random
+    // isolation (WB_NOTES.md); no GameCube far-plane limit in the host renderer, the fog as thin haze (erratum E5)
+    // and the event far-plane erratum E6 (WC_NOTES.md). Off: the original game, bit for bit.
     bool far_world = false;
-    std::uint64_t far_world_budget_mb = 512;  // geometry the renderer may hold for cached blocks; 0 unbounded
+    // W-A, the world cache's memory (docs/far-world/WA_NOTES.md): geometry the renderer may hold for cached blocks
+    // (0 unbounded) and its loader threads.
+    std::uint64_t far_world_budget_mb = 512;
     unsigned far_world_workers = 2;
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): layers off, a soloed layer, a solo
     // without the world. A viewing tool: the game runs the same, only what is drawn changes. F6 in the window too.
@@ -1501,8 +1506,10 @@ void print_usage() {
                  "  --aspect <ratio>          Screen ratio: auto, W:H (4:3, 16:9, 32:10, 64:27, ...) or a number\n"
                  "  --draw-distance <scale>   Object draw distance: 1 (the original) to 8 (to a pixel); default 1\n"
                  "  --far-world               Far World: the whole stage's landscape cached natively and drawn to\n"
-                 "                            the horizon (off: the original game); --far-world-budget-mb <MiB>\n"
-                 "                            (default 512, 0 unbounded), --far-world-workers <1..16> (default 2)\n"
+                 "                            the horizon, real far objects and enemies (gameplay held to the\n"
+                 "                            original range), no far-plane limit, the fog as thin haze (default off);\n"
+                 "                            --far-world-budget-mb <MiB> (default 512, 0 unbounded),\n"
+                 "                            --far-world-workers <1..16> (default 2)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
                  "                            --list-effect-layers)\n"
@@ -2073,6 +2080,15 @@ int run(Options options) {
     }
 
     gekko::System system;
+    if (options.far_world) {
+        // Far World (far_world/far_world.h): set before System::start installs its hooks. Far entities live longer
+        // than the original's, so the game gets the larger heap the mods use (docs/far-world/DEVIATIONS.md).
+        gekko::far_world::g_enabled = true;
+        if (system.guest_memory().extend_legacy_heap(gekko::GuestMemory::kLegacyHeapMaxEnd))
+            std::cout << "Far World: on (game memory 256 MiB)\n";
+        else
+            std::cerr << "Far World: on; warning: the game memory could not be extended\n";
+    }
     gekko::codes::GuestCodeMemory code_memory(system.guest_memory());
     gekko::codes::Engine code_engine(code_memory);
     std::string code_report_extra;  // JSON array of the verdicts, for --code-report
@@ -3349,12 +3365,13 @@ int run(Options options) {
         // The 2D identity hooks' announcements lay the game's 2D out for the real output (R2_DRIVER.md 4.8).
         system.set_hud_listener(lifted_render.hud_listener());
         lifted_render.set_draw_distance(options.draw_distance);
+        lifted_render.set_far_world(options.far_world);
         if (options.far_world) {
             gekko::FarWorldSettings far_world;
             far_world.enabled = true;
             far_world.geometry_budget_bytes = options.far_world_budget_mb << 20;
             far_world.workers = options.far_world_workers;
-            lifted_render.set_far_world(far_world, &system.assets());
+            lifted_render.set_far_world_cache(far_world, &system.assets());
         }
         {
             std::string layer_error;
@@ -3478,6 +3495,8 @@ int run(Options options) {
     }
 #endif
     system.start();
+    if (options.far_world && system.install_far_world_errata())
+        std::cerr << "[far-world] erratum E6 installed (event script far planes)\n";
     // The generated code has no original body for a native owner: every one
     // must be installed before recompiled code runs.
     if (options.recompiled && gekko::recomp::kFunctionCount != 0) {
@@ -9723,10 +9742,6 @@ Options parse_options(int argc, char** argv) {
             options.effects_isolate = true;
             continue;
         }
-        if (argument == "--far-world") {
-            options.far_world = true;
-            continue;
-        }
         if ((argument == "--far-world-budget-mb" || argument == "--far-world-workers") && index + 1 < argc) {
             char* end = nullptr;
             const unsigned long long value = std::strtoull(argv[++index], &end, 10);
@@ -10315,6 +10330,8 @@ Options parse_options(int argc, char** argv) {
                     std::exit(1);
                 }
             }
+        } else if (argument == "--far-world") {
+            options.far_world = true;
         } else if (argument == "--frame-interpolation") {
             options.frame_interpolation = true;
             options.frame_interpolation_explicit = true;
