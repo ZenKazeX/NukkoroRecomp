@@ -14,8 +14,13 @@
 // PRS_VOICE_J.afs and all of the sng_*_J.adx files the PAL tree's English ones call for are found.
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
+
+namespace nio {
+class Source;
+}
 
 namespace gekko {
 
@@ -74,8 +79,9 @@ private:
     std::vector<unsigned char> names_;  // the English name table, after the last slot
     unsigned long long names_at_ = 0, size_ = 0;
     std::vector<Entry> entries_;
-    void* files_[2] = {nullptr, nullptr};  // std::FILE*
-    void* lock_ = nullptr;                 // std::mutex
+    // the two disc files as nio sources (mapped; positional reads, no lock: docs/io/io-core/README.md)
+    std::shared_ptr<nio::Source> files_[2];
+    bool opened_ = false;
 };
 
 }  // namespace gekko

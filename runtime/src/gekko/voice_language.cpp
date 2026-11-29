@@ -2,6 +2,10 @@
 
 #include "gekko/voice_language.h"
 
+#include <span>
+
+#include "nio/source.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -127,20 +131,11 @@ std::uint32_t le32(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 1
 void put_le32(unsigned char* p, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) p[i] = static_cast<unsigned char>(v >> (8 * i));
 }
-bool read_at(std::FILE* f, u64 at, unsigned char* dest, u64 length) {
-#if defined(_WIN32)
-    if (_fseeki64(f, static_cast<long long>(at), SEEK_SET) != 0) return false;
-#else
-    if (fseeko(f, static_cast<off_t>(at), SEEK_SET) != 0) return false;
-#endif
-    return std::fread(dest, 1, static_cast<std::size_t>(length), f) == length;
-}
-std::FILE* open_read(const std::filesystem::path& p) {
-#if defined(_WIN32)
-    return _wfopen(p.c_str(), L"rb");
-#else
-    return std::fopen(p.c_str(), "rb");
-#endif
+bool read_at(nio::Source& f, u64 at, unsigned char* dest, u64 length) {
+    std::uint64_t got = 0;
+    return f.read(at, std::span<std::byte>(reinterpret_cast<std::byte*>(dest), static_cast<std::size_t>(length)), got) ==
+               nio::Status::Ok &&
+           got == length;
 }
 
 }  // namespace
@@ -154,9 +149,9 @@ bool VoiceArchive::open(const VoiceArchivePaths& paths, std::string* error) {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> toc[2];
     std::uint32_t name_table[2][2] = {};
     for (int i = 0; i < 2; ++i) {
-        std::FILE* f = open_read(*p[i]);
-        if (f == nullptr) return fail("cannot open " + p[i]->string());
-        files_[i] = f;
+        files_[i] = nio::open_host_file(*p[i]);
+        if (files_[i] == nullptr) return fail("cannot open " + p[i]->string());
+        nio::Source& f = *files_[i];
         unsigned char head[8];
         if (!read_at(f, 0, head, 8) || std::memcmp(head, "AFS", 4) != 0) return fail(p[i]->string() + " is not an AFS");
         const std::uint32_t count = le32(head + 4);
@@ -185,7 +180,7 @@ bool VoiceArchive::open(const VoiceArchivePaths& paths, std::string* error) {
     }
     // The English name table follows the last slot (the game looks entries up by index).
     names_.resize(name_table[0][1]);
-    if (!names_.empty() && !read_at(static_cast<std::FILE*>(files_[0]), name_table[0][0], names_.data(), names_.size()))
+    if (!names_.empty() && !read_at(*files_[0], name_table[0][0], names_.data(), names_.size()))
         return fail("cannot read the English name table");
     names_at_ = at;
     size_ = align_up(names_at_ + names_.size());
@@ -199,19 +194,15 @@ bool VoiceArchive::open(const VoiceArchivePaths& paths, std::string* error) {
     }
     put_le32(&head_[8u + 8u * count], static_cast<std::uint32_t>(names_at_));
     put_le32(&head_[12u + 8u * count], static_cast<std::uint32_t>(names_.size()));
-    lock_ = new std::mutex();
+    opened_ = true;
     return true;
 }
 
-VoiceArchive::~VoiceArchive() {
-    for (void*& f : files_)
-        if (f != nullptr) std::fclose(static_cast<std::FILE*>(f));
-    delete static_cast<std::mutex*>(lock_);
-}
+VoiceArchive::~VoiceArchive() = default;
 
 bool VoiceArchive::read(u64 offset, u64 length, unsigned char* dest, u64& got, bool japanese) {
     got = 0;
-    if (dest == nullptr || lock_ == nullptr) return false;
+    if (dest == nullptr || !opened_) return false;
     std::memset(dest, 0, static_cast<std::size_t>(length));
     const u64 end = offset + length;
     // The head.
@@ -229,12 +220,11 @@ bool VoiceArchive::read(u64 offset, u64 length, unsigned char* dest, u64& got, b
                                [](u64 o, const Entry& e) { return o < e.slot; });
     if (it != entries_.begin()) --it;
     const int which = japanese ? 1 : 0;
-    std::lock_guard<std::mutex> guard(*static_cast<std::mutex*>(lock_));
     for (; it != entries_.end() && it->slot < end; ++it) {
         const u64 clip_end = it->slot + it->source_size[which];  // zeros from here to the slot's end
         const u64 from = std::max(offset, it->slot), to = std::min(end, clip_end);
         if (from >= to) continue;
-        if (!read_at(static_cast<std::FILE*>(files_[which]), it->source[which] + (from - it->slot), dest + (from - offset),
+        if (!read_at(*files_[which], it->source[which] + (from - it->slot), dest + (from - offset),
                      to - from))
             return false;
     }
