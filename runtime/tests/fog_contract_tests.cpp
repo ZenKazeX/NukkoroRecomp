@@ -60,13 +60,14 @@ constexpr u32 kLandManager = 0x80572560u;
 constexpr u32 kStaticsBegin = 0x80500000u, kStaticsEnd = 0x80600000u;
 
 int g_failures = 0;
+bool g_quiet = false;  // negative controls: their mismatches are expected
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
 bool check(bool ok, const std::string& what) {
     if (!ok) {
         ++g_failures;
-        if (g_failures < 40) std::printf("FAIL: %s\n", what.c_str());
+        if (!g_quiet && g_failures < 400) std::printf("FAIL: %s\n", what.c_str());
     }
     return ok;
 }
@@ -352,7 +353,13 @@ void apply(Machine& m, const Scenario& s) {
     m.bus.write8(kLandManager + fog::kLandFogEnable, 0x55u);
     m.w32(fog::kGameState, 0xDEADBEEFu);
     m.w32(fog::kGameState + fog::kStageIdOffset, 100u);
-    for (int r = 14; r < 32; ++r) m.cpu.fpr[r].bits[0] = m.cpu.fpr[r].bits[1] = 0x4000000000000000ull + r;
+    // Non-volatile FPRs hold singles (both halves), as every value the game keeps there does: the original saves and
+    // restores ps1 with psq_st / psq_l (GQR0, single), which would round a non-single ps1.
+    for (int r = 14; r < 32; ++r) {
+        const double v = static_cast<double>(static_cast<float>(r) * 1.5f + 0.25f);
+        std::memcpy(&m.cpu.fpr[r].bits[0], &v, 8);
+        std::memcpy(&m.cpu.fpr[r].bits[1], &v, 8);
+    }
 }
 
 // ---- exec --------------------------------------------------------------------------------------------------------
@@ -699,7 +706,9 @@ int e5_tests() {
 void control(const char* name, fog::testing::Fault fault, const std::function<int()>& run) {
     fog::testing::set_fault(fault);
     const int failures_before = g_failures;
+    g_quiet = true;
     const int mismatches = run();
+    g_quiet = false;
     fog::testing::set_fault(fog::testing::Fault::None);
     g_failures = failures_before;  // the control's expected failures are not the suite's
     if (mismatches == 0) {
