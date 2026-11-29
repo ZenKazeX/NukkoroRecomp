@@ -62,6 +62,8 @@ public:
     // SetBDT: bdt == nullptr -> false and nothing changes. The caller loads texCM afterwards (LandManager::load_texcm
     // with texcm_path(bdt)) - SetBDT does that in the same call in the original.
     bool set_bdt(std::shared_ptr<const Bdt> bdt);
+    // For an adapter that mirrors a guest object: the BDT as the guest object holds it, nullptr included.
+    void load_bdt(std::shared_ptr<const Bdt> bdt) { bdt_ = std::move(bdt); }
     // Reset: the BDT is dropped, the land manager unloads all, every field from +0x44 through +0x977 is zeroed
     // (current buffer, masks, overrides, slots, resident list), the latch is cleared; the readiness byte +0x978 and
     // the grace counter +0x40, the force flip and the point are NOT touched.

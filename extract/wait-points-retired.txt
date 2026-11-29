@@ -39,3 +39,4 @@
 0x803857EC  audio.ax step 3b (__AXOutNewFrame's DSP mailbox spin, DSPCheckMailToDSP; the frame is native, no DSP, no mailbox)
 0x80385800  audio.ax step 3b (__AXOutNewFrame's DSP mailbox spin, DSPCheckMailToDSP; the frame is native, no DSP, no mailbox)
 0x80385B50  audio.ax step 3b (AXInit's wait for the DSP task's INIT callback, sda 0x5D5C; AXInit is native, there is no DSP task)
+0x80046900  landstream owner step (LandALoadMananger::Exec 0x800466B4 owned: its `_TEX` member scan loop runs natively)

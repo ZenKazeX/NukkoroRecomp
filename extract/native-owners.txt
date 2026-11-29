@@ -828,3 +828,12 @@
 # texture / TLUT region callbacks (__GXData + 0x4C8 / 0x4CC), exact.
 0x80393634 GX default texture region callback
 0x80393730 GX default TLUT region callback
+#
+# runtime/src/gekko/native_landstream.cpp (landstream_owner::install): the landscape block streamer's group-10 pass
+# (docs/distance-streaming/landstream/README.md "Installed"). Must equal landstream_owner::Owners::addresses().
+0x8003AAE8 TBlockManage::Exec
+0x800466B4 LandALoadMananger::Exec
+0x80046438 LandALoad LayerLoaded
+0x80046418 LandALoad ColiLoaded
+0x800463A8 LandALoad TexDictLoaded
+0x80046A60 LandALoadMananger::~LandALoadMananger

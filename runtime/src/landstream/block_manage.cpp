@@ -90,7 +90,8 @@ void BlockManage::stream(SlotPool& land) {
             if (slots_[i] == kNoSlot) {
                 // 0x8003A770: the request is made with the BDT pointer as it is (a TBlockManage without a BDT has
                 // empty masks, so this is never reached without one).
-                slots_[i] = land.request(*bdt_, b);
+                static const Bdt kNoBdt{};
+                slots_[i] = land.request(bdt_ ? *bdt_ : kNoBdt, b);
             } else if (land.slot_state(slots_[i]) == 5) {
                 list_.push_back(static_cast<std::int16_t>(b));
             }
