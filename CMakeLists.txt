@@ -950,6 +950,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
     runtime/src/gekko/native_object_range.cpp
+    runtime/src/far_world/entity_range.cpp
+    runtime/src/far_world/rng_isolation.cpp
     runtime/src/gekko/native_attached_effects.cpp
     runtime/src/gekko/native_shoe_jets.cpp
     runtime/src/gekko/native_gx_state.cpp

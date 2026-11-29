@@ -62,6 +62,7 @@ static constexpr const char* kCodeVariant = "";
 #include "gekko/asset_trace.h"
 #include "gekko/measure_probes.h"
 #include "gekko/system.h"
+#include "far_world/far_world.h"
 #include "gekko/xinput_pad.h"
 #include "gekko/asset_mount.h"
 #if defined(SHADOW_RENDER_LIFTED)
@@ -950,6 +951,8 @@ struct Options {
     // late. Opt-in since 2026-09-16 (--frame-interpolation).
     bool frame_interpolation = false;
     bool frame_interpolation_explicit = false;  // given on the command line: display.cfg's key does not apply
+    // Far World (docs/far-world/ARCHITECTURE.md): real far entities, random isolation; off = the original game.
+    bool far_world = false;
     // Present completed guest frames in arrival order when two land inside one
     // present interval, instead of always the newest (which skipped one and
     // repeated the next). UI thread only; --no-present-fifo is the A/B arm.
@@ -1722,6 +1725,8 @@ void print_usage() {
                  "                            (default on; off permits tearing when supported)\n"
                  "  --render-rate <hz|unlocked>  Independent presentation rate (default 60).\n"
                  "                            Supports 30/60/120/144/165/240 or any positive Hz\n"
+                 "  --far-world               Far World: real objects and enemies spawned at the far range, their\n"
+                 "                            gameplay held to the original range (docs/far-world/); default off\n"
                  "  --frame-interpolation / --no-frame-interpolation\n"
                  "                            Cross-fade completed XFB snapshots when the source\n"
                  "                            runs below 90% of the render rate (default OFF:\n"
@@ -2066,6 +2071,15 @@ int run(Options options) {
     }
 
     gekko::System system;
+    if (options.far_world) {
+        // Far World (far_world/far_world.h): set before System::start installs its hooks. Far entities live longer
+        // than the original's, so the game gets the larger heap the mods use (docs/far-world/DEVIATIONS.md).
+        gekko::far_world::g_enabled = true;
+        if (system.guest_memory().extend_legacy_heap(gekko::GuestMemory::kLegacyHeapMaxEnd))
+            std::cout << "Far World: on (game memory 256 MiB)\n";
+        else
+            std::cerr << "Far World: on; warning: the game memory could not be extended\n";
+    }
     gekko::codes::GuestCodeMemory code_memory(system.guest_memory());
     gekko::codes::Engine code_engine(code_memory);
     std::string code_report_extra;  // JSON array of the verdicts, for --code-report
@@ -10282,6 +10296,8 @@ Options parse_options(int argc, char** argv) {
                     std::exit(1);
                 }
             }
+        } else if (argument == "--far-world") {
+            options.far_world = true;
         } else if (argument == "--frame-interpolation") {
             options.frame_interpolation = true;
             options.frame_interpolation_explicit = true;

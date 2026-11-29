@@ -1,4 +1,6 @@
 #include "gekko/lifted_render.h"
+
+#include "far_world/far_world.h"
 #include "gekko/native_effect_update.h"
 #include "gekko/native_rw_world.h"
 #include "gekko/native_rw_device_state.h"
@@ -578,6 +580,8 @@ void LiftedRender::set_draw_distance(float range_scale) noexcept {
         return;
     // 1: the original (no proxies); above 1, proxies to that many times each entry's range; 8 and up: no limit
     // beyond the projected-size rule.
+    // Far World (far_world/far_world.h) replaces the proxies with the real far entities: no stand-in is drawn then.
+    if (gekko::far_world::enabled()) range_scale = 1.0f;
     impl_->driver->far_objects().set_enabled(range_scale > 1.0f);
     impl_->driver->far_objects().set_range_scale(range_scale >= 8.0f ? 0.0f : range_scale);
     // Measuring: the classes not yet verified are drawn too, and every handover compares their pose with the game's.
