@@ -1035,8 +1035,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_cri_file_device.cpp
     runtime/src/gekko/native_rtgcnfs.cpp
     runtime/src/gekko/ds_asyncio.cpp  # distance + streaming rewrite, piece asyncio (docs/distance-streaming/asyncio/)
-    runtime/src/gekko/io_port.cpp     # I/O rewrite, piece io-callers (docs/io/io-callers/): the I/O port
-    runtime/src/gekko/io_callers.cpp  # ... the RW file API / TBGRead owners and the publication rule
+    runtime/src/gekko/io_callers.cpp  # I/O rewrite, piece io-callers (docs/io/io-callers/): RW file API / TBGRead owners
     runtime/src/gekko/native_jobs.cpp
     runtime/src/gekko/native_expand_jobs.cpp
     runtime/src/gekko/native_one.cpp
@@ -1078,6 +1077,13 @@ add_library(shadow_runtime_common OBJECT
     # native/hal-alloc: the RwMalloc / RwFree chain above the OS heap
     runtime/src/gekko/native_rw_alloc.cpp
 )
+# io-callers' I/O port (docs/io/io-callers/README.md section 6): on the nio engine once rewrite/io-core is in the tree
+# (the brief's one-file switch, automatic at the merge), else the adapter over the asset system.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/nio/engine.cpp")
+    target_sources(shadow_runtime_common PRIVATE runtime/src/gekko/io_port_nio.cpp)
+else()
+    target_sources(shadow_runtime_common PRIVATE runtime/src/gekko/io_port.cpp)
+endif()
 # The runtime sources the lifted (shipping) tree does not compile. One list: it removes them below, and the generator's
 # liveness roots for that tree (extract/liveness-roots-lifted.txt) are generated without their literals, so guest code
 # only they enter is not kept (tools/ppcrecomp/liveness_roots.py --without; the native_liveness_roots_lifted test
