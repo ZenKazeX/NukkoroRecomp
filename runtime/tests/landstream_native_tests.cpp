@@ -165,9 +165,12 @@ void test_schedule() {
     // A stored member (callback in P+4) and a read one pass slower move the schedule as r2-04 says.
     const Schedule slow = run_schedule(3, 5, 1000, 0);
     check(slow.listed == 15, "one extra read pass -> N+15");
-    // Pause for 3 passes in the middle (pass 5..7): loader steps stop, callbacks still land; +3 at most.
-    const Schedule paused = run_schedule(2, 5, 5, 3);
-    check(paused.listed > 14 && paused.listed <= 17, "pause shifts the schedule (listed " + std::to_string(paused.listed) + ")");
+    // Pause passes 2..4 (the loader waits on the read, state 7): its steps stop, so everything moves by 3.
+    const Schedule paused = run_schedule(2, 5, 2, 3);
+    check(paused.listed == 17, "pause during the read wait: N+17 (listed " + std::to_string(paused.listed) + ")");
+    // Pause passes 5..7 (state 9, waiting on member jobs that keep running and calling back): no shift.
+    const Schedule waiting = run_schedule(2, 5, 5, 3);
+    check(waiting.listed == 14, "pause during the member jobs: N+14 (listed " + std::to_string(waiting.listed) + ")");
     // Negative control: the N+14 check rejects the slow seam.
     check(slow.listed != 14, "schedule negative control");
     std::printf("PASS-SECTION schedule: request N=%d, listed / ready N+%d, loader deleted N+%d; +1 read pass -> N+%d; "

@@ -1225,6 +1225,8 @@ bool run_loader(Guest& g, Rng& rng, LoaderRun& out, unsigned scenario) {
     land.set_texcm(0x6F000000u);
     // ctor
     fill(m, kLoader, lg::kLoaderSize, 0xCD);
+    // The ctor leaves pending[15] as the heap had it; nothing reads it before StartLayers clears it (natively 0).
+    fill(m, kLoader + lg::kLoaderPending, ls::kLayers, 0);
     shared.log.clear();
     g.call(kLoaderCtor.entry, {kLoader, kGroup, kBdt, static_cast<u32>(block), slot_address(s)});
     const auto glog_ctor = shared.log;
