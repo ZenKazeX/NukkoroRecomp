@@ -1,0 +1,185 @@
+# landdisp: land display, culling and the camera clip planes, native (distance + streaming rewrite)
+
+Piece `landdisp` of the native rewrite of the distance and streaming systems (brief:
+`H:\ShadowTheHedgehogDiskGC_Extract\distance-streaming-re\REWRITE_BRIEF.md`). Branch `rewrite/ds-landdisp`, base
+`rewrite/far-world` 7fe994a. RE record: `distance-streaming-re\04-land-display-culling-camera\README.md` (sections 4-12),
+`r2-04-frame-order-io\README.md` 3a-3c. Every address below was re-read in `main.dol` (GUPP8P) for this rewrite; the
+disassembly is quoted by address in the code comments.
+
+## 1. What is native
+
+`runtime/include/landdisp/` (header-only, namespace `landdisp`). Every function works on GUEST memory (the game's
+big-endian structures at their guest addresses) through a port (`guest_port.h`), because the memory these functions
+write is gameplay-visible: the sector arrays live in the shared heap, the render stamps and the world-sphere cache are
+read by collision, the camera's clip planes are read back by TFogSet and events (04 REWRITE SPEC (a)). The two layers
+the brief asks for:
+
+**Original rules, bit-exact** (each PROVEN, section 2):
+
+| file | functions | originals |
+|---|---|---|
+| `culling.h` | `frustum_test_sphere`, `world_sync_camera` (the BSP sector walk with its heap growth), `atomic_world_sphere` (the sphere cache), `sector_render_atomics` (stamps), `sector_render`, `for_all_sectors_in_frustum(_guest)`, `world_render`, `world_add_camera`, `world_remove_camera`, the world plugin's camera hooks `world_camera_begin` / `_end` / `_sync`, the clip-plane writers `camera_set_far` / `camera_set_near` / `camera_set_view_window` (with `camera_update_z`), and the RW leaves they need on guest memory: `frame_get_ltm`, `frame_update_objects`, `rw_sqrt` | 0x80486718, 0x804626A8, 0x80457720, 0x804603E0, 0x80460318, 0x80463538, 0x80460FAC, 0x80463180, 0x804631D4, 0x80461B6C, 0x80461BB8, 0x80461BF4, 0x8048665C, 0x804865A0, 0x804869A0; 0x804882E8, 0x8048827C, 0x80483390 |
+| `land_display.h` | `land_disp_exec`, `land_draw_layer`, `layer_states` (driven by `recipe_for(flags)`, the recipe as data), `layer_world_pass`, `camera_render_exec` / `_states` / `_close_exec`; the layer table (`kLayers`), flags, render levels and the frame order (`FrameStep`, `frame_step_of_layer`) as data | 0x8004620C, 0x800471BC, 0x80046D80, 0x801D04D4, 0x801D0554, 0x801D0418 |
+| `land_material.h` | `land_env_map_scale`, `clump_env_map_scale`, `atomic_env_map_scale`, `material_env_map_scale` (`env_map_clamp`), `world_for_all_materials`; the flip-books `texture_change_frame_at` (`flipbook_local_time`, `flipbook_key`), `texture_change_apply`, `texture_change_exec` | 0x80038148, 0x80038184, 0x80039058, 0x800390A0, 0x804616BC, 0x8004F0FC, 0x8004F1C4, 0x8004F3C4 |
+
+**Modernized host side** (`host_band.h`, read-only by construction: it takes `host::ReadOnly<Port>`, which has no write
+operation, so a guest write does not compile):
+
+- `render_far(guest far, feature far)`: the host render distance, `max` of the two; it never reaches the guest camera.
+- `read_guest_view`: what a host projection needs from the guest camera (near, far, fog plane, window, offset, LTM).
+- `guest_frustum` / `host_frustum`: the camera's planes / box / eye as the walk reads them; the host frustum keeps the
+  guest's side and near planes (whichever builder made them: RenderWare's, or System::native_frustum_build's displayed
+  picture) and moves the far corners along their rays to the render far, the far plane through them, the box over the
+  near and moved far corners (rounded outwards).
+- `walk`: the sector walk of 0x804626A8 without its writes - same traversal order, same leaf test, no heap, no depth
+  limit.
+- `band(world, camera, render far)`: what the host draws beyond the guest's culling in one world pass - the sectors the
+  host frustum keeps that the guest did not list, and the rpATOMICRENDER atomics tied only to those sectors whose
+  host-computed sphere (`world_sphere`: 0x80457720's arithmetic without its cache writes) the host frustum keeps.
+- `layer_recipe(layer)`: the layer's render recipe from the live table, so band draws use the pass's own look;
+  `frame_step_of_layer` places them in the frame (draw before the guest's draws of that pass).
+- `env_map_coefficient`, `flipbook_frame`: the material rules for landscape the host loads itself (0.45 + clamp; the
+  flip-book frame from the shared land clock, erratum E3's rule).
+
+With render far <= guest far the band is empty, so a host that always asks for it costs nothing on stages that do not
+extend. 2P: one call per world pass, so per viewport (the camera frame is replaced per viewport, r2-04 3c).
+
+## 2. Proofs (`runtime/tests/landdisp_tests.cpp`, CTest `landdisp_tests`, labels `reference;native-contract`)
+
+Two copies of the game in the reference interpreter: side A runs the ORIGINAL instructions, side B the native function
+through a port whose guest calls run in side B's interpreter. Every guest function outside the piece is a recorded host
+stub that answers deterministically from its arguments and its position in the call sequence (so both sides get the
+same answers only while their call sequences agree). After every case: every recorded call in order with its arguments
+(and f1 where a float is passed), the results, and every byte of the case's objects, the engine block (RwGlobals:
+curCamera, curWorld, renderFrame, the dirty-frame list), the guest heap behind RwMalloc / RwRealloc (with every
+allocation's size and hint), the layer table and the globals written (env-map scale, cutscene clock, block manager,
+driver byte).
+
+| suite | cases | input domain |
+|---|---|---|
+| frustum test sphere | 20,000 | random planes and spheres, huge / tiny values, NaN planes, infinite and NaN spheres |
+| world sync | 3,000 | random BSPs (depth 2-10, plane types 0/4/8, +-0 split values), all four render orders, cameras with random planes (closest bytes usually the normal's sign), boxes incl. -0 and inverted, plane distances incl. +-NaN / +-inf / +-0 INPUTS; sector arrays absent / empty / partly filled, capacity 0-79, garbage counts; failing malloc / first or second realloc; dirty camera frames |
+| atomic world sphere | 5,000 | geometries of 1-3 morph targets (or none), start / end morph -1..3, interpolator flags random, private bits random, LTMs rotated / scaled, type words random, frame roots clean or dirty (sync called) |
+| world pass | 1,500 x 1-3 passes | the six-call pass (AddCamera, begin hook, sync hook, RpWorldRender, end hook, RemoveCamera) repeated on the same world and camera, atomics tied to several sectors, render flags off now and then, renderFrame wrapping at 0xFFFF, the sector-geometry callback returning NULL, original begin / end / sync failing; then ForAllSectors with a guest callback and the sector loop alone on every leaf |
+| camera setters | 4,000 | projections 1 / 2 / 0 / 3 / -1, near / far zero, negative, huge, z ranges default or random, with and without a frame (dirty or clean root), view windows incl. +0 / -0 |
+| layer states | 3,000 | the 15 table flags and random flag words, with and without a world, fog byte and driver byte random |
+| layer draw / exec | 3,000 | 32 slots with random states, worlds, COLI worlds and block ids, the draw-COLI byte, no block manager, the mask query answering 0 / 1 / non-zero with a zero low byte, object worlds absent / empty / negative clump counts, live table flags random, layer 0x200 bit |
+| camera render | 1,200 | light world present or not, exec / states / close |
+| env map | 3,000 | material lists with NULL entries (the iteration stops), negative and zero counts, NULL world / clump / geometry, MatFX effect types, coefficients NaN / negative / > 1 / inf, the scale global random |
+| texture change | 4,000 | cutscene clock -1 / negative / positive / huge, own clocks the same, periods 0 / negative / huge / normal, key counts -1 / 0-5, keys unsorted, current frames -1..5, dt normal and extreme |
+| camera render (CpuPort) | compile | every function instantiated with the production port |
+| host band | 1,500 | half random cameras, half cameras whose planes, corners and box the ORIGINAL frustum build (0x80485318) and RwBBoxCalculate (0x804844EC) made from real view windows (4:3, 16:9, 21:9) and far planes 800-4000; worlds with ties |
+
+Host band checks: (1) the host walk with the guest frustum lists exactly what the original walk listed, in order;
+(2) the host world sphere equals the original 0x80457720's result bit for bit; (3) the band at the guest far is empty;
+(4) with render far = 4 x guest far: the band holds no listed sector, the farther frustum keeps every listed sector, and
+band = farther walk - listed; (5) guest memory (objects and heap) is unchanged by every host function.
+
+**Negative controls** (`landdisp::Mutation`; each must be detected or the test fails): the sphere test rejecting at
+`d >= r` and computing its dot product unfused; the walk rejecting on `d > 0.0f` instead of the bits as int32, growing by
+49, inverting the render order; the sphere radius picking `right > max` instead of `>=` and ignoring the orthonormal
+type; the sector loop stamping only accepted atomics; the begin hook not incrementing renderFrame; RemoveCamera keeping
+the count; the setters' fnmsubs written as `fma(-a, c, b)` (zero sign); the punch recipe setting Z test before Z write;
+the layer draw querying the mask with mode 0; the env-map clamp sending NaN to 1; the flip-book time by `fmod`.
+
+Floating point: no contraction (`/fp:precise`; `-ffp-contract=off` elsewhere); fmadds / fnmsubs are `std::fmaf` with
+the Gekko's sign rule (`guest_port.h`). One hardware difference stays outside every domain: a NaN the arithmetic
+GENERATES (inf - inf, inf x 0) is 0x7FC00000 on the Gekko and 0xFFC00000 on x86, and the walk decides on the sign of a
+distance's bits; it needs infinite plane normals or boxes, which neither frustum builder nor the world reader produce.
+
+Results of the run: section 6.
+
+## 3. What is installed
+
+Nothing. The piece is a proven library. With Far World off the game is unchanged by this branch (no runtime source
+outside the new headers and the test was touched), so the tape gate's result is the base's (W-E: 12/12). Installing the
+native functions as owners of their guest entries is blocked, concretely:
+
+1. **0x80486718 and 0x80485318 already have an owner**: `System::native_frustum_test` / `native_frustum_build`
+   (`runtime/src/gekko/system.cpp`, HLE at the entries, default on): the frustum of the displayed picture, ElecCoreWall
+   tested at the logic aspect, and W-E's forwarding of every Outside verdict (`far_world::edge_rejected`). The native
+   sector loop therefore takes its sphere test as a policy (`sector_render_atomics<M, P, Test>`): installed, it must call
+   that owner, not its own `frustum_test_sphere`. Whether `guest_call` dispatches an entry's HLE handler in production
+   was not verified.
+2. **The renderer identifies land passes from guest registers and the guest call chain**: `RwDriver::layer_of_caller`
+   walks the guest stack's back chain for a return address inside 0x800471BC (`scaffold/rw_driver/layers.cpp`), W-E's
+   `far_edge_begin` relies on it, and `note_land_class` reads r31 inside 0x80046D80 at each state dispatch. Native
+   0x800471BC / 0x80046D80 leave no guest frame and no r31, so land tagging and W-E's band would switch off. Fix before
+   installing: the driver takes the layer from landdisp (an explicit "land pass L begins / ends" notification from
+   `layer_world_pass`) instead of the call chain.
+3. **Speed**: every seam is a `guest_call` (0x800471BC alone makes up to 6 x 33 per layer per frame); translated code
+   calls directly. The user's rule requires an A/B tape timing that is not slower; it needs the release image build and
+   an exclusive reservation (the coordinator queue held 14 jobs when this was written).
+4. **Gate**: the 12/12 tape gate with the owners installed was not run (it depends on 1-3).
+
+What installation would gain: nothing observable (the proofs show the same bytes); the value of this piece today is the
+documented, proven contract and the host band library for Far World.
+
+## 4. Contracts that differ on purpose
+
+- **Sector-walk stack**: the original's traversal stack holds 76 entries with no overflow check (a BSP with more pending
+  branches overwrites its saved registers, latent 04 (e)); the native grows. Same results wherever the original is
+  defined.
+- **Plane-sector types** other than 0 / 4 / 8 index the original's stack copy of the frustum out of bounds; the native
+  reads the frustum array at `type / 4` (the stream reader refuses other types). The host walk stops on them.
+- **Guest scratch**: the walk's RwError record lives in `port.temp()` (a GuestFrame above the calls' r1), not in the
+  original's stack frame; RwErrorSet receives the same words.
+- **The f1 a callee returns** (MatFX's env coefficient) is taken as a single value, as the callee's `lfs` gives it.
+- **Host band** (all host-side, never guest state): see section 1; the host sphere of an atomic whose frame root still
+  awaits its sync uses the stored LTM (the guest would sync first; the host may not write).
+
+Original bugs kept (feature off and on, they are guest behaviour): the `_M_` recipe inheriting Z states, the 76-entry
+stack, renderFrame's u16 wrap skipping an atomic untested for exactly 65,536 passes, opaque land using the previous
+frame's TFogSet values, 2P running every pass twice with player 0's mask. Erratum E3 (per-block flip-book clocks) stays in
+`game_errata` (hook at 0x80038148's entry, before this piece's function would run).
+
+## 5. Far-visibility hooks (04 REWRITE SPEC (d)) and the seams
+
+| hook | interface | status |
+|---|---|---|
+| (d)1 render far separate from guest far | `host::render_far`, `read_guest_view` | library; W-C's renderer already projects with infinite reverse-Z and never writes camera +0x80/+0x84/+0x88 |
+| (d)2 host culling band | `host::band`, `host::walk`, `host::world_sphere`, `host::host_frustum` | library, proven (section 2). W-E's `far_edge_flush` (`scaffold/rw_driver/far_edge.cpp`) does the same job with its own walk against W-C's HostView; switching it to `host::band` is the integration step (not done here: it needs the image build and the gate) |
+| (d)3 layer recipe per pass | `recipe_for`, `host::layer_recipe`, `frame_step_of_layer` | library |
+| (d)4 backdrop rule for host-loaded blocks | `is_skyline_layer` (layers 0, 1), `host::env_map_coefficient`, `host::flipbook_frame` | library; W-A's world cache applies the skyline rule itself today |
+| (d)5 2P per viewport | `band` per world pass | by construction |
+
+Seams with other pieces (guest calls today, interfaces named in `guest_layout.h` `fn::`):
+- **landstream** (area 03): the block-in-mask query 0x8003AA58 (mode 1 = current mask, low byte tested), the land manager
+  getter 0x8003A868, the slot layout (state +0, layer records +4 + 0xC L, COLI +0xB8, block +0xBC, +0x1808 / +0x1809), the
+  RG1 member callback 0x80046438 that calls `land_env_map_scale`.
+- **fog** (area 05): writes the guest near / far / fog plane through the setters proven here (`camera_set_far` /
+  `camera_set_near`) and land +0x1809 (read by `layer_states`).
+- **stageload** (area 06): the event far save / restore and the script command call `camera_set_far`.
+- **RenderWare** (`rewrite/rw-merged`, not in this base): rwcore's native camera (frustum build, sync, begin / end) and
+  the merged branch's `rpworld` world-camera port (`rw/world/worldcamera.h`: WorldCameraSync 0x804626A8, the hooks,
+  RpWorldAddCamera / RemoveCamera, ForAllSectorsInFrustum, RpAtomicGetWorldBoundingSphere in `clump.cpp`) are the same
+  functions in NATIVE layout (64-bit structures). This piece is their guest-layout counterpart: the same arithmetic
+  order (checked against rw-merged's `clump.cpp` sphere code), proven against the same originals. When the game's
+  RenderWare objects move to native memory, the rw-merged functions replace these; until then the guest-layout ones are
+  what can run on the game's memory. Not duplicated: the frustum build itself (rwcore's).
+- **MatFX** (rw-merged `rw-matfx`): 0x804A3334 / 0x804A39F8 / 0x804A38D8 are guest calls.
+
+## 6. Results
+
+See section 7 of this file after the run (filled in by the run below).
+
+## 7. Run record
+
+(pending)
+
+## 8. Corrections to the RE record
+
+- 04 `functions.tsv` / section 3: 0x80046D80 is 0x43C bytes (0x80046D80..0x800471B8), not 0x304 (the recipe's fog
+  branch ends at 0x800471A8).
+- 04 section 4.5: WorldSyncCamera 0x804626A8 walks the root of the camera EXTENSION's world (ext +0xC), not of its world
+  argument, which it only returns (0x80462718: `lwz r3,0xc(r28)`).
+- 04 section 4.5: 0x804603E0 returns the sector in every case (also when the geometry callback returned NULL), so
+  RpWorldRender's ForAllSectors never stops early.
+- 04 section 4.2 table: the punch branch (0x800) sets Z WRITE before Z test (0x80046F84 state 8, then 0x80046F9C state
+  6); the others set Z test first. Order of render-state calls is observable by the driver.
+- 04 section 4.1: the block-in-mask result is tested by its low byte only (`clrlwi. r0,r3,24` 0x80047250).
+- 04 section 4.7: RwCameraSetFar / SetNear use the raw far / near (not reciprocals) only for projection == 2 (parallel);
+  every other value, including invalid ones, takes the reciprocal path.
+- 04 section 4.5: RwCameraForAllSectorsInFrustum loops while its count is non-zero (a negative count would run ~2^32
+  times); the count and the array pointer are read once.
+- 04 section 4.9: 0x8004F0FC takes the cutscene clock when it is >= 0.0 (a NaN clock selects the set's own clock).
