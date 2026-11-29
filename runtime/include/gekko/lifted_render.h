@@ -22,6 +22,16 @@ namespace gekko {
 
 class Cpu;
 class HudListener;
+namespace assets {
+class AssetSystem;
+}
+
+// Far World W-A (docs/far-world/WA_NOTES.md): the native world cache. Off by default (--far-world turns it on).
+struct FarWorldSettings {
+    bool enabled = false;
+    std::uint64_t geometry_budget_bytes = std::uint64_t{512} << 20;  // 0: unbounded
+    unsigned workers = 2;
+};
 
 struct LiftedRenderOptions {
     bool warp = false;         // the software rasterizer (deterministic; headless gates)
@@ -91,6 +101,10 @@ public:
     // The far-object proxies (docs/DRAW_DISTANCE.md): 1 = the original, none; above 1, to that many times each layout
     // entry's authored range; 8 and up, wherever the projected-size rule allows. After start().
     void set_draw_distance(float range_scale) noexcept;
+    // Far World W-A: the world cache reads the stage's archives through `assets` (the mounted game files; any thread)
+    // and draws the whole stage's landscape. Nothing at all happens while `settings.enabled` is false. After start(),
+    // before the game runs. Its telemetry joins the FPS counter's overlay (left side) and the exit report.
+    void set_far_world(const FarWorldSettings& settings, assets::AssetSystem* assets);
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): `off` a comma list of layer names
     // switched off, `solo` one layer drawn alone (empty: none), `isolate` a solo without the world. False and `error`
     // for an unknown name. Any time; the window's keys change them too (effect_layer_keys, UI thread).

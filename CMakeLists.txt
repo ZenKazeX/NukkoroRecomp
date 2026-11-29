@@ -559,6 +559,34 @@ else()
     target_compile_options(shadow_assets PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# ---- Far World W-A: the native world cache (docs/far-world/ARCHITECTURE.md 2.1, 2.6; docs/far-world/WA_NOTES.md) ----
+# Host-only: disc bytes in (through a reader the game gives it), native meshes, textures and collision out. No guest
+# memory, no gekko/ header; the lifted renderer's scaffolding (runtime/scaffold/rw_driver/far_world.cpp) feeds it the
+# guest's block mask and draws what it holds.
+add_library(shadow_far_world STATIC
+    runtime/src/far_world/memory_budget.cpp
+    runtime/src/far_world/world_collision.cpp
+    runtime/src/far_world/world_cache.cpp)
+target_include_directories(shadow_far_world PUBLIC runtime/src runtime/lift)
+target_compile_features(shadow_far_world PUBLIC cxx_std_20)
+target_link_libraries(shadow_far_world PUBLIC shadow_assets)
+if(MSVC)
+    target_compile_options(shadow_far_world PRIVATE /W4 /permissive-)
+    set_property(TARGET shadow_far_world PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    target_compile_options(shadow_far_world PRIVATE -Wall -Wextra -Wpedantic)
+    find_package(Threads REQUIRED)
+    target_link_libraries(shadow_far_world PUBLIC Threads::Threads)
+endif()
+# The cache on a stage straight from the disc, without the game (inventory, every block's parse, collision, budget and
+# eviction): far_world_probe <files folder> <stage> [budget MiB]. Built on request only.
+add_executable(far_world_probe EXCLUDE_FROM_ALL tools/far_world/far_world_probe.cpp)
+target_link_libraries(far_world_probe PRIVATE shadow_far_world)
+if(MSVC)
+    target_compile_options(far_world_probe PRIVATE /W4 /permissive-)
+    set_property(TARGET far_world_probe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # ---- mods: the mod loader's model, installer and plan (runtime/mods/include/shadow/mods/*.h), shared by the game and the
 # mod manager. Its own include root: it uses no gekko/ header (native_host_isa_consistency keys on runtime/include).
 # Pure C++20 plus Win32 process start for archive types the native zip reader does not take; no game code.
@@ -1200,6 +1228,7 @@ if(SHADOW_RENDER_LIFTED)
         runtime/scaffold/rw_driver/far_objects.cpp
         runtime/scaffold/rw_driver/material_probe.cpp
         runtime/scaffold/rw_driver/layers.cpp
+        runtime/scaffold/rw_driver/far_world.cpp
         runtime/game/game_owners.cpp
         runtime/src/gekko/effect_layer_overlay.cpp
         runtime/src/gekko/lifted_render.cpp)
@@ -1207,7 +1236,7 @@ if(SHADOW_RENDER_LIFTED)
     target_include_directories(shadow_render_lifted PRIVATE runtime/include runtime/scaffold runtime thirdparty/stb)
     target_compile_definitions(shadow_render_lifted PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_features(shadow_render_lifted PRIVATE cxx_std_20)
-    target_link_libraries(shadow_render_lifted PRIVATE shadow_render shadow_rwim shadow_assets shadow_motion)
+    target_link_libraries(shadow_render_lifted PRIVATE shadow_render shadow_rwim shadow_assets shadow_motion PUBLIC shadow_far_world)
     if(MSVC)
         target_compile_options(shadow_render_lifted PRIVATE /W4 /permissive- ${SHADOW_ARCH_FLAGS})
         set_property(TARGET shadow_render_lifted PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

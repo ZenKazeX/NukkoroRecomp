@@ -1,0 +1,446 @@
+// SCAFFOLDING (R2): the Far World world cache's guest reads and its draws in the land layers' frame slots - deleted by R5: the land display's lift draws the cache's blocks itself
+//
+// Far World W-A (docs/far-world/ARCHITECTURE.md 2.1, 2.6; design as built: docs/far-world/WA_NOTES.md).
+//
+// The world cache (runtime/src/far_world/world_cache.h) is host-only. This file is its link to the running game:
+//   * once per frame (submit_frame) it READS the guest's land state - TBlockManage's BDT, its two mask buffers and
+//     readiness latch, the land manager's 32 slots - and hands the cache those values with the frame's cameras;
+//   * after each LandDispManager execute (gekko/far_world_hook.h) it draws the cache's blocks of that display layer
+//     into the in-stage camera's pass with the layer's own render states (0x80046D80's rules, as layer_recipe), so
+//     the cached blocks take the same slot of the frame as the guest's own blocks of that layer (opaque before
+//     translucent, the glare layers inside the glare window).
+// Which blocks: every resident cached block the guest does not draw itself (resident AND in its current mask,
+// 0x800471BC's rule); a block's skyline layers (_N_ _D_) and every layer of a backdrop-only block only while the
+// block is in the guest's current mask - they are the designers' region skylines, which the original never shows
+// two of at once (distance-streaming-re/04 12(d)4; 03 15(d)). Nothing here writes guest memory.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "assets/texture_dictionary.h"
+#include "far_world/world_cache.h"
+#include "gekko/cpu.h"
+#include "gekko/far_world_hook.h"
+#include "gekko/texture_overrides.h"
+#include "gekko/texture_packs.h"
+#include "rw_driver.h"
+
+namespace gekko::scaffold {
+
+namespace render = shadow::render;
+namespace assets = shadow::assets;
+
+namespace {
+
+// The guest's land state (distance-streaming-re/03 sections 4, 8; values only).
+constexpr u32 kBlockManageRegistry = 0x8051DFA8u;  // TBlockManage* [4], only [0] set
+constexpr u32 kTbmBdt = 0x34u;                     // BDT*
+constexpr u32 kTbmCurrentBuffer = 0x44u;           // s32 0 / 1
+constexpr u32 kTbmMasks = 0x48u;                   // s16[168] x 2
+constexpr u32 kTbmMaskBytes = 0x150u;
+constexpr u32 kTbmReadyLatch = 0x979u;             // u8: the current mask was fully resident once
+constexpr u32 kBdtName = 0x00u;                    // char[0x40]
+constexpr u32 kBdtNameBytes = 0x40u;
+constexpr u32 kBdtCount = 0x40u;
+constexpr u32 kBdtRecords = 0x44u;
+constexpr u32 kBdtRecordStride = 0x20u;            // {block, min[3], max[3], unused}
+constexpr u32 kLandManager = 0x80572560u;
+constexpr u32 kLandSlots = 32u;
+constexpr u32 kLandSlotStride = 0xC0u;
+constexpr u32 kLandSlotBlock = 0xBCu;
+constexpr u32 kLandSlotResident = 5u;
+constexpr u32 kLandFogEnable = 0x1809u;
+constexpr u32 kLayerTable = 0x8051E328u;           // 15 x 0x18
+constexpr u32 kLayerStride = 0x18u;
+constexpr u32 kLayerFlags = 0x08u;
+constexpr u32 kLandTaskLayer = 0x30u;              // LandDispManager +0x30: its layer (ctor 0x800462D4)
+constexpr int kGlareLayerFirst = 13;               // _G_, _GL_: GlareWorld, drawn inside the glare window
+
+void land_layer_trampoline(Cpu& c, u32 task, bool before) {
+    if (RwDriver* d = RwDriver::installed())
+        d->far_world_layer_drawn(c, task, before);
+}
+
+far_world::Camera far_camera(const render::Camera& rc, float aspect, float height_px) {
+    far_world::Camera f;
+    for (int k = 0; k < 3; ++k) {
+        f.right[k] = rc.frame.m[k][0];
+        f.up[k] = rc.frame.m[k][1];
+        f.forward[k] = rc.frame.m[k][2];
+        f.position[k] = rc.frame.m[k][3];
+    }
+    f.window_y = rc.view_window_y > 0.0f ? rc.view_window_y : 0.75f;
+    // The displayed picture's width follows its height (R2_DRIVER.md 4.12): the horizontal window is the wider one.
+    f.window_x = std::max(rc.view_window_x, f.window_y * aspect);
+    f.near_plane = rc.near_plane;
+    f.pixel_focal = 0.5f * height_px / f.window_y;
+    return f;
+}
+
+}  // namespace
+
+void RwDriver::set_far_world(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
+                             std::function<bool(const std::string&, far_world::ArchiveBytes*)> read) {
+    if (!config.enabled || world_cache_)
+        return;
+    far_world::Options options;
+    options.enabled = true;
+    options.geometry_budget = config.geometry_budget;
+    options.workers = config.workers;
+    far_world::Sources sources;
+    sources.exists = std::move(exists);
+    sources.read = std::move(read);
+    far_world::GpuSink sink;
+    sink.mesh = [this](assets::MeshData&& mesh) -> std::uint32_t {
+        std::string error;
+        return renderer_.request_mesh(render::Scope::Session, std::move(mesh), &error).value;
+    };
+    sink.texture = [this](const assets::TextureRecord& record) -> std::uint32_t {
+        const std::size_t level0 = assets::level_bytes(record.encoding, record.width, record.height);
+        if (level0 == 0u || record.texels.data == nullptr || record.texels.size < level0)
+            return 0u;
+        render::Renderer::TextureSource source;
+        source.record = record;
+        // A user's texture pack replaces the landscape textures the cache draws exactly as it replaces the guest's
+        // (textures.cpp build_texture): by the base level's Dolphin hash and the palette it uses.
+        std::shared_ptr<const texture_overrides::Override> replacement;
+        if (texture_packs::texture_packs_enabled()) {
+            std::vector<u8> palette;
+            if (assets::is_indexed(record.encoding)) {
+                palette.resize(record.palette.size() * 2u);
+                for (std::size_t i = 0; i < record.palette.size(); ++i) {
+                    palette[i * 2u] = static_cast<u8>(record.palette[i] >> 8);
+                    palette[i * 2u + 1u] = static_cast<u8>(record.palette[i] & 0xFFu);
+                }
+            }
+            replacement = texture_packs::find_replacement(
+                static_cast<u32>(record.encoding), record.width, record.height, record.texels.data, level0,
+                palette.empty() ? nullptr : palette.data(), palette.size(), (record.filter_address & 0xFFu) >= 3u);
+        }
+        if (replacement) {
+            source.record.encoding = assets::TexelEncoding::RGBA8;
+            source.record.width = static_cast<std::uint16_t>(replacement->width);
+            source.record.height = static_cast<std::uint16_t>(replacement->height);
+            source.record.depth = 32u;
+            source.record.palette.clear();
+            source.texels = replacement->gx_rgba8;
+        } else {
+            source.texels.assign(record.texels.data, record.texels.data + level0);
+        }
+        source.options.generate_mips = true;
+        std::string error;
+        return renderer_.request_texture(render::Scope::Session, std::move(source), &error).value;
+    };
+    sink.release_mesh = [this](std::uint32_t mesh) { renderer_.release(render::MeshHandle{mesh}, stats_.frames); };
+    sink.release_texture = [this](std::uint32_t texture) {
+        renderer_.release(render::TextureHandle{texture}, stats_.frames);
+    };
+    world_cache_ = std::make_unique<far_world::WorldCache>(options, std::move(sources), std::move(sink));
+    gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
+    std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s)\n",
+                 static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers));
+}
+
+// The guest's masks and resident slots, once per pass over the layers (the guest's land draw reads them the same way
+// at its draw: 0x800471BC, 0x8003AA58 mode 1).
+void RwDriver::far_world_read_guest(Cpu& c) {
+    fw_.masks_read = true;
+    fw_.current_mask.reset();
+    fw_.either_mask.reset();
+    fw_.guest_drawn.reset();
+    const u32 tbm = c.mem_read32(kBlockManageRegistry);
+    if (tbm == 0u)
+        return;
+    const u32 current = c.mem_read32(tbm + kTbmCurrentBuffer) != 0u ? 1u : 0u;
+    for (u32 b = 0; b < far_world::kMaxBlocks; ++b) {
+        const bool in0 = c.mem_read16(tbm + kTbmMasks + 2u * b) != 0u;
+        const bool in1 = c.mem_read16(tbm + kTbmMasks + kTbmMaskBytes + 2u * b) != 0u;
+        if (current == 0u ? in0 : in1)
+            fw_.current_mask.set(b);
+        if (in0 || in1)
+            fw_.either_mask.set(b);
+    }
+    for (u32 s = 0; s < kLandSlots; ++s) {
+        const u32 slot = kLandManager + kLandSlotStride * s;
+        if (c.mem_read32(slot) != kLandSlotResident)
+            continue;
+        const u32 block = c.mem_read32(slot + kLandSlotBlock);
+        if (block < far_world::kMaxBlocks && fw_.current_mask.test(block))
+            fw_.guest_drawn.set(block);
+    }
+}
+
+void RwDriver::far_world_layer_drawn(Cpu& c, u32 task, bool before) {
+    if (!world_cache_ || !world_cache_->has_stage())
+        return;
+    const u32 layer_word = c.mem_read32(task + kLandTaskLayer);
+    if (layer_word >= static_cast<u32>(far_world::kLayerCount))
+        return;
+    const int layer = static_cast<int>(layer_word);
+    ++fw_.hooks;
+    if (layer < fw_.last_layer) {
+        // A new pass over the layers: the next frame (far_world_frame resets last_layer), or the second viewport of a
+        // split screen.
+        fw_.pending = 0u;
+        fw_.done = 0u;
+        fw_.masks_read = false;
+    }
+    const bool new_pass = !fw_.masks_read;
+    fw_.last_layer = layer;
+    // The alpha-blended layers (flag 0x40: _AF_ _A_ _AL_) go before the guest's own blocks of the layer - the cache's
+    // are the farther ones, so the painter's order holds; every other layer after the guest's (depth sorts them, and
+    // additive blending does not depend on order).
+    const u32 flags = c.mem_read32(kLayerTable + kLayerStride * layer_word + kLayerFlags);
+    const bool blended = (flags & 0x40u) != 0u;
+    if (before && !blended)
+        return;
+    if ((fw_.done & (1u << layer)) == 0u)
+        fw_.pending |= 1u << layer;
+    if (fw_.pending == 0u)
+        return;
+    const u32 camera = c.mem_read32(layout::kInStageCameraHolder);
+    if (camera == 0u || current_camera_ != 0u)
+        return;
+    // The camera's frame must be synchronised (the guest's brackets of this frame have done it); a hierarchy still
+    // marked stale would draw with the previous frame's view - wait for the next layer.
+    const u32 frame = c.mem_read32(camera + layout::kCameraFrame);
+    if (frame != 0u) {
+        const u32 root = c.mem_read32(frame + layout::kFrameRoot);
+        if (root != 0u && (c.mem_read8(root + layout::kFramePrivateFlags) & 1u) != 0u) {
+            ++fw_.deferred;
+            return;
+        }
+    }
+    if (!fw_.masks_read)
+        far_world_read_guest(c);
+    camera_begin(c, camera);
+    if (!bracket_valid_) {
+        current_camera_ = 0u;
+        return;
+    }
+    if (new_pass)
+        fw_.cameras.push_back(far_camera(bracket_camera_, output_aspect(), far_pixel_height_ > 0.0f ? far_pixel_height_ : 720.0f));
+    for (int l = 0; l <= layer; ++l) {
+        if ((fw_.pending & (1u << l)) == 0u)
+            continue;
+        // Inside the glare window the frame's draws are glare sources: only the glare layers belong there.
+        if (glare_window_ && l < kGlareLayerFirst)
+            continue;
+        far_world_draw_layer(c, l);
+        ++fw_.layers_drawn;
+    }
+    fw_.done |= fw_.pending;
+    fw_.pending = 0u;
+    strip_flush();
+    current_camera_ = 0u;
+}
+
+void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
+    const u32 flags = c.mem_read32(kLayerTable + kLayerStride * static_cast<u32>(layer) + kLayerFlags);
+    // The level recipe 0x80046D80's states for these flags (as layer_recipe), over the driver's current fog planes
+    // and colour (the guest's FOGCOLOR / FOGENABLE arming, render_states.cpp).
+    render::Recipe r = recipe();
+    float cutoff = 0.0f;
+    const auto blend = [](u32 rw) { return static_cast<render::Blend>(rw - 1u); };
+    if ((flags & 0x40u) != 0u) {
+        r.src = blend(5u), r.dst = blend(6u), r.depth_test = true, r.depth_write = false;
+    } else if ((flags & 0x80u) != 0u) {
+        r.src = blend(5u), r.dst = blend(2u), r.depth_test = true, r.depth_write = false;
+    } else if ((flags & 0x100u) != 0u) {
+        r.src = blend(10u), r.dst = blend(1u);
+    } else if ((flags & 0x800u) != 0u) {
+        r.src = blend(5u), r.dst = blend(6u), r.depth_test = true, r.depth_write = true;
+        cutoff = 200.0f / 255.0f;
+    } else if ((flags & 0x400u) != 0u) {
+        r.src = blend(5u), r.dst = blend(6u), r.depth_test = false, r.depth_write = false;
+    } else {
+        r.src = blend(5u), r.dst = blend(6u), r.depth_test = true, r.depth_write = true;
+        cutoff = 1.0f / 255.0f;
+    }
+    r.cull = (flags & 0x10u) != 0u ? render::Cull::None : render::Cull::Back;
+    r.fog = (flags & 0x4u) != 0u && c.mem_read8(kLandManager + kLandFogEnable) != 0u;
+    r.alpha_cutoff = 0.0f;
+    const far_world::Camera view =
+        far_camera(bracket_camera_, output_aspect(), far_pixel_height_ > 0.0f ? far_pixel_height_ : 720.0f);
+    // The candidates: resident, holding this layer, not drawn by the guest, allowed by the skyline rule, in view.
+    struct Candidate {
+        far_world::BlockInfo* block;
+        float distance;
+    };
+    std::vector<Candidate> candidates;
+    for (far_world::BlockInfo& b : world_cache_->blocks()) {
+        if (b.state != far_world::BlockState::Resident || b.id < 0 || b.id >= far_world::kMaxBlocks)
+            continue;
+        const far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
+        if (rl.mesh == 0u)
+            continue;
+        const auto id = static_cast<std::size_t>(b.id);
+        if (fw_.guest_drawn.test(id))
+            continue;
+        if ((far_world::is_skyline_layer(layer) || b.backdrop_only) && !fw_.current_mask.test(id))
+            continue;
+        float pixels = 0.0f;
+        if (!far_world::sphere_in_view(view, rl.centre, rl.radius, 1.1f, &pixels) || pixels < 0.5f)
+            continue;
+        const float d[3] = {rl.centre[0] - view.position[0], rl.centre[1] - view.position[1],
+                            rl.centre[2] - view.position[2]};
+        candidates.push_back({&b, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]});
+    }
+    if (candidates.empty())
+        return;
+    // Blended layers far to near (the painter's order within the layer); depth-writing ones as listed (block order).
+    if (!r.depth_write)
+        std::stable_sort(candidates.begin(), candidates.end(),
+                         [](const Candidate& a, const Candidate& b) { return a.distance > b.distance; });
+    if (!ensure_pass())
+        return;
+    if (tag_layers_) {
+        const render::EffectLayer tag = land_layer_of(flags);
+        if (tag != builder_.layer())
+            strip_flush();
+        builder_.set_layer(tag);
+    }
+    builder_.set_key(0u);  // the land does not move
+    for (const Candidate& candidate : candidates) {
+        far_world::BlockInfo& b = *candidate.block;
+        const far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
+        const bool prelit = (rl.world_format & 0x08u) != 0u;
+        const bool modulate = (rl.world_format & 0x40u) != 0u;
+        for (std::size_t j = 0; j < rl.materials.size(); ++j) {
+            const far_world::DrawMaterial& dm = rl.materials[j];
+            render::Material m;
+            m.combine = render::Combine::OneStage;
+            m.vertex_colours = prelit;
+            m.modulate = modulate;
+            m.colour = render::Float4{dm.colour[0], dm.colour[1], dm.colour[2], dm.colour[3]};
+            m.ka = dm.ka;
+            if (dm.texture != 0u) {
+                m.texture = render::TextureHandle{dm.texture};
+                m.sampler = sampler_of(dm.filter_address);
+            }
+            render::Recipe dr = r;
+            dr.alpha_cutoff = dm.has_alpha ? cutoff : 0.0f;
+            builder_.draw(render::MeshHandle{rl.mesh}, static_cast<std::uint32_t>(j), m, render::Float3x4{}, dr);
+            ++fw_.draws;
+        }
+        world_cache_->note_drawn(b, stats_.frames);
+        ++fw_.blocks;
+    }
+}
+
+void RwDriver::far_world_frame(Cpu& c) {
+    if (!world_cache_)
+        return;
+    far_world::FrameInput input;
+    input.frame = stats_.frames;
+    const u32 tbm = c.mem_read32(kBlockManageRegistry);
+    const u32 bdt = tbm != 0u ? c.mem_read32(tbm + kTbmBdt) : 0u;
+    if (tbm != 0u && bdt != 0u) {
+        const u32 count = std::min<u32>(c.mem_read32(bdt + kBdtCount), static_cast<u32>(far_world::kMaxBlocks));
+        char name[kBdtNameBytes + 1u] = {};
+        for (u32 i = 0; i < kBdtNameBytes; ++i) {
+            name[i] = static_cast<char>(c.mem_read8(bdt + kBdtName + i));
+            if (name[i] == '\0')
+                break;
+        }
+        if (tbm != fw_.tbm || bdt != fw_.bdt || count != fw_.records || fw_.stage != name) {
+            fw_.tbm = tbm;
+            fw_.bdt = bdt;
+            fw_.records = count;
+            fw_.stage = name;
+            fw_.boxes.clear();
+            for (u32 r = 0; r < count; ++r) {
+                const u32 rec = bdt + kBdtRecords + kBdtRecordStride * r;
+                far_world::Box box;
+                for (u32 k = 0; k < 3u; ++k) {
+                    box.lo[k] = read_f32(c, rec + 4u + 4u * k);
+                    box.hi[k] = read_f32(c, rec + 0x10u + 4u * k);
+                }
+                fw_.boxes.push_back({static_cast<int>(c.mem_read32(rec)), box});
+            }
+        }
+        input.has_stage = !fw_.stage.empty();
+        input.stage = fw_.stage;
+        input.records = fw_.boxes;
+        input.stage_ready = c.mem_read8(tbm + kTbmReadyLatch) != 0u;
+    } else {
+        fw_.tbm = fw_.bdt = fw_.records = 0u;
+        fw_.stage.clear();
+    }
+    if (!fw_.masks_read)
+        far_world_read_guest(c);
+    input.current_mask = fw_.current_mask;
+    input.either_mask = fw_.either_mask;
+    input.guest_drawn = fw_.guest_drawn;
+    input.cameras = fw_.cameras;
+    // Misses: blocks in a view this frame that the cache does not hold yet (and the guest does not draw).
+    for (const far_world::BlockInfo& b : world_cache_->blocks()) {
+        if (b.state == far_world::BlockState::Resident || b.state == far_world::BlockState::NoArchive || b.id < 0 ||
+            b.id >= far_world::kMaxBlocks || fw_.guest_drawn.test(static_cast<std::size_t>(b.id)))
+            continue;
+        const far_world::Box& box = b.has_bounds ? b.bounds : b.region;
+        const float centre[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]),
+                                 0.5f * (box.lo[2] + box.hi[2])};
+        const float radius = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
+                                              (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
+                                              (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
+        for (const far_world::Camera& cam : fw_.cameras)
+            if (far_world::sphere_in_view(cam, centre, radius, 1.1f, nullptr)) {
+                ++fw_.misses;
+                break;
+            }
+    }
+    world_cache_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
+    world_cache_->update(input);
+    {
+        std::lock_guard<std::mutex> lock(fw_text_mutex_);
+        fw_text_ = world_cache_->summary();
+    }
+    fw_.cameras.clear();
+    fw_.blocks = fw_.draws = fw_.misses = 0u;
+    fw_.masks_read = false;
+    fw_.last_layer = 99;
+    fw_.pending = 0u;
+    fw_.done = 0u;
+}
+
+void RwDriver::far_world_shutdown() {
+    if (!world_cache_)
+        return;
+    gekko::far_world_hook::land_layer_drawn = nullptr;
+    world_cache_->stop(true);
+}
+
+std::string RwDriver::far_world_hud_text() const {
+    std::lock_guard<std::mutex> lock(fw_text_mutex_);
+    return fw_text_;
+}
+
+std::string RwDriver::far_world_report() const {
+    if (!world_cache_)
+        return {};
+    const far_world::Telemetry& t = world_cache_->telemetry();
+    char line[1024];
+    std::snprintf(line, sizeof(line),
+                  "[far-world] %s\n[far-world] stages %llu; loads %llu (failures %llu), evictions %llu, worker time "
+                  "%.1f ms; draws %llu, misses %llu; textures %llu (names not found %llu); peak resident %.2f MiB; "
+                  "collision %s, %zu triangles, %.2f MiB (game-thread wait %.1f ms); layer hooks %llu, layers drawn "
+                  "%llu, deferred %llu\n",
+                  world_cache_->summary().c_str(), static_cast<unsigned long long>(t.stages),
+                  static_cast<unsigned long long>(t.loads_done), static_cast<unsigned long long>(t.load_failures),
+                  static_cast<unsigned long long>(t.evictions), t.load_ms_total,
+                  static_cast<unsigned long long>(t.draws_total), static_cast<unsigned long long>(t.misses_total),
+                  static_cast<unsigned long long>(t.textures), static_cast<unsigned long long>(t.textures_missing),
+                  static_cast<double>(t.peak_bytes) / 1048576.0, t.collision_ready ? "published" : "not published",
+                  t.collision_triangles, static_cast<double>(t.collision_bytes) / 1048576.0,
+                  static_cast<double>(t.collision_wait_us) / 1000.0, static_cast<unsigned long long>(fw_.hooks),
+                  static_cast<unsigned long long>(fw_.layers_drawn), static_cast<unsigned long long>(fw_.deferred));
+    return line;
+}
+
+}  // namespace gekko::scaffold

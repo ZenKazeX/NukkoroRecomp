@@ -81,6 +81,8 @@ render::EffectLayer layer_at(u32 address) noexcept {
 
 }  // namespace
 
+render::EffectLayer RwDriver::land_layer_of(u32 flags) noexcept { return land_layer(flags); }
+
 render::EffectLayer RwDriver::layer_of_caller(Cpu& c) {
     // PowerPC EABI (as asset_trace.cpp call_chain): at a lowered site r1 is the calling function's frame and LR its
     // return address; a frame's word 0 is the back chain, and a function saves its return address at 4(caller frame).

@@ -19,6 +19,7 @@
 #include "gameplay_traversal.h"
 #include "gekko/cpu.h"
 #include "gekko/cpu_diag.h"
+#include "gekko/far_world_hook.h"
 #include "gekko/guest_memory.h"
 #include "gekko/profiling.h"
 #include "gekko/recomp.h"
@@ -1235,6 +1236,10 @@ struct GameplayScheduler::Impl {
     u64 next_id = 1;
     bool installed = false;
     bool faulted = false;
+    // Far World (gekko/far_world_hook.h): a LandDispManager execute in flight and the traversal depth it returns to;
+    // 0 while none (always 0 with Far World off).
+    u32 land_task = 0;
+    std::size_t land_depth = 0;
 
     // STEP-0 R3 measurement (default off). One predictable branch per site
     // while disabled; see FpProbe.
@@ -1397,6 +1402,13 @@ struct GameplayScheduler::Impl {
             double dt = 0.0;
             std::memcpy(&dt, &cpu.fpr[31].bits[0], sizeof dt);
             gekko::note_uv_anim_manager_step(static_cast<float>(dt));
+        }
+        // Far World: a landscape layer's draw; the world cache draws its blocks of that layer once it has returned.
+        if (gekko::far_world_hook::land_layer_drawn != nullptr &&
+            (entry & ~3u) == gekko::far_world_hook::kLandDispExecute) {
+            gekko::far_world_hook::land_layer_drawn(cpu, node, true);
+            land_task = node;
+            land_depth = active.size();
         }
         dispatch(entry & ~3u, 0x8004EDA4u);
     }
@@ -1631,6 +1643,12 @@ struct GameplayScheduler::Impl {
         // STEP-0 R3 measurement (default off).
         if (fp_measure && !traversal.fp_suspended)
             fp_probe->on_continuation(traversal.fp, traversal.id);
+        if (land_task != 0u && land_depth == active.size()) {
+            const u32 task = land_task;
+            land_task = 0u;
+            if (gekko::far_world_hook::land_layer_drawn != nullptr)
+                gekko::far_world_hook::land_layer_drawn(cpu, task, false);
+        }
         return advance();
     }
 };
@@ -1663,6 +1681,7 @@ void GameplayScheduler::discard_traversals() noexcept {
     while (!impl_->active.empty()) impl_->recycle_top();
     impl_->open_levels = 0;
     impl_->faulted = false;
+    impl_->land_task = 0;
     // STEP-0 R3 measurement: the probe survives the load; its episode does not.
     if (impl_->fp_probe) impl_->fp_probe->note_state_load();
 #if defined(SHADOW_TRACY)

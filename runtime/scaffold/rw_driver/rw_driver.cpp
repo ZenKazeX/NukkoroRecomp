@@ -5,7 +5,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "far_world/world_cache.h"
 #include "gekko/cpu.h"
+#include "gekko/far_world_hook.h"
 #include "gekko/native_rw_raster.h"
 
 namespace gekko::scaffold {
@@ -52,6 +54,10 @@ RwDriver::RwDriver(shadow::render::Renderer& renderer, shadow::render::PacketQue
 
 RwDriver::~RwDriver() {
     uninstall();
+    if (world_cache_) {
+        gekko::far_world_hook::land_layer_drawn = nullptr;
+        world_cache_.reset();  // its workers stop; its renderer handles go back
+    }
 }
 
 void RwDriver::install() {

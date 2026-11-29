@@ -14,7 +14,10 @@
 // longer holds it.
 
 #include <atomic>
+#include <bitset>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <functional>
 #include <map>
 #include <string>
@@ -27,6 +30,7 @@
 #include "gekko/hud_listener.h"
 #include "gekko/appear_fade.h"
 #include "far_objects.h"
+#include "far_world/types.h"
 #include "material_probe.h"
 #include "ui/hud_layout.h"
 #include "game/rw_api.h"
@@ -39,6 +43,10 @@
 namespace gekko {
 class Cpu;
 }
+
+namespace far_world {
+class WorldCache;
+}  // namespace far_world
 
 namespace gekko::scaffold {
 
@@ -310,6 +318,28 @@ public:
     // The far-object proxies (far_objects.h): the game's gadget library, on/off, the farthest proxy, and the render
     // height the projected-size rule measures in.
     FarObjects& far_objects() noexcept { return far_; }
+    // Far World W-A (far_world.cpp; docs/far-world/WA_NOTES.md): the native world cache - every landscape block of the
+    // stage loaded on host threads into native memory and drawn in its layer's slot of the frame wherever the guest
+    // does not draw it itself. Off: nothing is created and no hook is installed. Before the game runs.
+    struct FarWorldConfig {
+        bool enabled = false;
+        std::size_t geometry_budget = std::size_t{512} << 20;  // bytes; 0 unbounded
+        unsigned workers = 2;
+    };
+    void set_far_world(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
+                       std::function<bool(const std::string&, far_world::ArchiveBytes*)> read);
+    bool far_world_enabled() const noexcept { return world_cache_ != nullptr; }
+    // The telemetry line for the HUD (any thread; empty while off).
+    std::string far_world_hud_text() const;
+    // The exit report's lines (after the game thread stopped; empty while off).
+    std::string far_world_report() const;
+    // Before the renderer is destroyed: the cache's loaders stop and its handles are left to the renderer's teardown.
+    void far_world_shutdown();
+    // The scheduler's hook (gekko/far_world_hook.h): LandDispManager `task` is about to draw its layer (`before`) or
+    // has drawn it.
+    void far_world_layer_drawn(Cpu& c, u32 task, bool before);
+    // The land layer a render-class flags word names (layers.cpp).
+    static shadow::render::EffectLayer land_layer_of(u32 flags) noexcept;
     // Diagnostics: GEKKO_MATERIAL_PROBE (material_probe.h).
     MaterialProbe& material_probe() noexcept { return material_probe_; }
     void set_far_pixel_height(float pixels) noexcept { far_pixel_height_ = pixels; }
@@ -852,6 +882,31 @@ private:
     std::atomic<u32> output_aspect_bits_{0x3FAAAAABu};  // binary32 width / height
     std::atomic<u32> logic_aspect_bits_{0u};            // binary32; 0: the output's (set_logic_aspect)
     std::atomic<bool> event_framed_{false};             // sample_event_framing
+
+    // ---- Far World W-A (far_world.cpp): the native world cache and its draws ----
+    void far_world_frame(Cpu& c);
+    void far_world_read_guest(Cpu& c);
+    void far_world_draw_layer(Cpu& c, int layer);
+    std::unique_ptr<far_world::WorldCache> world_cache_;
+    struct FarWorldFrame {
+        // The guest's land state, read once per pass over the layers (values only).
+        std::bitset<168> current_mask, either_mask, guest_drawn;
+        bool masks_read = false;
+        int last_layer = 99;     // the last layer drawn this pass (a lower one starts a new pass: frame or viewport)
+        u32 pending = 0;         // layers waiting for a synchronised camera
+        u32 done = 0;            // layers drawn this pass
+        // This frame's cameras (one per viewport pass) and draw figures.
+        std::vector<far_world::Camera> cameras;
+        std::uint64_t blocks = 0, draws = 0, misses = 0;
+        // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
+        std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
+        // Stage identity as last read: TBlockManage, its BDT and record count.
+        u32 tbm = 0, bdt = 0, records = 0;
+        std::string stage;
+        std::vector<std::pair<int, far_world::Box>> boxes;
+    } fw_;
+    mutable std::mutex fw_text_mutex_;
+    std::string fw_text_;  // the HUD line (far_world_hud_text)
 };
 
 // The device surface's native owners (rwR1; extract/native-owners-r2.txt): the lowered scaffold functions, entered by address.

@@ -1,0 +1,999 @@
+#include "far_world/world_cache.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <utility>
+
+#include "assets/archive.h"
+#include "assets/bytes.h"
+#include "assets/chunk_stream.h"
+#include "assets/light_slots.h"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace far_world {
+
+// The layer table's tags, in its order (0x8051E328 +0; 03 4.2).
+const char* const kLayerTags[kLayerCount] = {"_N_",  "_D_", "_OS_", "_OSL_", "_O_", "_OW_", "_OL_", "_P_",
+                                             "_AF_", "_A_", "_AL_", "_K_",   "_M_", "_G_",  "_GL_"};
+
+namespace {
+
+constexpr const char* kColiTag = "_COLI";   // 0x805F2CB4
+constexpr const char* kTxdTag = ".TXD";     // 0x805F2CC4
+constexpr std::uint32_t kWorldNative = 0x01000000u;
+constexpr std::uint32_t kWorldPrelit = 0x08u;
+constexpr std::uint32_t kWorldNormals = 0x10u;
+constexpr std::uint32_t kWorldTextured = 0x04u;
+constexpr std::uint32_t kWorldTextured2 = 0x80u;
+// A cached block's eviction and admission hysteresis: a load may push out a resident block only when it is wanted
+// this many times more (no load / evict ping-pong between two blocks of nearly equal priority).
+constexpr double kAdmissionRatio = 1.25;
+// Priority of the guest's own blocks (either mask) and of stage-wide blocks: always first.
+constexpr double kGuestPriority = 1.0e12;
+// Frames without a TBlockManage before the cache lets its stage go (menus, a stage's teardown and rebuild).
+constexpr std::uint64_t kStageGraceFrames = 120;
+// A region spanning at least this share of the stage's BDT extent on both ground axes is stage-wide.
+constexpr float kStageWideShare = 0.9f;
+
+bool contains(const std::string& name, const char* tag) { return name.find(tag) != std::string::npos; }
+
+std::string upper(std::string s) {
+    for (char& c : s)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+const assets::OneMember* first_member(const assets::OneArchive& archive, const char* tag) {
+    // The guest's FindSubstr (0x8004C878) from the first member: the first whose name contains the tag.
+    for (const assets::OneMember& m : archive.members)
+        if (contains(m.name, tag))
+            return &m;
+    return nullptr;
+}
+
+bool read_world(const assets::ByteView& archive_view, const assets::OneArchive& archive, const assets::OneMember& member,
+                std::vector<std::uint8_t>* bytes, assets::Chunk* world, std::string* error) {
+    if (!assets::read_one_member(archive_view, archive, member, bytes, error))
+        return false;
+    std::vector<assets::Chunk> top;
+    const assets::ByteView view{bytes->data(), bytes->size()};
+    if (!assets::read_stream(view, &top)) {
+        *error = member.name + ": not a chunk stream";
+        return false;
+    }
+    for (const assets::Chunk& c : top)
+        if (c.type == assets::chunk::kWorld) {
+            *world = c;
+            return true;
+        }
+    *error = member.name + ": no world chunk";
+    return false;
+}
+
+void grow(float lo[3], float hi[3], const std::vector<float>& positions) {
+    for (std::size_t i = 0; i + 2 < positions.size(); i += 3)
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], positions[i + k]);
+            hi[k] = std::max(hi[k], positions[i + k]);
+        }
+}
+
+// Every atomic sector of a world in one mesh: vertex streams appended (a stream a sector lacks is filled with the
+// value a missing stream draws as), indices grouped by material so each material is one submesh.
+std::unique_ptr<LayerGeometry> merge_world(assets::World& world) {
+    auto out = std::make_unique<LayerGeometry>();
+    out->world_format = world.format;
+    bool colours = false, uv0 = false, uv1 = false, normals = false;
+    for (const assets::WorldSector& s : world.sectors) {
+        if (s.mesh.vertex_count == 0u || s.mesh.indices.empty())
+            continue;
+        colours = colours || !s.mesh.colours.empty();
+        uv0 = uv0 || !s.mesh.uv0.empty();
+        uv1 = uv1 || !s.mesh.uv1.empty();
+        normals = normals || !s.mesh.normals.empty();
+    }
+    assets::MeshData& m = out->mesh;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> by_material;
+    for (assets::WorldSector& s : world.sectors) {
+        assets::MeshData& sm = s.mesh;
+        if (sm.vertex_count == 0u || sm.indices.empty())
+            continue;
+        // The corridor lights onto their painted slots (assets/light_slots.h), as RwDriver::sector_mesh applies it
+        // to the guest's own sectors: the submeshes whose texture is a frame of the blinking-light pattern.
+        std::vector<bool> glow(sm.submeshes.size(), false);
+        bool any_glow = false;
+        for (std::size_t k = 0; k < sm.submeshes.size(); ++k) {
+            const std::uint32_t mi = sm.submeshes[k].material;
+            if (mi < world.materials.size() && world.materials[mi].texture.present &&
+                world.materials[mi].texture.name.find("_zn055.") != std::string::npos) {
+                glow[k] = true;
+                any_glow = true;
+            }
+        }
+        if (any_glow)
+            out->light_slot_vertices += static_cast<std::uint32_t>(assets::fix_light_slots(sm, glow).moved_vertices);
+        const std::uint32_t base = m.vertex_count;
+        const std::size_t nv = sm.vertex_count;
+        m.positions.insert(m.positions.end(), sm.positions.begin(), sm.positions.end());
+        if (colours) {
+            if (sm.colours.size() == nv * 4u)
+                m.colours.insert(m.colours.end(), sm.colours.begin(), sm.colours.end());
+            else
+                m.colours.insert(m.colours.end(), nv * 4u, std::uint8_t{255});
+        }
+        if (uv0) {
+            if (sm.uv0.size() == nv * 2u)
+                m.uv0.insert(m.uv0.end(), sm.uv0.begin(), sm.uv0.end());
+            else
+                m.uv0.insert(m.uv0.end(), nv * 2u, 0.0f);
+        }
+        if (uv1) {
+            if (sm.uv1.size() == nv * 2u)
+                m.uv1.insert(m.uv1.end(), sm.uv1.begin(), sm.uv1.end());
+            else
+                m.uv1.insert(m.uv1.end(), nv * 2u, 0.0f);
+        }
+        if (normals) {
+            if (sm.normals.size() == nv * 3u) {
+                m.normals.insert(m.normals.end(), sm.normals.begin(), sm.normals.end());
+            } else {
+                for (std::size_t v = 0; v < nv; ++v) {
+                    m.normals.push_back(0.0f);
+                    m.normals.push_back(1.0f);
+                    m.normals.push_back(0.0f);
+                }
+            }
+        }
+        m.vertex_count += sm.vertex_count;
+        for (const assets::MeshData::Submesh& sub : sm.submeshes) {
+            std::vector<std::uint32_t>& list = by_material[sub.material];
+            for (std::uint32_t i = 0; i < sub.index_count; ++i)
+                list.push_back(base + sm.indices[sub.first_index + i]);
+        }
+        ++out->sectors;
+    }
+    for (auto& [material, list] : by_material) {
+        if (list.empty())
+            continue;
+        assets::MeshData::Submesh sub;
+        sub.first_index = static_cast<std::uint32_t>(m.indices.size());
+        sub.index_count = static_cast<std::uint32_t>(list.size());
+        sub.material = static_cast<std::uint32_t>(out->materials.size());
+        m.indices.insert(m.indices.end(), list.begin(), list.end());
+        m.submeshes.push_back(sub);
+        SubmeshMaterial sm;
+        if (material < world.materials.size()) {
+            const assets::MaterialRecord& r = world.materials[material];
+            std::copy(r.colour, r.colour + 4, sm.colour);
+            sm.textured = r.texture.present && (world.format & (kWorldTextured | kWorldTextured2)) != 0u;
+            sm.texture = r.texture.name;
+            sm.filter_address = r.texture.filter_address;
+            sm.ka = r.ambient;
+        }
+        out->materials.push_back(std::move(sm));
+    }
+    if (m.vertex_count == 0u || m.indices.empty())
+        return nullptr;
+    const float inf = std::numeric_limits<float>::infinity();
+    float lo[3] = {inf, inf, inf}, hi[3] = {-inf, -inf, -inf};
+    grow(lo, hi, m.positions);
+    for (int k = 0; k < 3; ++k) {
+        out->lo[k] = lo[k];
+        out->hi[k] = hi[k];
+    }
+    m.bounds.x = 0.5f * (lo[0] + hi[0]);
+    m.bounds.y = 0.5f * (lo[1] + hi[1]);
+    m.bounds.z = 0.5f * (lo[2] + hi[2]);
+    m.bounds.radius = 0.5f * std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) +
+                                       (hi[2] - lo[2]) * (hi[2] - lo[2]));
+    return out;
+}
+
+std::uint32_t uv_sets(std::uint32_t format) {
+    const std::uint32_t n = (format >> 16) & 0xFFu;
+    if (n != 0u)
+        return n;
+    return (format & kWorldTextured2) != 0u ? 2u : (format & kWorldTextured) != 0u ? 1u : 0u;
+}
+
+// A platform-independent atomic sector's triangle list (RpWorldSector: 44-byte header, positions, normals, prelit
+// colours, UV sets, then RpTriangle {u16 vertIndex[3], u16 matIndex} per triangle; rpworld.h 3.7).
+bool raw_sector_triangles(assets::ByteView bytes, const assets::Chunk& sector, std::uint32_t format,
+                          BlockCollision* out, std::string* error) {
+    std::vector<assets::Chunk> parts;
+    if (!assets::children(bytes, sector, &parts)) {
+        *error = "collision sector with a broken child run";
+        return false;
+    }
+    const assets::Chunk* body = assets::find(parts, assets::chunk::kStruct);
+    if (body == nullptr || body->size < 44u) {
+        *error = "collision sector without its header";
+        return false;
+    }
+    std::size_t p = body->body();
+    const std::size_t end = body->end();
+    const std::uint32_t nt = assets::load_le32(bytes.data + p + 4);
+    const std::uint32_t nv = assets::load_le32(bytes.data + p + 8);
+    p += 44u;
+    const std::size_t need = std::size_t{nv} * 12u + ((format & kWorldNormals) != 0u ? std::size_t{nv} * 4u : 0u) +
+                             ((format & kWorldPrelit) != 0u ? std::size_t{nv} * 4u : 0u) +
+                             std::size_t{uv_sets(format)} * nv * 8u + std::size_t{nt} * 8u;
+    if (end - p < need) {
+        *error = "collision sector arrays run past its header";
+        return false;
+    }
+    const std::uint32_t base = static_cast<std::uint32_t>(out->positions.size() / 3u);
+    for (std::size_t i = 0; i < std::size_t{nv} * 3u; ++i)
+        out->positions.push_back(assets::load_le_float(bytes.data + p + i * 4u));
+    p += need - std::size_t{nt} * 8u;
+    for (std::uint32_t t = 0; t < nt; ++t) {
+        const std::uint8_t* tri = bytes.data + p + std::size_t{t} * 8u;
+        const std::uint32_t a = assets::load_le16(tri), b = assets::load_le16(tri + 2), c = assets::load_le16(tri + 4);
+        if (a >= nv || b >= nv || c >= nv) {
+            *error = "collision triangle names a vertex beyond the sector's";
+            return false;
+        }
+        out->indices.push_back(base + a);
+        out->indices.push_back(base + b);
+        out->indices.push_back(base + c);
+    }
+    return true;
+}
+
+bool walk_collision(assets::ByteView bytes, const assets::Chunk& node, std::uint32_t format, BlockCollision* out,
+                    std::string* error, int depth) {
+    if (depth > 64) {
+        *error = "collision sector tree too deep";
+        return false;
+    }
+    if (node.type == assets::chunk::kAtomicSector)
+        return raw_sector_triangles(bytes, node, format, out, error);
+    if (node.type == assets::chunk::kPlaneSector) {
+        std::vector<assets::Chunk> kids;
+        if (!assets::children(bytes, node, &kids)) {
+            *error = "collision plane sector with a broken child run";
+            return false;
+        }
+        for (const assets::Chunk& kid : kids)
+            if ((kid.type == assets::chunk::kAtomicSector || kid.type == assets::chunk::kPlaneSector) &&
+                !walk_collision(bytes, kid, format, out, error, depth + 1))
+                return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::string block_archive_path(const std::string& stage, int block) {
+    char buffer[160];
+    // The guest's "%s/%s_%02d.one" (0x804ACAD0) with the BDT name twice.
+    std::snprintf(buffer, sizeof(buffer), "%s/%s_%02d.one", stage.c_str(), stage.c_str(), block);
+    return buffer;
+}
+
+std::string texcm_archive_path(const std::string& stage) {
+    // "%s/%s_texCM.one" (0x804AC2CC).
+    return stage + "/" + stage + "_texCM.one";
+}
+
+std::size_t mesh_bytes(const assets::MeshData& mesh) noexcept {
+    return mesh.positions.size() * sizeof(float) + mesh.normals.size() * sizeof(float) + mesh.colours.size() +
+           mesh.uv0.size() * sizeof(float) + mesh.uv1.size() * sizeof(float) +
+           mesh.indices.size() * sizeof(std::uint32_t);
+}
+
+bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out) {
+    out->block = block;
+    const assets::ByteView view{archive.data, archive.size};
+    assets::OneArchive one;
+    std::string error;
+    if (!assets::parse_one_archive(view, &one, &error)) {
+        out->error = "archive: " + error;
+        return false;
+    }
+    out->coli_member = first_member(one, kColiTag) != nullptr;
+    for (int layer = 0; layer < kLayerCount; ++layer) {
+        const assets::OneMember* member = first_member(one, kLayerTags[layer]);
+        if (member == nullptr)
+            continue;
+        std::vector<std::uint8_t> bytes;
+        assets::Chunk chunk;
+        if (!read_world(view, one, *member, &bytes, &chunk, &error)) {
+            out->error += (out->error.empty() ? "" : "; ") + error;
+            continue;  // the guest's loader keeps going too: that layer stays empty (03 5.6, world 0)
+        }
+        out->member_bytes += bytes.size();
+        assets::World world;
+        if (!assets::import_world(assets::ByteView{bytes.data(), bytes.size()}, chunk, &world, &error)) {
+            out->error += (out->error.empty() ? "" : "; ") + member->name + ": " + error;
+            continue;
+        }
+        out->layers[static_cast<std::size_t>(layer)] = merge_world(world);
+    }
+    return true;
+}
+
+bool parse_block_collision(const ArchiveBytes& archive, int block, BlockCollision* out, std::string* error) {
+    out->block = block;
+    const assets::ByteView view{archive.data, archive.size};
+    assets::OneArchive one;
+    if (!assets::parse_one_archive(view, &one, error))
+        return false;
+    const assets::OneMember* member = first_member(one, kColiTag);
+    if (member == nullptr)
+        return true;  // no collision in this block (backdrops; 03 5.8)
+    std::vector<std::uint8_t> bytes;
+    assets::Chunk chunk;
+    if (!read_world(view, one, *member, &bytes, &chunk, error))
+        return false;
+    const assets::ByteView bv{bytes.data(), bytes.size()};
+    std::vector<assets::Chunk> parts;
+    if (!assets::children(bv, chunk, &parts)) {
+        *error = "collision world with a broken child run";
+        return false;
+    }
+    const assets::Chunk* body = assets::find(parts, assets::chunk::kStruct);
+    if (body == nullptr || body->size < 40u) {
+        *error = "collision world without its struct";
+        return false;
+    }
+    const std::uint32_t format = assets::load_le32(bytes.data() + body->body() + 36);
+    if ((format & kWorldNative) != 0u) {
+        // Prepared (console) sectors: the importer's meshes carry the triangles.
+        assets::World world;
+        if (!assets::import_world(bv, chunk, &world, error))
+            return false;
+        for (const assets::WorldSector& s : world.sectors) {
+            const auto base = static_cast<std::uint32_t>(out->positions.size() / 3u);
+            out->positions.insert(out->positions.end(), s.mesh.positions.begin(), s.mesh.positions.end());
+            for (const std::uint32_t i : s.mesh.indices)
+                out->indices.push_back(base + i);
+        }
+        return true;
+    }
+    for (const assets::Chunk& part : parts)
+        if ((part.type == assets::chunk::kAtomicSector || part.type == assets::chunk::kPlaneSector) &&
+            !walk_collision(bv, part, format, out, error, 0))
+            return false;
+    return true;
+}
+
+bool parse_texture_set(const ArchiveBytes& archive, TextureSet* out) {
+    const assets::ByteView view{archive.data, archive.size};
+    assets::OneArchive one;
+    std::string error;
+    if (!assets::parse_one_archive(view, &one, &error)) {
+        out->error = "archive: " + error;
+        return false;
+    }
+    // LoadTexCM 0x80046BB4: the first member (index 2..14 in the guest's count) whose name contains ".TXD".
+    const assets::OneMember* member = nullptr;
+    for (std::size_t i = 0; i < one.members.size() && i < 13u; ++i)
+        if (contains(one.members[i].name, kTxdTag)) {
+            member = &one.members[i];
+            break;
+        }
+    if (member == nullptr) {
+        out->error = "no .TXD member";
+        return false;
+    }
+    if (!assets::read_one_member(view, one, *member, &out->member, &error)) {
+        out->error = member->name + ": " + error;
+        return false;
+    }
+    const assets::ByteView bytes{out->member.data(), out->member.size()};
+    std::vector<assets::Chunk> top;
+    if (!assets::read_stream(bytes, &top)) {
+        out->error = member->name + ": not a chunk stream";
+        return false;
+    }
+    for (const assets::Chunk& c : top) {
+        if (c.type != assets::chunk::kTextureDictionary)
+            continue;
+        assets::TextureDictionary dictionary;
+        if (!assets::parse_texture_dictionary(bytes, c, &dictionary, &error)) {
+            out->error = member->name + ": " + error;
+            return false;
+        }
+        out->records = std::move(dictionary.textures);
+        return true;
+    }
+    out->error = member->name + ": no texture dictionary";
+    return false;
+}
+
+bool sphere_in_view(const Camera& camera, const float centre[3], float radius, float margin, float* pixels) noexcept {
+    const float d[3] = {centre[0] - camera.position[0], centre[1] - camera.position[1], centre[2] - camera.position[2]};
+    const float x = d[0] * camera.right[0] + d[1] * camera.right[1] + d[2] * camera.right[2];
+    const float y = d[0] * camera.up[0] + d[1] * camera.up[1] + d[2] * camera.up[2];
+    const float z = d[0] * camera.forward[0] + d[1] * camera.forward[1] + d[2] * camera.forward[2];
+    if (z < camera.near_plane - radius)
+        return false;
+    const float wx = camera.window_x * margin, wy = camera.window_y * margin;
+    // A plane through the eye with inward normal (-1, 0, wx) / |.| (and its mirror): the sphere is outside when its
+    // centre lies farther than `radius` on the outer side.
+    if (std::fabs(x) - wx * z > radius * std::sqrt(1.0f + wx * wx))
+        return false;
+    if (std::fabs(y) - wy * z > radius * std::sqrt(1.0f + wy * wy))
+        return false;
+    if (pixels != nullptr) {
+        const float depth = std::max(z, radius);
+        *pixels = depth > 0.0f ? radius * camera.pixel_focal / depth : std::numeric_limits<float>::infinity();
+    }
+    return true;
+}
+
+// ---- the cache --------------------------------------------------------------------------------------------------------
+
+WorldCache::WorldCache(Options options, Sources sources, GpuSink sink)
+    : options_(options), sources_(std::move(sources)), sink_(std::move(sink)) {
+    budget_.set_budget(Pool::Geometry, options_.geometry_budget);
+    const unsigned n = std::max(1u, options_.workers);
+    for (unsigned i = 0; i < n; ++i)
+        workers_.emplace_back([this] { worker_main(); });
+}
+
+WorldCache::~WorldCache() {
+    stop(false);
+    release_all();
+}
+
+void WorldCache::stop(bool keep_gpu_handles) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+        jobs_.clear();
+    }
+    work_cv_.notify_all();
+    for (std::thread& t : workers_)
+        if (t.joinable())
+            t.join();
+    workers_.clear();
+    if (keep_gpu_handles)
+        sink_ = GpuSink{};  // the renderer is going away with every handle: nothing is given back one by one
+}
+
+void WorldCache::worker_main() {
+#if defined(_WIN32)
+    // Loads must not take time from the game thread: the workers run below it.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            work_cv_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if (stopping_)
+                return;
+            job = std::move(jobs_.front());
+            jobs_.pop_front();
+            ++running_;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        auto result = std::make_unique<Result>();
+        result->job = job;
+        ArchiveBytes bytes;
+        if (!sources_.read || !sources_.read(job.path, &bytes)) {
+            result->error = "cannot read " + job.path;
+        } else {
+            switch (job.kind) {
+            case JobKind::Textures: {
+                result->textures = std::make_unique<TextureSet>();
+                result->ok = parse_texture_set(bytes, result->textures.get());
+                result->error = result->textures->error;
+                result->staging_bytes = result->textures->member.size();
+                break;
+            }
+            case JobKind::Collision: {
+                result->collision = std::make_unique<BlockCollision>();
+                result->ok = parse_block_collision(bytes, job.block, result->collision.get(), &result->error);
+                result->staging_bytes = result->collision->bytes();
+                break;
+            }
+            case JobKind::Geometry: {
+                result->geometry = std::make_unique<BlockGeometry>();
+                result->ok = parse_block_geometry(bytes, job.block, result->geometry.get());
+                result->error = result->geometry->error;
+                for (const auto& layer : result->geometry->layers)
+                    if (layer)
+                        result->staging_bytes += mesh_bytes(layer->mesh);
+                break;
+            }
+            }
+        }
+        bytes = ArchiveBytes{};  // the archive's bytes go back before the result is queued
+        result->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            results_.push_back(std::move(result));
+            --running_;
+        }
+        done_cv_.notify_all();
+    }
+}
+
+void WorldCache::submit(Job job) {
+    if (job.kind == JobKind::Geometry)
+        ++geometry_in_flight_;
+    else
+        ++other_in_flight_;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        jobs_.push_back(std::move(job));
+    }
+    work_cv_.notify_one();
+}
+
+BlockInfo* WorldCache::block_by_id(int id) noexcept {
+    for (BlockInfo& b : blocks_)
+        if (b.id == id)
+            return &b;
+    return nullptr;
+}
+
+void WorldCache::release_all() {
+    set_active_collision(nullptr);
+    for (BlockInfo& b : blocks_)
+        if (b.state == BlockState::Resident)
+            evict(b);
+    for (auto& [name, t] : textures_) {
+        if (t.handle != 0u && sink_.release_texture)
+            sink_.release_texture(t.handle);
+        budget_.release(Pool::Textures, t.bytes);
+    }
+    textures_.clear();
+    textures_ready_ = false;
+    for (auto& r : waiting_for_textures_)
+        budget_.release(Pool::Staging, r->staging_bytes);
+    waiting_for_textures_.clear();
+    if (collision_charged_ != 0u)
+        budget_.release(Pool::Collision, collision_charged_);
+    collision_charged_ = 0u;
+    for (const BlockCollision& part : collision_parts_)
+        budget_.release(Pool::Staging, part.bytes());
+    collision_parts_.clear();
+    collision_.reset();
+    collision_jobs_left_ = 0;
+    blocks_.clear();
+    records_.clear();
+    stage_.clear();
+    {
+        // Results of the old stage that are still queued are dropped by their epoch when they arrive.
+        std::lock_guard<std::mutex> lock(mutex_);
+        jobs_.clear();
+    }
+    ++epoch_;
+    geometry_in_flight_ = 0;
+    other_in_flight_ = 0;
+    last_camera_positions_.clear();
+    travel_.clear();
+    refresh_telemetry();
+}
+
+void WorldCache::evict(BlockInfo& block) {
+    for (ResidentLayer& layer : block.layers) {
+        if (layer.mesh != 0u && sink_.release_mesh)
+            sink_.release_mesh(layer.mesh);
+        layer = ResidentLayer{};
+    }
+    budget_.release(Pool::Geometry, block.bytes);
+    block.bytes = 0;
+    block.state = BlockState::Absent;
+}
+
+void WorldCache::inventory(const FrameInput& input) {
+    stage_ = input.stage;
+    records_ = input.records;
+    ++telemetry_.stages;
+    const float inf = std::numeric_limits<float>::infinity();
+    Box extent{{inf, inf, inf}, {-inf, -inf, -inf}};
+    std::map<int, std::vector<Box>> by_block;
+    for (const auto& [id, box] : records_) {
+        if (id < 0 || id >= kMaxBlocks)
+            continue;
+        by_block[id].push_back(box);
+        for (int k = 0; k < 3; ++k) {
+            extent.lo[k] = std::min(extent.lo[k], box.lo[k]);
+            extent.hi[k] = std::max(extent.hi[k], box.hi[k]);
+        }
+    }
+    for (auto& [id, boxes] : by_block) {
+        BlockInfo b;
+        b.id = id;
+        b.archive = block_archive_path(stage_, id);
+        b.boxes = boxes;
+        b.region = Box{{inf, inf, inf}, {-inf, -inf, -inf}};
+        for (const Box& box : boxes)
+            for (int k = 0; k < 3; ++k) {
+                b.region.lo[k] = std::min(b.region.lo[k], box.lo[k]);
+                b.region.hi[k] = std::max(b.region.hi[k], box.hi[k]);
+            }
+        const float sx = extent.hi[0] - extent.lo[0], sz = extent.hi[2] - extent.lo[2];
+        b.stage_wide = sx > 0.0f && sz > 0.0f && (b.region.hi[0] - b.region.lo[0]) >= kStageWideShare * sx &&
+                       (b.region.hi[2] - b.region.lo[2]) >= kStageWideShare * sz;
+        // The guest's exists gate (0x801E2A28, the baked name list that equals the disc): a block whose archive is
+        // not there is an empty resident slot for the guest (03 5.5) - nothing to cache.
+        b.state = sources_.exists && sources_.exists(b.archive) ? BlockState::Absent : BlockState::NoArchive;
+        blocks_.push_back(std::move(b));
+    }
+    // The stage's textures first, then every block's collision (published whole), then geometry by priority.
+    const std::string texcm = texcm_archive_path(stage_);
+    if (sources_.exists && sources_.exists(texcm))
+        submit(Job{JobKind::Textures, -1, texcm, epoch_});
+    else
+        textures_ready_ = true;  // no dictionary: materials draw untextured
+    for (const BlockInfo& b : blocks_) {
+        if (b.state == BlockState::NoArchive)
+            continue;
+        submit(Job{JobKind::Collision, b.id, b.archive, epoch_});
+        ++collision_jobs_left_;
+    }
+}
+
+void WorldCache::integrate_textures(Result& result) {
+    TextureSet& set = *result.textures;
+    for (const assets::TextureRecord& record : set.records) {
+        const std::string key = upper(record.name);
+        if (textures_.count(key) != 0u)
+            continue;  // the first of a name wins, as a dictionary lookup finds it
+        StageTexture t;
+        t.handle = sink_.texture ? sink_.texture(record) : 0u;
+        t.has_alpha = record.has_alpha != 0u;
+        // The decoded RGBA8 image with its generated mip chain (4/3 of level 0).
+        t.bytes = std::size_t{record.width} * record.height * 4u * 4u / 3u;
+        budget_.charge(Pool::Textures, t.bytes);
+        textures_[key] = t;
+        ++telemetry_.textures;
+    }
+    textures_ready_ = true;
+}
+
+void WorldCache::integrate_geometry(Result& result) {
+    BlockGeometry& g = *result.geometry;
+    BlockInfo* block = block_by_id(g.block);
+    if (block == nullptr || block->state != BlockState::Queued)
+        return;
+    const float inf = std::numeric_limits<float>::infinity();
+    Box bounds{{inf, inf, inf}, {-inf, -inf, -inf}};
+    bool any = false;
+    std::size_t bytes = 0;
+    bool skyline = false;
+    for (int layer = 0; layer < kLayerCount; ++layer) {
+        std::unique_ptr<LayerGeometry>& lg = g.layers[static_cast<std::size_t>(layer)];
+        if (!lg)
+            continue;
+        skyline = skyline || is_skyline_layer(layer);
+        ResidentLayer& rl = block->layers[static_cast<std::size_t>(layer)];
+        rl.world_format = lg->world_format;
+        for (int k = 0; k < 3; ++k) {
+            bounds.lo[k] = std::min(bounds.lo[k], lg->lo[k]);
+            bounds.hi[k] = std::max(bounds.hi[k], lg->hi[k]);
+        }
+        any = true;
+        rl.centre[0] = lg->mesh.bounds.x;
+        rl.centre[1] = lg->mesh.bounds.y;
+        rl.centre[2] = lg->mesh.bounds.z;
+        rl.radius = lg->mesh.bounds.radius;
+        for (const SubmeshMaterial& sm : lg->materials) {
+            DrawMaterial dm;
+            for (int k = 0; k < 4; ++k)
+                dm.colour[k] = static_cast<float>(sm.colour[k]) / 255.0f;
+            dm.filter_address = sm.filter_address;
+            dm.ka = sm.ka;
+            if (sm.textured) {
+                const auto found = textures_.find(upper(sm.texture));
+                if (found != textures_.end()) {
+                    dm.texture = found->second.handle;
+                    dm.has_alpha = found->second.has_alpha;
+                } else {
+                    ++telemetry_.textures_missing;
+                }
+            }
+            rl.materials.push_back(dm);
+        }
+        rl.bytes = mesh_bytes(lg->mesh);
+        rl.mesh = sink_.mesh ? sink_.mesh(std::move(lg->mesh)) : 0u;
+        if (rl.mesh == 0u)
+            rl.materials.clear();
+        bytes += rl.bytes;
+        lg.reset();
+    }
+    block->backdrop_only = skyline && !g.coli_member;
+    if (any) {
+        block->bounds = bounds;
+        block->has_bounds = true;
+    }
+    block->bytes = bytes;
+    block->measured_bytes = bytes;
+    block->state = BlockState::Resident;
+    block->loaded_frame = frame_;
+    ++block->loads;
+    budget_.charge(Pool::Geometry, bytes);
+    ++telemetry_.loads_done;
+}
+
+void WorldCache::integrate(Result& result) {
+    budget_.release(Pool::Staging, result.staging_bytes);
+    telemetry_.load_ms_total += result.ms;
+    if (result.job.kind == JobKind::Geometry) {
+        if (geometry_in_flight_ != 0u)
+            --geometry_in_flight_;
+    } else if (other_in_flight_ != 0u) {
+        --other_in_flight_;
+    }
+    if (result.job.epoch != epoch_)
+        return;  // a job of a stage the cache has left
+    if (!result.ok) {
+        ++telemetry_.load_failures;
+        if (!result.error.empty())
+            std::fprintf(stderr, "[far-world] %s: %s\n", result.job.path.c_str(), result.error.c_str());
+        if (result.job.kind == JobKind::Geometry) {
+            if (BlockInfo* b = block_by_id(result.job.block))
+                b->state = BlockState::Failed;
+        } else if (result.job.kind == JobKind::Collision) {
+            if (collision_jobs_left_ != 0u)
+                --collision_jobs_left_;
+        } else {
+            textures_ready_ = true;  // untextured rather than never drawn
+        }
+        return;
+    }
+    switch (result.job.kind) {
+    case JobKind::Textures:
+        integrate_textures(result);
+        break;
+    case JobKind::Collision:
+        if (collision_jobs_left_ != 0u)
+            --collision_jobs_left_;
+        if (!result.collision->indices.empty()) {
+            budget_.charge(Pool::Staging, result.collision->bytes());
+            collision_parts_.push_back(std::move(*result.collision));
+        }
+        break;
+    case JobKind::Geometry:
+        integrate_geometry(result);
+        break;
+    }
+}
+
+void WorldCache::publish_collision() {
+    // The publication point (world_collision.h "Determinism"): the game thread waits here for any collision job still
+    // running, so the published set never depends on how fast the workers were.
+    const auto start = std::chrono::steady_clock::now();
+    while (collision_jobs_left_ != 0u) {
+        std::unique_ptr<Result> r;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_cv_.wait(lock, [this] { return !results_.empty(); });
+            r = std::move(results_.front());
+            results_.pop_front();
+        }
+        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
+        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
+            waiting_for_textures_.push_back(std::move(r));
+            continue;
+        }
+        integrate(*r);
+    }
+    telemetry_.collision_wait_us +=
+        static_cast<std::uint64_t>(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+    std::size_t staged = 0;
+    for (const BlockCollision& part : collision_parts_)
+        staged += part.bytes();
+    budget_.release(Pool::Staging, staged);
+    collision_ = std::make_unique<WorldCollision>(std::move(collision_parts_));
+    collision_parts_.clear();
+    collision_charged_ = collision_->bytes();
+    budget_.charge(Pool::Collision, collision_charged_);
+    set_active_collision(collision_.get());
+}
+
+void WorldCache::compute_priorities(const FrameInput& input) {
+    // Travel direction per camera slot: the step since the last frame, kept while the camera stands.
+    if (last_camera_positions_.size() != input.cameras.size()) {
+        last_camera_positions_.assign(input.cameras.size(), {0, 0, 0});
+        travel_.assign(input.cameras.size(), {0, 0, 0});
+        for (std::size_t i = 0; i < input.cameras.size(); ++i)
+            for (int k = 0; k < 3; ++k)
+                last_camera_positions_[i][static_cast<std::size_t>(k)] = input.cameras[i].position[k];
+    }
+    for (std::size_t i = 0; i < input.cameras.size(); ++i) {
+        float step[3];
+        float len = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            step[k] = input.cameras[i].position[k] - last_camera_positions_[i][static_cast<std::size_t>(k)];
+            len += step[k] * step[k];
+            last_camera_positions_[i][static_cast<std::size_t>(k)] = input.cameras[i].position[k];
+        }
+        len = std::sqrt(len);
+        if (len > 1e-3f)
+            for (int k = 0; k < 3; ++k)
+                travel_[i][static_cast<std::size_t>(k)] = step[k] / len;
+    }
+    for (BlockInfo& b : blocks_) {
+        if (b.id >= 0 && b.id < kMaxBlocks && (input.either_mask.test(static_cast<std::size_t>(b.id)) || b.stage_wide)) {
+            b.priority = kGuestPriority;
+            continue;
+        }
+        if (input.cameras.empty())
+            continue;  // no view this frame: keep the last priorities
+        const Box& box = b.has_bounds ? b.bounds : b.region;
+        const float c[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]), 0.5f * (box.lo[2] + box.hi[2])};
+        const float r = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
+                                         (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
+                                         (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
+        double best = 0.0;
+        for (std::size_t i = 0; i < input.cameras.size(); ++i) {
+            const Camera& cam = input.cameras[i];
+            const float v[3] = {c[0] - cam.position[0], c[1] - cam.position[1], c[2] - cam.position[2]};
+            const float d = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            // Screen size: the bounds' projected radius in pixels (inside the bounds: as large as it gets).
+            const double size = d <= r ? 1.0e6 : static_cast<double>(r) * cam.pixel_focal / (d - r);
+            double facing = 0.0, travel = 0.0;
+            if (d > 1e-3f) {
+                facing = (v[0] * cam.forward[0] + v[1] * cam.forward[1] + v[2] * cam.forward[2]) / d;
+                travel = (v[0] * travel_[i][0] + v[1] * travel_[i][1] + v[2] * travel_[i][2]) / d;
+            }
+            const double weight = 1.0 + 0.5 * std::max(0.0, facing) + 0.5 * std::max(0.0, travel);
+            best = std::max(best, size * weight);
+        }
+        b.priority = best;
+    }
+}
+
+void WorldCache::schedule_loads(const FrameInput& input) {
+    (void)input;
+    // Over budget (a smaller budget set live, or textures grew): the least wanted blocks go first.
+    if (const std::size_t over = budget_.over(Pool::Geometry); over != 0u) {
+        std::vector<EvictionCandidate> candidates;
+        for (const BlockInfo& b : blocks_)
+            if (b.state == BlockState::Resident)
+                candidates.push_back({b.id, b.priority, b.last_drawn, b.bytes, b.priority >= kGuestPriority});
+        for (const int id : MemoryBudget::choose_victims(std::move(candidates), over))
+            if (BlockInfo* b = block_by_id(id)) {
+                evict(*b);
+                ++b->evictions;
+                budget_.note_eviction(Pool::Geometry);
+                ++telemetry_.evictions;
+            }
+    }
+    while (geometry_in_flight_ < std::max(1u, options_.max_in_flight)) {
+        BlockInfo* best = nullptr;
+        for (BlockInfo& b : blocks_)
+            if (b.state == BlockState::Absent && (best == nullptr || b.priority > best->priority))
+                best = &b;
+        if (best == nullptr)
+            break;
+        // An estimate before the first load: the archive's members expand to roughly the mesh bytes (03 census).
+        const std::size_t estimate = best->measured_bytes != 0u ? best->measured_bytes : std::size_t{256} << 10;
+        if (!budget_.fits(Pool::Geometry, estimate)) {
+            std::vector<EvictionCandidate> candidates;
+            for (const BlockInfo& b : blocks_)
+                if (b.state == BlockState::Resident && b.priority * kAdmissionRatio < best->priority)
+                    candidates.push_back({b.id, b.priority, b.last_drawn, b.bytes, b.priority >= kGuestPriority});
+            const std::size_t budget = budget_.budget(Pool::Geometry);
+            const std::size_t need = budget_.stats(Pool::Geometry).bytes + estimate - budget;
+            std::size_t freeable = 0;
+            for (const EvictionCandidate& c : candidates)
+                if (!c.protected_)
+                    freeable += c.bytes;
+            if (freeable < need)
+                break;  // nothing less wanted holds enough: the rest waits until priorities change
+            for (const int id : MemoryBudget::choose_victims(std::move(candidates), need))
+                if (BlockInfo* b = block_by_id(id)) {
+                    evict(*b);
+                    ++b->evictions;
+                    budget_.note_eviction(Pool::Geometry);
+                    ++telemetry_.evictions;
+                }
+        }
+        best->state = BlockState::Queued;
+        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_});
+    }
+}
+
+void WorldCache::update(const FrameInput& input) {
+    frame_ = input.frame;
+    if (!input.has_stage) {
+        if (has_stage() && ++frames_without_stage_ > kStageGraceFrames)
+            release_all();
+    } else {
+        frames_without_stage_ = 0;
+        if (input.stage != stage_ || input.records.size() != records_.size()) {
+            release_all();
+            inventory(input);
+        }
+    }
+    // Finished jobs, in the order they finished.
+    for (;;) {
+        std::unique_ptr<Result> r;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (results_.empty())
+                break;
+            r = std::move(results_.front());
+            results_.pop_front();
+        }
+        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
+        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
+            waiting_for_textures_.push_back(std::move(r));  // materials need the stage's texture handles
+            continue;
+        }
+        integrate(*r);
+    }
+    if (textures_ready_ && !waiting_for_textures_.empty()) {
+        for (auto& r : waiting_for_textures_)
+            integrate(*r);
+        waiting_for_textures_.clear();
+    }
+    if (!has_stage()) {
+        refresh_telemetry();
+        return;
+    }
+    if (!collision_ && input.stage_ready)
+        publish_collision();
+    compute_priorities(input);
+    schedule_loads(input);
+    refresh_telemetry();
+}
+
+void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept {
+    telemetry_.drawn_blocks_frame = blocks;
+    telemetry_.draws_frame = draws;
+    telemetry_.draws_total += draws;
+    telemetry_.misses_frame = misses;
+    telemetry_.misses_total += misses;
+}
+
+void WorldCache::refresh_telemetry() {
+    Telemetry& t = telemetry_;
+    t.stage = stage_;
+    t.geometry_bytes = budget_.stats(Pool::Geometry).bytes;
+    t.texture_bytes = budget_.stats(Pool::Textures).bytes;
+    t.collision_bytes = budget_.stats(Pool::Collision).bytes;
+    t.staging_bytes = budget_.stats(Pool::Staging).bytes;
+    t.resident_bytes = budget_.total_bytes();
+    t.peak_bytes = budget_.total_peak();
+    t.geometry_budget = budget_.budget(Pool::Geometry);
+    t.blocks = static_cast<unsigned>(blocks_.size());
+    t.blocks_with_archive = 0;
+    t.blocks_resident = 0;
+    for (const BlockInfo& b : blocks_) {
+        t.blocks_with_archive += b.state != BlockState::NoArchive ? 1u : 0u;
+        t.blocks_resident += b.state == BlockState::Resident ? 1u : 0u;
+    }
+    t.loads_in_flight = geometry_in_flight_ + other_in_flight_;
+    t.collision_ready = collision_ != nullptr;
+    t.collision_triangles = collision_ ? collision_->triangle_count() : 0u;
+}
+
+std::string WorldCache::summary() const {
+    const Telemetry& t = telemetry_;
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "FAR WORLD %s  resident %.1f MiB (geo %.1f / %.0f, tex %.1f, coll %.1f)  blocks %u/%u  loading %u  "
+                  "evicted %llu  misses %llu",
+                  t.stage.empty() ? "-" : t.stage.c_str(), static_cast<double>(t.resident_bytes) / 1048576.0,
+                  static_cast<double>(t.geometry_bytes) / 1048576.0,
+                  static_cast<double>(t.geometry_budget) / 1048576.0, static_cast<double>(t.texture_bytes) / 1048576.0,
+                  static_cast<double>(t.collision_bytes) / 1048576.0, t.blocks_resident, t.blocks_with_archive,
+                  t.loads_in_flight, static_cast<unsigned long long>(t.evictions),
+                  static_cast<unsigned long long>(t.misses_frame));
+    return line;
+}
+
+}  // namespace far_world

@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,9 @@ public:
         fps_worst_ms_ = 0.0;
         fps_window_start_ = {};
     }
+    // Lines shown on the LEFT side under the FPS counter's switch (Far World's telemetry, docs/far-world/WA_NOTES.md):
+    // `source` is asked once per overlay, from the thread that appends it. Unset: nothing.
+    void set_side_text(std::function<std::string()> source) { side_text_ = std::move(source); }
 
 private:
     bool font(shadow::render::Renderer& renderer);
@@ -45,6 +49,7 @@ private:
     std::uint32_t fps_frames_ = 0;
     double fps_worst_ms_ = 0.0;
     std::chrono::steady_clock::time_point fps_window_start_{}, fps_last_{};
+    std::function<std::string()> side_text_;
     std::uint32_t cursor_ = 1;  // a layer (EffectLayer), never None
     bool font_tried_ = false;
     shadow::render::TextureHandle font_;

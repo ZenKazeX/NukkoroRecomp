@@ -1,4 +1,6 @@
 #include "gekko/lifted_render.h"
+#include "gekko/asset_mount.h"
+#include "far_world/world_cache.h"
 #include "gekko/native_effect_update.h"
 #include "gekko/native_rw_world.h"
 #include "gekko/native_rw_device_state.h"
@@ -603,6 +605,44 @@ void LiftedRender::set_draw_distance(float range_scale) noexcept {
     }
 }
 
+void LiftedRender::set_far_world(const FarWorldSettings& settings, assets::AssetSystem* assets_system) {
+    if (!impl_->driver || !settings.enabled)
+        return;
+    scaffold::RwDriver::FarWorldConfig config;
+    config.enabled = true;
+    config.geometry_budget = static_cast<std::size_t>(settings.geometry_budget_bytes);
+    config.workers = settings.workers;
+    std::function<bool(const std::string&)> exists;
+    std::function<bool(const std::string&, far_world::ArchiveBytes*)> read;
+    if (assets_system != nullptr && assets_system->mounted()) {
+        // The guest's "exists" gate is the baked name list that equals the disc (distance-streaming-re/08); the
+        // mounted namespace is the disc's tree (plus what mods replace, which the guest reads too).
+        exists = [assets_system](const std::string& path) {
+            const s32 entry = assets_system->names().resolve(path);
+            return entry >= 0 && assets_system->asset_of(static_cast<u32>(entry)).valid();
+        };
+        // Any thread: the namespace is fixed after the mount and the resource manager takes its own lock; the handle
+        // keeps the bytes (a mapped view or a replacement's) alive while the worker parses them.
+        read = [assets_system](const std::string& path, far_world::ArchiveBytes* out) {
+            const s32 entry = assets_system->names().resolve(path);
+            if (entry < 0)
+                return false;
+            const assets::AssetId id = assets_system->asset_of(static_cast<u32>(entry));
+            if (!id.valid())
+                return false;
+            auto handle = std::make_shared<assets::AssetHandle>(assets_system->resources().acquire(id));
+            if (!handle->valid())
+                return false;
+            out->data = handle->bytes().data;
+            out->size = static_cast<std::size_t>(handle->bytes().size);
+            out->owner = handle;
+            return true;
+        };
+    }
+    impl_->driver->set_far_world(config, std::move(exists), std::move(read));
+    impl_->effect_overlay.set_side_text([driver = impl_->driver.get()] { return driver->far_world_hud_text(); });
+}
+
 std::uint64_t LiftedRender::far_proxy_draws() const noexcept {
     return impl_->driver ? impl_->driver->stats().far_proxy_draws : 0u;
 }
@@ -828,6 +868,7 @@ void LiftedRender::stop() {
     if (impl_->owners)
         impl_->owners->uninstall();
     impl_->driver->uninstall();
+    impl_->driver->far_world_shutdown();  // Far World W-A: its loaders stop before the renderer goes
     impl_->renderer.destroy();
     impl_->started = false;
     impl_->attached = false;
@@ -1500,6 +1541,7 @@ std::string LiftedRender::report_text() const {
     out << "\n";
     out << "[lifted-render] fade-in: " << impl_->driver->fade_ins() << " models appeared inside the view and faded in ("
         << s.dissolving_draws << " draws mid fade)\n";
+    out << impl_->driver->far_world_report();  // Far World W-A (empty while off)
     {
         const scaffold::FarObjects::Stats f = impl_->driver->far_objects().stats();
         out << "[lifted-render] far-object proxies: " << f.frames << " frames, candidates " << f.candidates

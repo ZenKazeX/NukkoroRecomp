@@ -229,6 +229,16 @@ void EffectLayerOverlay::append(render::FramePacket& packet, render::Renderer& r
     const float aspect = output_width != 0u && output_height != 0u
                              ? static_cast<float>(output_width) / static_cast<float>(output_height)
                              : 16.0f / 9.0f;
+    if (fps_ && side_text_) {
+        // Left side (the performance HUD's side, user 2026-11-25): Far World's telemetry under any status line.
+        const std::string side = side_text_();
+        if (!side.empty()) {
+            const float sy = y + ((!visible_ && !state.everything()) ? line + 8.0f : 0.0f);
+            box(x - 8.0f, sy - 4.0f, x + 8.0f + g_advance * kScale * static_cast<float>(side.size()), sy + line + 2.0f,
+                rgba(0, 0, 0, 160));
+            text(x, sy, side, kWhite);
+        }
+    }
     if (fps_ && !fps_text_.empty()) {
         // Top right: the presented frames per second and frame times of the last half second.
         const float w = g_advance * kScale * static_cast<float>(fps_text_.size());

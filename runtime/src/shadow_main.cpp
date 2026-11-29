@@ -863,6 +863,10 @@ struct Options {
     // authored range; 8 = wherever the object still covers a pixel.
     float draw_distance = 1.0f;  // the original until the far-object proxies leave alpha (user 2026-10-30)
     bool draw_distance_explicit = false;  // given on the command line: display.cfg's draw_distance does not apply
+    // Far World W-A (docs/far-world/WA_NOTES.md): the native world cache; off = the original game.
+    bool far_world = false;
+    std::uint64_t far_world_budget_mb = 512;  // geometry the renderer may hold for cached blocks; 0 unbounded
+    unsigned far_world_workers = 2;
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): layers off, a soloed layer, a solo
     // without the world. A viewing tool: the game runs the same, only what is drawn changes. F6 in the window too.
     std::string effects_off;
@@ -1496,6 +1500,9 @@ void print_usage() {
                  "                            magnify the guest raster in the fitted output\n"
                  "  --aspect <ratio>          Screen ratio: auto, W:H (4:3, 16:9, 32:10, 64:27, ...) or a number\n"
                  "  --draw-distance <scale>   Object draw distance: 1 (the original) to 8 (to a pixel); default 1\n"
+                 "  --far-world               Far World: the whole stage's landscape cached natively and drawn to\n"
+                 "                            the horizon (off: the original game); --far-world-budget-mb <MiB>\n"
+                 "                            (default 512, 0 unbounded), --far-world-workers <1..16> (default 2)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
                  "                            --list-effect-layers)\n"
@@ -3342,6 +3349,13 @@ int run(Options options) {
         // The 2D identity hooks' announcements lay the game's 2D out for the real output (R2_DRIVER.md 4.8).
         system.set_hud_listener(lifted_render.hud_listener());
         lifted_render.set_draw_distance(options.draw_distance);
+        if (options.far_world) {
+            gekko::FarWorldSettings far_world;
+            far_world.enabled = true;
+            far_world.geometry_budget_bytes = options.far_world_budget_mb << 20;
+            far_world.workers = options.far_world_workers;
+            lifted_render.set_far_world(far_world, &system.assets());
+        }
         {
             std::string layer_error;
             if (!lifted_render.set_effect_layers(options.effects_off, options.effects_solo, options.effects_isolate,
@@ -9707,6 +9721,25 @@ Options parse_options(int argc, char** argv) {
         }
         if (argument == "--effects-isolate") {
             options.effects_isolate = true;
+            continue;
+        }
+        if (argument == "--far-world") {
+            options.far_world = true;
+            continue;
+        }
+        if ((argument == "--far-world-budget-mb" || argument == "--far-world-workers") && index + 1 < argc) {
+            char* end = nullptr;
+            const unsigned long long value = std::strtoull(argv[++index], &end, 10);
+            const bool workers = argument == "--far-world-workers";
+            if (end == nullptr || *end != '\0' || (workers && (value < 1u || value > 16u))) {
+                std::cerr << "ERROR: " << argument
+                          << (workers ? " expects 1 to 16" : " expects a size in MiB (0: unbounded)") << "\n";
+                std::exit(2);
+            }
+            if (workers)
+                options.far_world_workers = static_cast<unsigned>(value);
+            else
+                options.far_world_budget_mb = value;
             continue;
         }
         if (argument == "--draw-distance" && index + 1 < argc) {
