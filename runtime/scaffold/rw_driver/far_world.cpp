@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -60,6 +61,14 @@ constexpr u32 kLayerStride = 0x18u;
 constexpr u32 kLayerFlags = 0x08u;
 constexpr u32 kLandTaskLayer = 0x30u;              // LandDispManager +0x30: its layer (ctor 0x800462D4)
 constexpr int kGlareLayerFirst = 13;               // _G_, _GL_: GlareWorld, drawn inside the glare window
+
+bool g_far_world_tint = false;  // SHADOW_FAR_WORLD_TINT=1 (diagnostics)
+// SHADOW_FAR_WORLD_ALL=1 (diagnostics): the guest's own blocks too (double-drawn; with the tint, a check that the
+// cache's blocks lie exactly on the guest's).
+bool g_far_world_all = false;
+// SHADOW_FAR_WORLD_XRAY=1 (diagnostics): the cache's draws without the depth test - where its blocks are on the
+// screen, whatever stands in front of them.
+bool g_far_world_xray = false;
 
 void land_layer_trampoline(Cpu& c, u32 task, bool before) {
     if (RwDriver* d = RwDriver::installed())
@@ -142,6 +151,12 @@ void RwDriver::set_far_world(const FarWorldConfig& config, std::function<bool(co
     };
     world_cache_ = std::make_unique<far_world::WorldCache>(options, std::move(sources), std::move(sink));
     gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
+    if (const char* tint = std::getenv("SHADOW_FAR_WORLD_TINT"))
+        g_far_world_tint = tint[0] == '1';
+    if (const char* all = std::getenv("SHADOW_FAR_WORLD_ALL"))
+        g_far_world_all = all[0] == '1';
+    if (const char* xray = std::getenv("SHADOW_FAR_WORLD_XRAY"))
+        g_far_world_xray = xray[0] == '1';
     std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s)\n",
                  static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers));
 }
@@ -265,6 +280,14 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
     r.cull = (flags & 0x10u) != 0u ? render::Cull::None : render::Cull::Back;
     r.fog = (flags & 0x4u) != 0u && c.mem_read8(kLandManager + kLandFogEnable) != 0u;
     r.alpha_cutoff = 0.0f;
+    // Once a plain world model has given this frame's fog states, layer_recipe() is the one recipe the far proxies and
+    // this cache share - and the one the host haze (W-C, RwDriver::far_fog) finishes - so the cached blocks fog exactly
+    // as everything else Far World draws. Its rules for the flags are the ones above.
+    if (world_recipe_valid_) {
+        float layer_cutoff = 0.0f;
+        r = layer_recipe(c, layer, &layer_cutoff);
+        cutoff = layer_cutoff;
+    }
     const far_world::Camera view =
         far_camera(bracket_camera_, output_aspect(), far_pixel_height_ > 0.0f ? far_pixel_height_ : 720.0f);
     // The candidates: resident, holding this layer, not drawn by the guest, allowed by the skyline rule, in view.
@@ -280,7 +303,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         if (rl.mesh == 0u)
             continue;
         const auto id = static_cast<std::size_t>(b.id);
-        if (fw_.guest_drawn.test(id))
+        if (fw_.guest_drawn.test(id) && !g_far_world_all)
             continue;
         if ((far_world::is_skyline_layer(layer) || b.backdrop_only) && !fw_.current_mask.test(id))
             continue;
@@ -318,6 +341,11 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             m.vertex_colours = prelit;
             m.modulate = modulate;
             m.colour = render::Float4{dm.colour[0], dm.colour[1], dm.colour[2], dm.colour[3]};
+            if (g_far_world_tint) {
+                // Diagnostics (SHADOW_FAR_WORLD_TINT=1): the cache's draws in red, to see which pixels are its.
+                m.modulate = true;
+                m.colour = render::Float4{1.0f, 0.2f, 0.2f, dm.colour[3]};
+            }
             m.ka = dm.ka;
             if (dm.texture != 0u) {
                 m.texture = render::TextureHandle{dm.texture};
@@ -325,6 +353,8 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             }
             render::Recipe dr = r;
             dr.alpha_cutoff = dm.has_alpha ? cutoff : 0.0f;
+            if (g_far_world_xray)
+                dr.depth_test = false;
             builder_.draw(render::MeshHandle{rl.mesh}, static_cast<std::uint32_t>(j), m, render::Float3x4{}, dr);
             ++fw_.draws;
         }

@@ -985,14 +985,14 @@ std::string WorldCache::summary() const {
     const Telemetry& t = telemetry_;
     char line[256];
     std::snprintf(line, sizeof(line),
-                  "FAR WORLD %s  resident %.1f MiB (geo %.1f / %.0f, tex %.1f, coll %.1f)  blocks %u/%u  loading %u  "
-                  "evicted %llu  misses %llu",
+                  "Far World %s %.1f MiB (geo %.1f/%.0f tex %.1f coll %.1f) blocks %u/%u drawn %llu load %u evict "
+                  "%llu miss %llu",
                   t.stage.empty() ? "-" : t.stage.c_str(), static_cast<double>(t.resident_bytes) / 1048576.0,
                   static_cast<double>(t.geometry_bytes) / 1048576.0,
                   static_cast<double>(t.geometry_budget) / 1048576.0, static_cast<double>(t.texture_bytes) / 1048576.0,
                   static_cast<double>(t.collision_bytes) / 1048576.0, t.blocks_resident, t.blocks_with_archive,
-                  t.loads_in_flight, static_cast<unsigned long long>(t.evictions),
-                  static_cast<unsigned long long>(t.misses_frame));
+                  static_cast<unsigned long long>(t.drawn_blocks_frame), t.loads_in_flight,
+                  static_cast<unsigned long long>(t.evictions), static_cast<unsigned long long>(t.misses_frame));
     return line;
 }
 
