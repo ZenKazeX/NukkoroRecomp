@@ -1566,6 +1566,8 @@ std::string LiftedRender::report_text() const {
         << s.models_rebuilt << " failed " << s.model_failures << " extra passes " << s.extra_passes
         << " released " << s.geometry_releases << "; skinned draws " << s.skinned_draws << " (unsupported skins "
         << s.skins_unsupported << ")\n";
+    if (impl_->driver->far_world_on())
+        out << impl_->driver->far_edge_report();  // Far World W-E (scaffold/rw_driver/far_edge.cpp)
     out << "[lifted-render] im3d: draws " << s.im3d_draws << " skipped " << s.im3d_skipped << " (last frame "
         << r.immediates << " immediate draws in all)\n";
     out << "[lifted-render] boundary: framing "

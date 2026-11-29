@@ -758,6 +758,8 @@ void RwDriver::matfx_layers(Cpu& c, u32 fx, u32 fx_kind, u32 geometry_flags, flo
 
 u32 RwDriver::pipeline_atomic(Cpu& c, u32 pipeline, u32 atomic) {
     ++stats_.atomics;
+    if (edge_pending_)
+        far_edge_flush(c);  // Far World W-E: the pass's farther content first (far_edge.cpp)
     tag_draws(c);
     // Independent frame (render/frame_interp.h): the atomic is the object these draws show. Host-only.
     builder_.set_key(atomic);
@@ -1876,6 +1878,8 @@ render::MeshHandle RwDriver::sector_mesh(Cpu& c, u32 sector) {
 // 04_GC_DRIVER.md 3.18 - 421 sector meshes with a dual second pass on the disc).
 u32 RwDriver::pipeline_sector(Cpu& c, u32 pipeline, u32 sector) {
     ++stats_.sectors;
+    if (edge_pending_)
+        far_edge_flush(c);  // Far World W-E: the pass's farther content first (far_edge.cpp)
     tag_draws(c, render::EffectLayer::None, true);  // a land class's sector (layers.cpp), else the world
     builder_.set_key(0u);  // the land does not move
     if (c.mem_read16(sector + layout::kSectorVertexCount) == 0u)

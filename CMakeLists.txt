@@ -1013,6 +1013,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/game_errata.cpp
     runtime/src/far_world/far_render.cpp  # Far World W-C: host render distance + culling API (docs/far-world/WC_NOTES.md)
     runtime/src/far_world/haze.cpp        # Far World W-C: erratum E5 fog evaluation + haze planes
+    runtime/src/far_world/far_edge.cpp    # Far World W-E: frustum-test caller census + the seam to the driver (docs/far-world/WE_NOTES.md)
     runtime/src/gekko/native_message_system.cpp
     runtime/src/gekko/native_dialogue_voice.cpp
     runtime/src/gekko/native_message_voice_owner.cpp
@@ -1204,6 +1205,7 @@ if(SHADOW_RENDER_LIFTED)
         runtime/scaffold/rw_driver/far_objects.cpp
         runtime/scaffold/rw_driver/material_probe.cpp
         runtime/scaffold/rw_driver/layers.cpp
+        runtime/scaffold/rw_driver/far_edge.cpp  # Far World W-E: guest-resident content drawn to the horizon (docs/far-world/WE_NOTES.md)
         runtime/game/game_owners.cpp
         runtime/src/gekko/effect_layer_overlay.cpp
         runtime/src/gekko/lifted_render.cpp)

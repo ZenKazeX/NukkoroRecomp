@@ -189,6 +189,10 @@ u32 RwDriver::camera_begin(Cpu& c, u32 camera) {
     if (!frame_open_)
         sample_event_framing(c);  // the frame's views are shown as the game's state is when it starts drawing
     current_camera_ = camera;
+    if (edge_on_) {  // Far World W-E: a new bracket has no host view and no land pass until far_edge_begin says so
+        edge_view_valid_ = false;
+        edge_pending_ = false;
+    }
     const u32 raster = c.mem_read32(camera + layout::kCameraFrameBuffer);
     last_bracket_type_ = raster != 0u ? (c.mem_read8(raster + layout::kRasterType) & 7u) : 0xFEu;
     View* view = view_for(c, camera);
@@ -207,6 +211,8 @@ u32 RwDriver::camera_begin(Cpu& c, u32 camera) {
         e5_refresh(c);
     if (far_world_)
         far_world_view(c, camera);
+    if (edge_on_)
+        far_edge_begin(c, camera);
     return 1u;
 }
 
@@ -280,6 +286,8 @@ void RwDriver::far_world_view(Cpu& c, u32 camera) {
     v.pixels_high = static_cast<float>(::far_world::output_pixels_high()) * share_h;
     ::far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
     haze_horizon_ = v.horizon;
+    edge_view_ = v;  // Far World W-E (far_edge.cpp): this bracket's view
+    edge_view_valid_ = true;
 }
 
 bool RwDriver::ensure_pass() {
@@ -305,6 +313,11 @@ bool RwDriver::ensure_pass() {
 }
 
 u32 RwDriver::camera_end(Cpu& c, u32 camera) {
+    if (edge_on_) {  // Far World W-E: a land pass that drew nothing of its own still gets its extra sectors
+        if (edge_pending_)
+            far_edge_flush(c);
+        edge_view_valid_ = false;
+    }
     // The in-stage camera's bracket is ending: the far-object proxies join its pass.
     if (camera != 0u && camera == c.mem_read32(layout::kInStageCameraHolder))
         draw_far_proxies(c);

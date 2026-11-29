@@ -28,6 +28,7 @@
 #include "gekko/appear_fade.h"
 #include "far_objects.h"
 #include "far_world/far_render.h"
+#include "far_world/far_edge.h"
 #include "far_world/haze.h"
 #include "material_probe.h"
 #include "ui/hud_layout.h"
@@ -322,9 +323,37 @@ public:
         far_world_ = far_world;
         e5_on_ = e5;
         fog_e5_ = e5 || far_world;  // far_fog runs: E5's colour / end, and / or the haze
+        set_far_edge(far_world);
     }
     bool far_world_on() const noexcept { return far_world_; }
     const ::far_world::FogErratum& fog_erratum() const noexcept { return e5_; }
+
+    // Far World W-E (far_edge.cpp, docs/far-world/WE_NOTES.md): what the game has resident and culls at its own far
+    // plane, drawn by the host to the horizon - read-only, the guest's verdicts untouched. On with Far World unless
+    // SHADOW_FAR_EDGE=0. Measuring: SHADOW_FAR_EDGE_TRACE=1 (a line every 600 frames and the render callbacks seen).
+    void set_far_edge(bool on) noexcept;
+    struct FarEdgeStats {
+        u64 passes = 0;            // land-layer world passes of the in-stage camera with Far World on
+        u64 walked_leaves = 0;     // world sectors the host view (to the horizon) holds
+        u64 guest_listed = 0;      // ... of them the guest's own walk listed (drawn by the game)
+        u64 extra_sectors = 0;     // ... the rest: drawn by the host
+        u64 extra_sector_meshes = 0;
+        u64 sectors_beyond_horizon = 0;   // of the host-drawn ones: past the horizon (the haze's end)
+        u64 sectors_empty = 0;            // extra sectors with no polygons (the game's sector render draws none)
+        u64 sectors_not_drawn = 0;        // extra sectors not drawable host-side (foreign sector render, no mesh)
+        u64 rejected[::far_world::kFrustumCallerKinds] = {};  // guest frustum rejections by caller kind
+        u64 rejected_in_view[::far_world::kFrustumCallerKinds] = {};  // ... of them inside the host view
+        u64 self_cull_in_view[::far_world::kSelfCullSites] = {};  // per functor draw (not drawn by the host)
+        u64 atomics_drawn = 0;            // atomics drawn by the host (rejected by the guest, or in an extra sector)
+        u64 atomic_meshes = 0;
+        u64 atomics_from_extra_sectors = 0;
+        u64 atomics_beyond_horizon = 0;   // of the host-drawn ones: past the horizon
+        u64 atomics_skipped = 0;          // in view but not drawable host-side (see far_edge_atomic)
+        u64 atomics_held_by_callback = 0; // their render callback may decide not to draw: left to the game
+        u64 no_view = 0;                  // rejections outside an in-stage bracket (no host view)
+    };
+    const FarEdgeStats& far_edge_stats() const noexcept { return edge_; }
+    std::string far_edge_report() const;
 
     // ---- render states (render_states.cpp) ----
     u32 render_state_set(Cpu& c, u32 state, u32 value);
@@ -729,6 +758,32 @@ private:
     bool e5_valid_ = false;
     float e5_fog_start_ = 0.0f;
     float haze_horizon_ = 0.0f;
+    // Far World W-E (far_edge.cpp). edge_view_: the host view of the current in-stage bracket (valid while
+    // edge_view_valid_); edge_world_: the land-layer world this bracket renders, its extra sectors still to draw while
+    // edge_pending_ (drawn before the game's first draw of the pass, so the farther content comes first).
+    static void far_edge_rejected(void* self, Cpu& c, ::far_world::FrustumCaller caller, u32 return_address,
+                                  u32 atomic, ::far_world::Vec3 centre, float radius);
+    void far_edge_begin(Cpu& c, u32 camera);
+    void far_edge_flush(Cpu& c);
+    bool far_edge_sector(Cpu& c, u32 world, u32 sector, const shadow::render::Recipe& level, float cutoff);
+    bool far_edge_atomic(Cpu& c, u32 atomic);
+    bool far_edge_sphere(Cpu& c, u32 atomic, ::far_world::Vec3* centre, float* radius);
+    bool edge_on_ = false;
+    bool edge_trace_ = false;
+    bool edge_tint_ = false;
+    bool edge_tint_xray_ = false;
+    bool edge_view_valid_ = false;
+    bool edge_pending_ = false;
+    u32 edge_world_ = 0;
+    u32 edge_camera_ = 0;
+    ::far_world::HostView edge_view_;
+    FarEdgeStats edge_;
+    std::vector<u32> edge_guest_;      // the guest's listed sectors of the pass, sorted
+    std::vector<u32> edge_stack_;      // BSP walk
+    std::vector<u32> edge_extra_;      // extra sectors of the pass
+    std::unordered_set<u32> edge_tied_;   // atomics tied to the guest's listed sectors (built when needed)
+    std::unordered_set<u32> edge_drawn_;  // atomics the host drew in this pass
+    std::map<u32, u64> edge_callbacks_;   // measuring: render callbacks of the atomics the host drew / held
     u64 e5_logged_task_ = 0;
     // Measuring (SHADOW_FAR_VALIDATE): the lights each geometry the game drew this frame got, against the proxies'.
     struct GameLights {
