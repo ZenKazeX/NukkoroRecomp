@@ -209,6 +209,69 @@ struct X {
     }
 };
 
+// Return addresses inside the original functions, handed to guest_call as the callee's LR (never fetched).
+constexpr u32 kLink800C9CB4 = 0x800C9CB4u;  // liveness-roots: value-only
+constexpr u32 kLink800C9D00 = 0x800C9D00u;  // liveness-roots: value-only
+constexpr u32 kLink800C9E0C = 0x800C9E0Cu;  // liveness-roots: value-only
+constexpr u32 kLink800C9E30 = 0x800C9E30u;  // liveness-roots: value-only
+constexpr u32 kLink800C9F98 = 0x800C9F98u;  // liveness-roots: value-only
+constexpr u32 kLink800C9FAC = 0x800C9FACu;  // liveness-roots: value-only
+constexpr u32 kLink800CA038 = 0x800CA038u;  // liveness-roots: value-only
+constexpr u32 kLink800CA060 = 0x800CA060u;  // liveness-roots: value-only
+constexpr u32 kLink800CA0A4 = 0x800CA0A4u;  // liveness-roots: value-only
+constexpr u32 kLink800CA3B8 = 0x800CA3B8u;  // liveness-roots: value-only
+constexpr u32 kLink800CA404 = 0x800CA404u;  // liveness-roots: value-only
+constexpr u32 kLink800CA568 = 0x800CA568u;  // liveness-roots: value-only
+constexpr u32 kLink800CA5B4 = 0x800CA5B4u;  // liveness-roots: value-only
+constexpr u32 kLink800CA5B8 = 0x800CA5B8u;  // liveness-roots: value-only
+constexpr u32 kLink800CA62C = 0x800CA62Cu;  // liveness-roots: value-only
+constexpr u32 kLink800CA678 = 0x800CA678u;  // liveness-roots: value-only
+constexpr u32 kLink800CA67C = 0x800CA67Cu;  // liveness-roots: value-only
+constexpr u32 kLink800CA75C = 0x800CA75Cu;  // liveness-roots: value-only
+constexpr u32 kLink800CA7C4 = 0x800CA7C4u;  // liveness-roots: value-only
+constexpr u32 kLink800CA914 = 0x800CA914u;  // liveness-roots: value-only
+constexpr u32 kLink800CA950 = 0x800CA950u;  // liveness-roots: value-only
+constexpr u32 kLink800CAB80 = 0x800CAB80u;  // liveness-roots: value-only
+constexpr u32 kLink800CAB98 = 0x800CAB98u;  // liveness-roots: value-only
+constexpr u32 kLink800CAD58 = 0x800CAD58u;  // liveness-roots: value-only
+constexpr u32 kLink800CAF14 = 0x800CAF14u;  // liveness-roots: value-only
+constexpr u32 kLink800CAF78 = 0x800CAF78u;  // liveness-roots: value-only
+constexpr u32 kLink800CB060 = 0x800CB060u;  // liveness-roots: value-only
+constexpr u32 kLink800CB06C = 0x800CB06Cu;  // liveness-roots: value-only
+constexpr u32 kLink800CB08C = 0x800CB08Cu;  // liveness-roots: value-only
+constexpr u32 kLink800CB0D4 = 0x800CB0D4u;  // liveness-roots: value-only
+constexpr u32 kLink800CB1C0 = 0x800CB1C0u;  // liveness-roots: value-only
+constexpr u32 kLink800CB1CC = 0x800CB1CCu;  // liveness-roots: value-only
+constexpr u32 kLink800CB1F8 = 0x800CB1F8u;  // liveness-roots: value-only
+constexpr u32 kLink800CB350 = 0x800CB350u;  // liveness-roots: value-only
+constexpr u32 kLink800CB358 = 0x800CB358u;  // liveness-roots: value-only
+constexpr u32 kLink800CB9B8 = 0x800CB9B8u;  // liveness-roots: value-only
+constexpr u32 kLink800CB9DC = 0x800CB9DCu;  // liveness-roots: value-only
+constexpr u32 kLink800CB9E4 = 0x800CB9E4u;  // liveness-roots: value-only
+constexpr u32 kLink800CB9EC = 0x800CB9ECu;  // liveness-roots: value-only
+constexpr u32 kLink800CB9F4 = 0x800CB9F4u;  // liveness-roots: value-only
+constexpr u32 kLink800CBA10 = 0x800CBA10u;  // liveness-roots: value-only
+constexpr u32 kLink800CBA18 = 0x800CBA18u;  // liveness-roots: value-only
+constexpr u32 kLink800CBA70 = 0x800CBA70u;  // liveness-roots: value-only
+constexpr u32 kLink800CBAE8 = 0x800CBAE8u;  // liveness-roots: value-only
+constexpr u32 kLink800CBBB4 = 0x800CBBB4u;  // liveness-roots: value-only
+constexpr u32 kLink8015AC18 = 0x8015AC18u;  // liveness-roots: value-only
+constexpr u32 kLink8015ACE0 = 0x8015ACE0u;  // liveness-roots: value-only
+constexpr u32 kLink8015AD54 = 0x8015AD54u;  // liveness-roots: value-only
+constexpr u32 kLink8015AD74 = 0x8015AD74u;  // liveness-roots: value-only
+constexpr u32 kLink8015ADD8 = 0x8015ADD8u;  // liveness-roots: value-only
+constexpr u32 kLink8015ADE8 = 0x8015ADE8u;  // liveness-roots: value-only
+constexpr u32 kLink8015AE1C = 0x8015AE1Cu;  // liveness-roots: value-only
+constexpr u32 kLink8016A000 = 0x8016A000u;  // liveness-roots: value-only
+constexpr u32 kLink8016A008 = 0x8016A008u;  // liveness-roots: value-only
+constexpr u32 kLink8016A030 = 0x8016A030u;  // liveness-roots: value-only
+constexpr u32 kLink8016A038 = 0x8016A038u;  // liveness-roots: value-only
+constexpr u32 kLink8016A068 = 0x8016A068u;  // liveness-roots: value-only
+constexpr u32 kLink8016A070 = 0x8016A070u;  // liveness-roots: value-only
+constexpr u32 kLink801ED7A8 = 0x801ED7A8u;  // liveness-roots: value-only
+constexpr u32 kLink801ED87C = 0x801ED87Cu;  // liveness-roots: value-only
+constexpr u32 kLink801ED9C8 = 0x801ED9C8u;  // liveness-roots: value-only
+
 // ---- slot API --------------------------------------------------------------------------------------------------
 
 u32 entry_of(X& x, u32 slot) { return x.r32(slot + kSlotEntry); }
@@ -227,8 +290,8 @@ void delete_aux(X& x, u32 slot, u32 link) {
 u32 holder_get(X& x) {
     if (x.r32(x.sda(kSdaHolderCache)) == 0u) {
         if (static_cast<s8>(x.r8(x.sda(kSdaHolderGuard))) == 0) {
-            const u32 holder = x.call(kHolderCtor, 0x800C9F98u, {x.sda(kSdaHolder)});
-            x.call(kRegisterGlobal, 0x800C9FACu, {holder, kHolderDtor, kHolderDtorRecord});
+            const u32 holder = x.call(kHolderCtor, kLink800C9F98, {x.sda(kSdaHolder)});
+            x.call(kRegisterGlobal, kLink800C9FAC, {holder, kHolderDtor, kHolderDtorRecord});
             x.w8(x.sda(kSdaHolderGuard), 1u);
         }
         x.w32(x.sda(kSdaHolderCache), x.sda(kSdaHolder));
@@ -241,12 +304,12 @@ void slot_release(X& x, u32 slot) {
     x.and32(entry_of(x, slot) + kEntryFlags, ~kLive);
     x.and32(entry_of(x, slot) + kEntryFlags, ~kLeaveRequest);
     if ((x.r32(entry_of(x, slot) + kEntryFlags) & kDetach) != 0u) {  // no setter in retail (area 01 4.2)
-        delete_aux(x, slot, 0x800CA038u);
+        delete_aux(x, slot, kLink800CA038);
         const u32 e = entry_of(x, slot);
         const u32 misc = x.r32(e + kEntryMisc);
         if (misc != 0u) {
             if ((x.r32(e + kEntrySaved) & kOwnedMisc) != 0u) {
-                x.call(kHeapFree, 0x800CA060u, {misc, e});
+                x.call(kHeapFree, kLink800CA060, {misc, e});
                 x.and32(entry_of(x, slot) + kEntrySaved, ~kOwnedMisc);
             }
             x.w32(entry_of(x, slot) + kEntryMiscSize, 0u);
@@ -255,7 +318,7 @@ void slot_release(X& x, u32 slot) {
         x.and32(entry_of(x, slot) + kEntryFlags, ~kDetach);
     }
     x.w32(slot + kSlotObject, 0u);
-    x.call(kWeakReset, 0x800CA0A4u, {slot + kSlotHandle});
+    x.call(kWeakReset, kLink800CA0A4, {slot + kSlotHandle});
 }
 
 // 0x800CADB0: remove a slot from link list `group` (the head's prev is the tail; removing the tail leaves the head's
@@ -327,8 +390,8 @@ void slot_reset(X& x, u32 slot) {
     x.w32(slot + kSlotNext, 0u);
     x.w32(slot + kSlotObject, 0u);
     x.w32(slot + kSlotFactory, 0xFFFFFFFFu);
-    x.call(kWeakReset, 0x800C9E0Cu, {slot + kSlotHandle, 0u});
-    delete_aux(x, slot, 0x800C9E30u);
+    x.call(kWeakReset, kLink800C9E0C, {slot + kSlotHandle, 0u});
+    delete_aux(x, slot, kLink800C9E30);
 }
 
 void slot_bind(X& x, u32 slot, u32 object) {
@@ -358,18 +421,20 @@ bool try_spawn(X& x, u32 manager, u32 slot, u32 point) {
     if ((f & kLive) != 0u || (f & kHeld) != 0u) return false;
     // InRange through its address: NativeObjectRange owns it in the game and keys its spawn bookkeeping (and Far
     // World's spawn policy) on this return address.
-    if ((x.call(kInRange, 0x800CA914u, {manager, slot, point}) & 0xFFu) == 0u) return false;
+    if ((x.call(kInRange, kLink800CA914, {manager, slot, point}) & 0xFFu) == 0u) return false;
     x.w32(e + kEntryFlags, x.r32(e + kEntryFlags) & setobj::flag::kTrySpawnClear);
     const u32 index = x.r32(slot + kSlotFactory);
     const u32 factory = x.r32(x.r32(manager + kMgrTable) + (index << 2));
     const u32 create = x.r32(factory + kFactoryCreate);
-    x.call(create, 0x800CA950u, {slot, factory, point, f});
+    x.call(create, kLink800CA950, {slot, factory, point, f});
     ++x.m.mutable_stats().creates;
     return true;
 }
 
 // 0x800CAC08 (one eye) and 0x800CAA2C (two eyes).
 void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
+    if (setobj::ExtendedRange* policy = x.m.extended_range())
+        policy->pass_starting(manager, std::span<const u32>(eyes, eye_count));
     if (x.r32(manager + kMgrTable) == 0u) return;
     ++x.m.mutable_stats().passes;
     setobj::ExtendedRange* const policy = x.m.extended_range();
@@ -419,8 +484,8 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
             continue;
         }
         if ((f & kRespawnWhenOut) != 0u) {
-            if ((x.call(kInRange, two ? 0x800CAB80u : 0x800CAD58u, {manager, slot, eyes[0]}) & 0xFFu) != 0u) continue;
-            if (two && (x.call(kInRange, 0x800CAB98u, {manager, slot, eyes[1]}) & 0xFFu) != 0u) continue;
+            if ((x.call(kInRange, two ? kLink800CAB80 : kLink800CAD58, {manager, slot, eyes[0]}) & 0xFFu) != 0u) continue;
+            if (two && (x.call(kInRange, kLink800CAB98, {manager, slot, eyes[1]}) & 0xFFu) != 0u) continue;
             x.or32(e + kEntryFlags, kRespawnArmed);
             ++x.m.mutable_stats().arms;
         }
@@ -442,7 +507,7 @@ void spawn_gate(X& x, u32 holder) {
         return;
     }
     u32 resources = x.r32(x.sda(kSdaResource));
-    if (resources == 0u) resources = x.call(kResourceManager, 0x800CB9B8u, {});
+    if (resources == 0u) resources = x.call(kResourceManager, kLink800CB9B8, {});
     s32 pending = static_cast<s32>(x.r32(resources + 0x10u));
     if (setobj::ExtendedRange* policy = x.m.extended_range()) pending -= static_cast<s32>(policy->extended_pending());
     if (pending != 0) {
@@ -450,12 +515,12 @@ void spawn_gate(X& x, u32 holder) {
         return;
     }
     if (x.r8(kStageStruct + kStageTwoCameras) != 0u) {
-        const u32 eye0 = camera_eye(x, 0u, 0x800CB9DCu, 0x800CB9E4u);
-        const u32 eye1 = camera_eye(x, 1u, 0x800CB9ECu, 0x800CB9F4u);
+        const u32 eye0 = camera_eye(x, 0u, kLink800CB9DC, kLink800CB9E4);
+        const u32 eye1 = camera_eye(x, 1u, kLink800CB9EC, kLink800CB9F4);
         const u32 eyes[2] = {eye0, eye1};
         spawn_pass(x, x.r32(holder), eyes, 2u);
     } else {
-        const u32 eye0 = camera_eye(x, 0u, 0x800CBA10u, 0x800CBA18u);
+        const u32 eye0 = camera_eye(x, 0u, kLink800CBA10, kLink800CBA18);
         spawn_pass(x, x.r32(holder), &eye0, 1u);
     }
 }
@@ -486,7 +551,7 @@ void for_each_saved(X& x, u32 manager, u32 callback, u32 context) {
         const u32 e = x.r32(slot);
         if ((x.r32(e + kEntrySaved) & 1u) == 0u) continue;
         if (!any && group != x.r8(e + kEntryLink)) continue;
-        if (run_callback(x, callback, slot, context, any ? 0x800CA404u : 0x800CA3B8u) == 0u) return;
+        if (run_callback(x, callback, slot, context, any ? kLink800CA404 : kLink800CA3B8) == 0u) return;
     }
 }
 
@@ -506,10 +571,10 @@ void restart_from_checkpoint(X& x, u32 manager) {
             x.or32(x.r32(manager + kMgrEntries) + i * kEntryBytes + kEntryFlags, kSurvivesRestart);
         } else {
             x.w32(e + kEntryFlags, s);
-            delete_aux(x, x.r32(manager + kMgrSlots) + i * kSlotBytes, 0x800C9CB4u);
+            delete_aux(x, x.r32(manager + kMgrSlots) + i * kSlotBytes, kLink800C9CB4);
         }
     }
-    x.call(kRebuildAllLinks, 0x800CA568u, {manager});
+    x.call(kRebuildAllLinks, kLink800CA568, {manager});
 }
 
 // 0x800CA57C / 0x800CA640: every entry asked to leave, every task under groups 11 / 12 / 14 marked done.
@@ -525,8 +590,8 @@ void full_reset(X& x, u32 manager) {
         const u32 e = x.r32(manager + kMgrEntries) + i * kEntryBytes;
         x.w32(e + kEntryFlags, x.r32(e + kEntrySaved));
     }
-    for (u32 i = 0; i < kSlotCount; ++i) delete_aux(x, x.r32(manager + kMgrSlots) + i * kSlotBytes, 0x800C9CB4u);
-    x.call(kRebuildAllLinks, 0x800CA62Cu, {manager});
+    for (u32 i = 0; i < kSlotCount; ++i) delete_aux(x, x.r32(manager + kMgrSlots) + i * kSlotBytes, kLink800C9CB4);
+    x.call(kRebuildAllLinks, kLink800CA62C, {manager});
 }
 
 // 0x800CA480.
@@ -578,7 +643,7 @@ void factories_call(X& x, u32 manager, u32 table, bool preload) {
         ++count;
         if ((x.r8(f + kFactoryUsed) & 1u) == 0u) continue;
         const u32 fn = x.r32(f + (preload ? kFactoryPreload : kFactoryRelease));
-        if (fn != 0u) x.call(fn, preload ? 0x800CA7C4u : 0x800CA75Cu, {f, table});
+        if (fn != 0u) x.call(fn, preload ? kLink800CA7C4 : kLink800CA75C, {f, table});
     }
     if (preload) x.w32(manager + kMgrFactoryCount, count);
 }
@@ -612,7 +677,7 @@ u32 factories_mark_used(X& x, u32 manager, u32 table, s32 stage_index) {
 void setid_free(X& x, u32 manager) {
     const u32 records = x.r32(manager + kMgrSetIdRecords);
     if (records != 0u) {
-        x.call(kHeapFree, 0x800CAF14u, {records});
+        x.call(kHeapFree, kLink800CAF14, {records});
         x.w32(manager + kMgrSetIdRecords, 0u);
     }
     x.w32(manager + kMgrSetIdCount, 0u);
@@ -623,7 +688,7 @@ void manager_clear(X& x, u32 manager) {
     for (u32 i = 0; i < kSlotCount; ++i) {
         const u32 e = x.r32(manager + kMgrEntries) + i * kEntryBytes;
         if ((x.r32(e + kEntrySaved) & kOwnedMisc) == 0u) continue;
-        x.call(kHeapFree, 0x800CAF78u, {x.r32(e + kEntryMisc)});
+        x.call(kHeapFree, kLink800CAF78, {x.r32(e + kEntryMisc)});
         x.w32(x.r32(manager + kMgrEntries) + i * kEntryBytes + kEntryMisc, 0u);
         x.w32(x.r32(manager + kMgrEntries) + i * kEntryBytes + kEntryMiscSize, 0u);
     }
@@ -656,12 +721,12 @@ void layout_header_swap(X& x, u32 header) {
 
 // 0x800CB1A4 Layout_LoadFile(manager, name).
 u32 load_file(X& x, u32 manager, u32 name) {
-    const u32 fs = x.call(kFileSystem, 0x800CB1C0u, {manager, name});
-    const u32 file = x.call(kReadWholeFile, 0x800CB1CCu, {fs, name, 0u});
+    const u32 fs = x.call(kFileSystem, kLink800CB1C0, {manager, name});
+    const u32 file = x.call(kReadWholeFile, kLink800CB1CC, {fs, name, 0u});
     if (file == 0u) return 0u;
     layout_header_swap(x, file);
     if (!(x.r8(file) == 's' && x.r8(file + 1u) == 'k' && x.r8(file + 2u) == 'y' && x.r8(file + 3u) == '2')) {
-        x.call(kHeapFree, 0x800CB1F8u, {file});
+        x.call(kHeapFree, kLink800CB1F8, {file});
         return 0u;
     }
     const u32 count0 = x.r32(manager + kMgrCount);
@@ -706,8 +771,8 @@ u32 load_file(X& x, u32 manager, u32 name) {
             }
         }
     }
-    x.call(kHeapFree, 0x800CB350u, {file});
-    x.call(kRebuildAllLinks, 0x800CB358u, {manager});
+    x.call(kHeapFree, kLink800CB350, {file});
+    x.call(kRebuildAllLinks, kLink800CB358, {manager});
     return 1u;
 }
 
@@ -727,24 +792,24 @@ u32 load_layer(X& x, u32 manager, u32 name, u32 set, u32 mask) {
 
 // 0x800CB044 SetId_Load(manager, name).
 u32 setid_load(X& x, u32 manager, u32 name) {
-    const u32 fs = x.call(kFileSystem, 0x800CB060u, {manager, name});
+    const u32 fs = x.call(kFileSystem, kLink800CB060, {manager, name});
     u32 file = 0;
     {
         OriginalFrame frame(x.c, 0x20u);  // the original's 0x20-byte frame; it passes r1 + 8 for the size it does not read
-        file = x.call(kReadWholeFile, 0x800CB06Cu, {fs, name, x.c.gpr[1] + 8u});
+        file = x.call(kReadWholeFile, kLink800CB06C, {fs, name, x.c.gpr[1] + 8u});
     }
     x.swap32_block(file + 4u, 4);  // 0x800CB728 (no null check on the file: the original reads through it)
     const u32 count = x.r32(file + 4u);
     x.w32(manager + kMgrSetIdCount, count);
     const u32 bytes = count * 0xCu;
-    x.w32(manager + kMgrSetIdRecords, x.call(kHeapAlloc, 0x800CB08Cu, {bytes, 2u}));
+    x.w32(manager + kMgrSetIdRecords, x.call(kHeapAlloc, kLink800CB08C, {bytes, 2u}));
     x.copy(x.r32(manager + kMgrSetIdRecords), file + 8u, bytes);
     for (s32 n = 0; n < static_cast<s32>(x.r32(manager + kMgrSetIdCount)); ++n) {
         const u32 record = x.r32(manager + kMgrSetIdRecords) + static_cast<u32>(n) * 0xCu;
         x.swap32_block(record, 4);       // 0x800CB6EC: the class word,
         x.swap32_block(record + 4u, 8);  // then the two mask words
     }
-    x.call(kHeapFree, 0x800CB0D4u, {file});
+    x.call(kHeapFree, kLink800CB0D4, {file});
     return 1u;
 }
 
@@ -786,7 +851,7 @@ void holder_load(X& x, u32 holder, s32 stage, s32 stage_index) {
 // 0x800CBAB8 / 0x800CBA84: the link-switch table (a function-local static).
 u32 switch_instance(X& x) {
     if (static_cast<s8>(x.r8(x.sda(kSdaSwitchGuard))) == 0) {
-        x.call(kRegisterGlobal, 0x800CBAE8u, {x.sda(kSdaSwitch), kSwitchDtor, kSwitchDtorRecord});
+        x.call(kRegisterGlobal, kLink800CBAE8, {x.sda(kSdaSwitch), kSwitchDtor, kSwitchDtorRecord});
         x.w8(x.sda(kSdaSwitchGuard), 1u);
     }
     return x.sda(kSdaSwitch);
@@ -820,7 +885,7 @@ u32 cb_release_near(X& x, u32 slot, u32 context) {
     const float d2 = setobj::xz_distance_squared(position, point);
     if (d2 > x.rf(context + 0x14u)) return slot;
     // The leave test through its address (NativeObjectRange; Far World keeps the original test for this caller).
-    if ((x.call(kOutOfRange, 0x801ED9C8u, {slot}) & 0xFFu) != 0u) return slot;
+    if ((x.call(kOutOfRange, kLink801ED9C8, {slot}) & 0xFFu) != 0u) return slot;
     const u32 f = x.r32(entry_of(x, slot) + kEntryFlags);
     if ((f & kLive) != 0u) return slot;
     if ((f & kEnabled) == 0u) x.or32(entry_of(x, slot) + kEntryFlags, kResurrect);
@@ -871,13 +936,13 @@ u32 outside_all_cameras(X& x, u32 position) {
     const bool two = x.r8(kStageStruct + kStageTwoCameras) != 0u;
     if (two) {
         u32 out = 1u;
-        const u32 eye0 = camera_eye(x, 0u, 0x80169FFCu + 4u, 0x8016A008u);
+        const u32 eye0 = camera_eye(x, 0u, kLink8016A000, kLink8016A008);
         if (static_cast<double>(setobj::distance_squared(read_vec(x, eye0), pos)) < limit) out = 0u;
-        const u32 eye1 = camera_eye(x, 1u, 0x8016A030u, 0x8016A038u);
+        const u32 eye1 = camera_eye(x, 1u, kLink8016A030, kLink8016A038);
         if (static_cast<double>(setobj::distance_squared(read_vec(x, eye1), pos)) < limit) out = 0u;
         return out;
     }
-    const u32 eye0 = camera_eye(x, 0u, 0x8016A068u, 0x8016A070u);
+    const u32 eye0 = camera_eye(x, 0u, kLink8016A068, kLink8016A070);
     return static_cast<double>(setobj::distance_squared(read_vec(x, eye0), pos)) < limit ? 0u : 1u;
 }
 
@@ -907,13 +972,13 @@ const Owner kOwners[] = {
          const u32 f = x.r32(entry_of(x, R3) + kEntryFlags);
          R3 = (f & kRespawnWhenOut) != 0u ? 0u : ((f & 1u) ^ 1u);
      }},
-    {kDeleteAux, "Slot_DeleteAux", [](X& x) { delete_aux(x, R3, 0x800C9CB4u); }},
+    {kDeleteAux, "Slot_DeleteAux", [](X& x) { delete_aux(x, R3, kLink800C9CB4); }},
     {kSetAdapterStateDtor, "SetAdapterState::~SetAdapterState", [](X& x) {
          const u32 obj = R3;
          const s16 how = static_cast<s16>(R4 & 0xFFFFu);
          if (obj != 0u) {
              x.w32(obj, kSetAdapterStateVtable);
-             if (how > 0) x.call(kOperatorDelete, 0x800C9D00u, {obj});
+             if (how > 0) x.call(kOperatorDelete, kLink800C9D00, {obj});
          }
          R3 = obj;
      }},
@@ -996,9 +1061,9 @@ const Owner kOwners[] = {
     {kRestrictSet, "Restrict_Set", [](X& x) { x.or32(R3 + kMgrMode, 1u); }},
     {kCommitKills, "CommitKills", [](X& x) { commit_kills(x, R3); }},
     {kRestart, "RestartFromCheckpoint", [](X& x) { restart_from_checkpoint(x, R3); }},
-    {kAllLeaveA, "AllLeave_A", [](X& x) { all_leave(x, R3, 0x800CA5B4u, 0x800CA5B8u); }},
+    {kAllLeaveA, "AllLeave_A", [](X& x) { all_leave(x, R3, kLink800CA5B4, kLink800CA5B8); }},
     {kFullReset, "FullReset", [](X& x) { full_reset(x, R3); }},
-    {kAllLeaveB, "AllLeave_B", [](X& x) { all_leave(x, R3, 0x800CA678u, 0x800CA67Cu); }},
+    {kAllLeaveB, "AllLeave_B", [](X& x) { all_leave(x, R3, kLink800CA678, kLink800CA67C); }},
     {kLinkHead, "LinkHead", [](X& x) {
          const s32 group = static_cast<s32>(R4);
          R3 = (group >= 0 && group < static_cast<s32>(kLinkGroups)) ? x.r32(R3 + (static_cast<u32>(group) << 2) + kMgrHeads) : 0u;
@@ -1068,14 +1133,14 @@ const Owner kOwners[] = {
              restart_from_checkpoint(x, x.r32(holder));
              x.w8(holder + 4u, 1u);
          }
-         x.call(kSwitchResetUncommitted, 0x800CBA70u, {switch_get(x)});
+         x.call(kSwitchResetUncommitted, kLink800CBA70, {switch_get(x)});
      }},
     {kSwitchGet, "LinkSwitchTable_Get", [](X& x) { R3 = switch_get(x); }},
     {kSwitchInstance, "LinkSwitchTable_Instance", [](X& x) { R3 = switch_instance(x); }},
     {kHolderAllLeaveA, "Holder_AllLeave_A", [](X& x) {
          const u32 holder = R3;
          if (x.r32(holder) != 0u) {
-             all_leave(x, x.r32(holder), 0x800CA5B4u, 0x800CA5B8u);
+             all_leave(x, x.r32(holder), kLink800CA5B4, kLink800CA5B8);
              x.w8(holder + 4u, 0u);
          }
      }},
@@ -1085,12 +1150,12 @@ const Owner kOwners[] = {
              full_reset(x, x.r32(holder));
              x.w8(holder + 4u, 1u);
          }
-         x.call(kSwitchResetAll, 0x800CBBB4u, {switch_get(x)});
+         x.call(kSwitchResetAll, kLink800CBBB4, {switch_get(x)});
      }},
     {kHolderAllLeaveB, "Holder_AllLeave_B", [](X& x) {
          const u32 holder = R3;
          if (x.r32(holder) != 0u) {
-             all_leave(x, x.r32(holder), 0x800CA678u, 0x800CA67Cu);
+             all_leave(x, x.r32(holder), kLink800CA678, kLink800CA67C);
              x.w8(holder + 4u, 0u);
          }
      }},
@@ -1126,7 +1191,7 @@ const Owner kOwners[] = {
      }},
     {kGadgetIsOutOfRange, "Gadget::IsOutOfRange", [](X& x) {
          const u32 slot = x.r32(R3 + 0x28u);
-         R3 = (slot != 0u && (x.call(kOutOfRange, 0x8015AC18u, {slot}) & 0xFFu) != 0u) ? 1u : 0u;
+         R3 = (slot != 0u && (x.call(kOutOfRange, kLink8015AC18, {slot}) & 0xFFu) != 0u) ? 1u : 0u;
      }},
     {kGadgetLeaveRequested, "Gadget::LeaveRequested", [](X& x) {
          const u32 slot = x.r32(R3 + 0x28u);
@@ -1138,7 +1203,7 @@ const Owner kOwners[] = {
          bool done = slot != 0u && leave_requested(x, slot);
          if (!done) {
              slot = x.r32(object + 0x28u);
-             done = slot != 0u && (x.call(kOutOfRange, 0x8015ACE0u, {slot}) & 0xFFu) != 0u;
+             done = slot != 0u && (x.call(kOutOfRange, kLink8015ACE0, {slot}) & 0xFFu) != 0u;
          }
          if (done) x.w16(object + 4u, static_cast<u16>(x.r16(object + 4u) | 1u));
          R3 = done ? 1u : 0u;
@@ -1147,10 +1212,10 @@ const Owner kOwners[] = {
          const u32 object = R3;
          const FpReg dt = x.c.fpr[1];  // f31 in the original
          const u32 gate = x.r32(x.r32(object + 0x18u) + 0x1Cu);
-         if ((x.call(gate, 0x8015AD54u, {object}) & 0xFFu) != 0u) return;
+         if ((x.call(gate, kLink8015AD54, {object}) & 0xFFu) != 0u) return;
          x.c.fpr[1] = dt;
          const u32 update = x.r32(x.r32(object + 0x18u) + 0x10u);
-         x.call(update, 0x8015AD74u, {object});
+         x.call(update, kLink8015AD74, {object});
      }},
     {kGadgetDtor, "Gadget::~Gadget", [](X& x) {
          const u32 object = R3;
@@ -1162,14 +1227,14 @@ const Owner kOwners[] = {
                  slot_release(x, slot);
                  x.w32(object + 0x28u, 0u);
              }
-             x.call(kTaskDtor, 0x8015ADD8u, {object, 0u});
-             if (how > 0) x.call(kOperatorDelete, 0x8015ADE8u, {object});
+             x.call(kTaskDtor, kLink8015ADD8, {object, 0u});
+             if (how > 0) x.call(kOperatorDelete, kLink8015ADE8, {object});
          }
          R3 = object;
      }},
     {kGadgetCtor, "Gadget::Gadget", [](X& x) {
          const u32 object = R3, parent = R4, slot = R5;
-         x.call(kTaskCtor, 0x8015AE1Cu, {object, parent, slot});
+         x.call(kTaskCtor, kLink8015AE1C, {object, parent, slot});
          x.w32(object + 0x18u, kGadgetVtable);
          x.w32(object, x.r32(x.c.gpr[13] + kSdaGadgetBase));
          x.w32(object + 0x28u, 0u);
@@ -1186,7 +1251,7 @@ const Owner kOwners[] = {
          const s16 how = static_cast<s16>(R4 & 0xFFFFu);
          if (ctx != 0u) {
              x.w32(ctx + 4u, kLinkCtxVtable);
-             if (how > 0) x.call(kOperatorDelete, 0x801ED7A8u, {ctx});
+             if (how > 0) x.call(kOperatorDelete, kLink801ED7A8, {ctx});
          }
          R3 = ctx;
      }},
@@ -1197,7 +1262,7 @@ const Owner kOwners[] = {
          if (ctx != 0u) {
              x.w32(ctx + 4u, kLinkCtxNearVtable);
              x.w32(ctx + 4u, kLinkCtxVtable);
-             if (how > 0) x.call(kOperatorDelete, 0x801ED87Cu, {ctx});
+             if (how > 0) x.call(kOperatorDelete, kLink801ED87C, {ctx});
          }
          R3 = ctx;
      }},
@@ -1251,8 +1316,28 @@ const NativeSetManager::Address* NativeSetManager::addresses(std::size_t& count)
     return address_table().data();
 }
 
-void NativeSetManager::install() {
+bool NativeSetManager::installed_in_game(u32 address) noexcept {
+    switch (address) {
+        // Gadget::Update is the exec of 158 vtables: owning it puts two guest calls on every gadget's every frame for
+        // no rule of this area (it only sequences the gate and the class update); it stays game code.
+        case kGadgetUpdate:
+        // The file-reading load path: 0x800450C4 yields the guest thread whenever another thread of its priority is
+        // ready (NativeOne declines then and the RtGCNFS read yields), and guest_call cannot cross a yield. These four
+        // stay game code; everything they call in this area (mark used, preload, factory indices, paths, swaps,
+        // relink) is owned.
+        case kHolderLoad:
+        case kSetIdLoad:
+        case kLoadLayer:
+        case kLoadFile:
+            return false;
+        default:
+            return find_owner(address) != nullptr;
+    }
+}
+
+void NativeSetManager::install(bool every_owner) {
     for (const Owner& owner : kOwners) {
+        if (!every_owner && !installed_in_game(owner.address)) continue;
         const Owner* o = &owner;
         cpu_.install_hle(owner.address, [this, o](Cpu& c) {
             run_owner(*this, *o, c);

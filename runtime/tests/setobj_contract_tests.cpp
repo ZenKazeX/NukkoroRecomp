@@ -218,7 +218,7 @@ struct Machine {
         }
         if (native) {
             range.install();
-            set.install();
+            set.install(true);  // every owner, the ones the game keeps as game code included
         }
     }
 

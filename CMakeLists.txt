@@ -978,8 +978,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
     runtime/src/gekko/native_object_range.cpp
-    # ds-setobj: the layout-object manager, native (gekko/native_set_manager.h; not installed; left out of the lifted
-    # game tree through SHADOW_LIFTED_UNCOMPILED_SOURCES) and its pure model
+    # ds-setobj: the layout-object manager, native (gekko/native_set_manager.h, installed by System) and its pure model
     runtime/src/gekko/native_set_manager.cpp
     runtime/src/setobj/set_objects.cpp
     runtime/src/far_world/entity_range.cpp
@@ -1096,10 +1095,6 @@ set(SHADOW_LIFTED_UNCOMPILED_SOURCES
     runtime/src/gekko/native_hud.cpp
     # The guest scheduler entry of the modes that create guest threads (the lifted build refuses them).
     runtime/src/gekko/native_guest_scheduler.cpp
-    # ds-setobj: the native layout-object manager is a proven library, not installed: the game image does not compile it
-    # (docs/distance-streaming/setobj/README.md "Installation"); the reference / tests tree does, for its contract test.
-    runtime/src/gekko/native_set_manager.cpp
-    runtime/src/setobj/set_objects.cpp
     # A test of the generated body of SelectThread's idle spin (0x803788FC): it runs against the reference tree, not the lifted one.
     runtime/tests/compiler_body_tests.cpp)
 if(SHADOW_RENDER_LIFTED)

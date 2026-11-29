@@ -671,6 +671,8 @@ System::System() : cpu_(memory_) {
         [this] { return advance_to_next_event(); });
     // The layout objects' range: the game's draw distance (docs/DRAW_DISTANCE.md).
     object_range_ = std::make_unique<NativeObjectRange>(cpu_);
+    // The layout-object manager: set files, spawn / leave pass, slot API, link groups (docs/distance-streaming/setobj).
+    set_manager_ = std::make_unique<NativeSetManager>(cpu_);
     motion_store_ = std::make_unique<NativeMotionStore>(cpu_, memory_);
     motion_banks_ = std::make_unique<MotionBankStore>(cpu_, memory_, *motion_store_);
     sound_banks_ = std::make_unique<NativeSoundBanks>(cpu_, memory_);
@@ -3035,7 +3037,8 @@ void System::start() {
     }, "SE FrameSE (native)");
     frame_limiter_->install();
     object_range_->install();
-    far_world::install(cpu_, *object_range_);  // Far World entity range + random isolation (off: nothing; far_world/entity_range.h)
+    set_manager_->install();  // after s1_core::install: the native pass owns 0x800CAC08 (docs/distance-streaming/setobj)
+    far_world::install(cpu_, *object_range_, set_manager_.get());  // Far World entity range + random isolation (off: nothing; far_world/entity_range.h)
     motion_store_->install();
     motion_banks_->install();
     sound_banks_->install();

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "gekko/native_guest_call.h"
 #include "gekko/native_object_range.h"
 #include "gekko/native_s1_core.h"
+#include "gekko/native_set_manager.h"
 
 namespace gekko::far_world {
 
@@ -141,7 +143,7 @@ void trace(const char* format, ...) {
     std::fputc('\n', g_trace);
 }
 
-class EntityRange final : public NativeObjectRange::FarPolicy, public NativeObjectRange::Listener {
+class EntityRange final : public NativeObjectRange::FarPolicy, public NativeObjectRange::Listener, public setobj::ExtendedRange {
 public:
     // ---- NativeObjectRange::FarPolicy -----------------------------------------------------------------------------
     bool spawn_test(Cpu& c, u32 manager, u32 slot, u32 entry, u32 point, bool within) override {
@@ -218,8 +220,26 @@ public:
     }
     void range_tested() override {}
 
+    // ---- the native layout pass's extended-range seam (setobj::ExtendedRange, gekko/native_set_manager.h) ----------
+    // The pass reports orig_seen at the slot's own position (rule G3 of r2-02), replacing the pre-pass hook on
+    // 0x800CAC08 / 0x800CAA2C.
+    void pass_starting(u32 manager, std::span<const u32> eyes) override {
+        std::vector<u32> points(eyes.begin(), eyes.end());
+        on_pass(*cpu_, manager, std::move(points), false);
+    }
+    bool holds_extended_life(const setobj::SlotView& view) override {
+        if (g_trace_only || view.index >= kSlotCount) return false;
+        const Life& l = lives_[view.index];
+        if (!l.far || l.orig_seen) return false;
+        log_holder_once(*cpu_, view.index, view.slot);
+        return true;
+    }
+    void orig_seen(const setobj::SlotView& view) override { activate(*cpu_, view.index); }
+    void extended_pass(u32, std::span<const u32>) override {}
+    u32 extended_pending() override { return 0u; }
+
     // ---- the hooks ------------------------------------------------------------------------------------------------
-    void install(Cpu& cpu, NativeObjectRange& range) {
+    void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
         cpu_ = &cpu;
         const bool on = enabled();
         if (on) {
@@ -232,14 +252,18 @@ public:
             reset(c.gpr[4]);
             return false;
         }, "far world: a stage's layout (reset the entity range)");
-        cpu.install_hle(kPass1P, [this, on](Cpu& c) {
-            on_pass(c, c.gpr[3], {c.gpr[4]});
-            return on ? false : s1_core::serve_layout_scan(c);  // off: the scan owner as before (trace only)
-        }, "far world: layout pass (orig_seen)");
-        cpu.install_hle(kPass2P, [this](Cpu& c) {
-            on_pass(c, c.gpr[3], {c.gpr[4], c.gpr[5]});
-            return false;
-        }, "far world: layout pass, two viewports (orig_seen)");
+        if (set != nullptr) {
+            set->set_extended_range(this);  // the native pass owns 0x800CAC08 / 0x800CAA2C
+        } else {
+            cpu.install_hle(kPass1P, [this, on](Cpu& c) {
+                on_pass(c, c.gpr[3], {c.gpr[4]});
+                return on ? false : s1_core::serve_layout_scan(c);  // off: the scan owner as before (trace only)
+            }, "far world: layout pass (orig_seen)");
+            cpu.install_hle(kPass2P, [this](Cpu& c) {
+                on_pass(c, c.gpr[3], {c.gpr[4], c.gpr[5]});
+                return false;
+            }, "far world: layout pass, two viewports (orig_seen)");
+        }
         cpu.install_hle(kEnemyCoreCtor, [this](Cpu& c) {
             on_core_ctor(c);
             return false;
@@ -477,7 +501,9 @@ private:
         return false;
     }
 
-    void on_pass(Cpu& c, u32 manager, std::vector<u32> points) {
+    // `activate_here`: the pre-pass hook (no native pass) makes the orig_seen activations itself; the native pass
+    // reports them in slot order instead (holds_extended_life / orig_seen) and this only keeps the books.
+    void on_pass(Cpu& c, u32 manager, std::vector<u32> points, bool activate_here = true) {
         manager_ = manager;
         const u32 now = frame(c);
         if (g_trace != nullptr && !points.empty() && guest_pointer(points[0])) {
@@ -502,8 +528,10 @@ private:
                 far_live_.pop_back();
                 continue;
             }
-            log_holder_once(c, index, slot);
-            if (original_would_spawn(c, slot, entry, flags, restricted, points)) activate(c, index);
+            if (activate_here) {
+                log_holder_once(c, index, slot);
+                if (original_would_spawn(c, slot, entry, flags, restricted, points)) activate(c, index);
+            }
             ++k;
         }
     }
@@ -751,7 +779,7 @@ void set_config(const Config& config) noexcept { g_config = config; }
 const Config& config() noexcept { return g_config; }
 const Stats& stats() noexcept { return g_stats; }
 
-void install(Cpu& cpu, NativeObjectRange& range) {
+void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     const char* trace_path = std::getenv("SHADOW_FAR_WORLD_TRACE");
     const bool want_trace = trace_path != nullptr && trace_path[0] != '\0';
     if (!enabled() && !want_trace) return;  // off: nothing installed, the original game
@@ -771,7 +799,7 @@ void install(Cpu& cpu, NativeObjectRange& range) {
         if (g_trace != nullptr) std::setvbuf(g_trace, nullptr, _IOFBF, 1u << 20);
     }
     std::atexit(at_exit);
-    EntityRange::instance().install(cpu, range);
+    EntityRange::instance().install(cpu, range, set);
 }
 
 }  // namespace gekko::far_world

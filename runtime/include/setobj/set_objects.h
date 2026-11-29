@@ -270,6 +270,11 @@ public:
     // Pending resource requests that extended-only lives issued (the spawn gate subtracts them, so a far constructor
     // cannot freeze the original spawning; REWRITE SPEC area 01 (d) 4). 0 when the policy issues none.
     virtual u32 extended_pending() = 0;
+    // Called at the start of every pass call (before its table check), with the eyes the pass measures against.
+    virtual void pass_starting(u32 manager, std::span<const u32> eyes) {
+        (void)manager;
+        (void)eyes;
+    }
 };
 
 }  // namespace setobj

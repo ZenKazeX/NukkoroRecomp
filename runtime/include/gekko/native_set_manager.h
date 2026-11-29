@@ -23,7 +23,7 @@
 // 0x800 x 286 table scans), the layout parse (one native parser for the game and the tools), bounds checks the
 // original lacks (never reached by retail data), and the extended-range interface (setobj::ExtendedRange).
 //
-// Nothing here is installed by default: install() exists for the gate / timing runs (README "Installation").
+// Installed in the game by System (gekko/system.cpp), after NativeObjectRange (README "Installation").
 
 #include <cstddef>
 #include <cstdint>
@@ -47,8 +47,12 @@ public:
     // Every guest function this class can own, in address order.
     static const Address* addresses(std::size_t& count) noexcept;
 
-    // Installs every owner (install_hle; an owner never declines).
-    void install();
+    // Installs the owners the game uses (install_hle; an owner never declines): every address of addresses() for which
+    // installed_in_game() is true. The others (Gadget::Update and the four file-reading load functions) stay game code;
+    // the reasons are at installed_in_game().
+    // every_owner (the contract test): all of addresses().
+    void install(bool every_owner = false);
+    static bool installed_in_game(u32 address) noexcept;
     // Runs the owner of `address` on `c` as if the guest had called it (pc at the entry, arguments in r3..). False when
     // `address` has no owner here. After a true return the caller continues at LR (the owner does not change pc).
     bool serve(u32 address, Cpu& c);
