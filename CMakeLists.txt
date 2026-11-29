@@ -892,6 +892,10 @@ if(WIN32)
     endif()
 endif()
 
+# nio: the I/O engine and virtual file system (runtime/include/nio, docs/io/NIO_API.md). A source list, not a library:
+# the asset test executables compile the storage layer from sources with their own CRT setting.
+set(SHADOW_NIO_SOURCES runtime/src/nio/source.cpp runtime/src/nio/engine.cpp runtime/src/nio/vfs.cpp)
+
 add_library(shadow_runtime_common OBJECT
     runtime/src/native_bootstrap.cpp
     runtime/src/native_display.cpp
@@ -928,6 +932,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/asset_namespace.cpp
     runtime/src/gekko/asset_mount.cpp
     runtime/backends/storage/storage_backends.cpp
+    ${SHADOW_NIO_SOURCES}
+    runtime/src/gekko/nio_assets.cpp
     runtime/src/gekko/mod_overlay.cpp
     runtime/src/gekko/code_engine.cpp
     runtime/src/gekko/native_frame.cpp
@@ -2445,7 +2451,7 @@ if(SHADOW_BUILD_TESTS)
                    runtime/tests/support/fst_oracle.cpp
                    runtime/src/gekko/asset_runtime.cpp runtime/src/gekko/asset_providers.cpp
                    runtime/src/gekko/asset_namespace.cpp runtime/src/gekko/asset_mount.cpp
-                   runtime/backends/storage/storage_backends.cpp
+                   runtime/backends/storage/storage_backends.cpp ${SHADOW_NIO_SOURCES}
                    runtime/src/gekko/prs.cpp runtime/src/native_memory.cpp)
     target_include_directories(asset_runtime_tests PRIVATE runtime/include runtime/tests)
     target_compile_features(asset_runtime_tests PRIVATE cxx_std_20)
@@ -2460,6 +2466,23 @@ if(SHADOW_BUILD_TESTS)
     set_tests_properties(asset_runtime_tests_cs2_ram_off PROPERTIES TIMEOUT 60 LABELS "native-runtime"
                          ENVIRONMENT "GEKKO_CS2_RAM=0")
 
+    # nio, the I/O engine and VFS (docs/io/io-core/README.md): concurrency on both backends, priorities, cancellation,
+    # a sparse file over 4 GiB, the mod overlay rule, the block cache budget, prefetch, the GCM pack, the name policy
+    # and the storage backend on nio. Host-only (no game data).
+    add_executable(nio_tests runtime/tests/nio_tests.cpp
+                   runtime/src/gekko/asset_runtime.cpp runtime/src/gekko/asset_providers.cpp
+                   runtime/src/gekko/asset_namespace.cpp runtime/src/gekko/asset_mount.cpp
+                   runtime/backends/storage/storage_backends.cpp ${SHADOW_NIO_SOURCES}
+                   runtime/src/gekko/prs.cpp runtime/src/native_memory.cpp)
+    target_include_directories(nio_tests PRIVATE runtime/include runtime/tests)
+    target_compile_features(nio_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(nio_tests PRIVATE /W4 /permissive-)
+        set_property(TARGET nio_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+    add_test(NAME nio_tests COMMAND nio_tests)
+    set_tests_properties(nio_tests PROPERTIES TIMEOUT 300 LABELS "native-runtime;nio")
+
     # The native asset namespace: ordering, the path grammar, refusals, and -
     # with the game data present - the host tree against the disc's own FST as
     # an oracle, entry for entry (docs/native-asset-pipeline-20261005/). The
@@ -2468,7 +2491,7 @@ if(SHADOW_BUILD_TESTS)
                    runtime/tests/support/fst_oracle.cpp
                    runtime/src/gekko/native_save_text.cpp
                    runtime/src/gekko/asset_namespace.cpp runtime/src/gekko/asset_mount.cpp
-                   runtime/backends/storage/storage_backends.cpp
+                   runtime/backends/storage/storage_backends.cpp ${SHADOW_NIO_SOURCES}
                    runtime/src/gekko/asset_runtime.cpp runtime/src/gekko/asset_providers.cpp
                    runtime/src/gekko/prs.cpp runtime/src/native_memory.cpp)
     target_include_directories(asset_namespace_tests PRIVATE runtime/include runtime/tests)
@@ -2491,7 +2514,7 @@ if(SHADOW_BUILD_TESTS)
     add_executable(runtime_storage_contract_tests runtime/tests/runtime_storage_contract_tests.cpp
                    runtime/src/gekko/asset_runtime.cpp runtime/src/gekko/asset_providers.cpp
                    runtime/src/gekko/asset_namespace.cpp runtime/src/gekko/asset_mount.cpp
-                   runtime/backends/storage/storage_backends.cpp
+                   runtime/backends/storage/storage_backends.cpp ${SHADOW_NIO_SOURCES}
                    runtime/src/gekko/prs.cpp runtime/src/native_memory.cpp)
     target_include_directories(runtime_storage_contract_tests PRIVATE runtime/include runtime/tests)
     target_compile_features(runtime_storage_contract_tests PRIVATE cxx_std_20)
@@ -2513,7 +2536,7 @@ if(SHADOW_BUILD_TESTS)
                    runtime/src/gekko/button_glyphs.cpp runtime/src/gekko/gx_texture_decode.cpp
                    runtime/src/gekko/native_save_text.cpp
                    runtime/src/gekko/asset_namespace.cpp runtime/src/gekko/asset_mount.cpp
-                   runtime/backends/storage/storage_backends.cpp
+                   runtime/backends/storage/storage_backends.cpp ${SHADOW_NIO_SOURCES}
                    runtime/src/gekko/asset_runtime.cpp runtime/src/gekko/asset_providers.cpp
                    runtime/src/gekko/prs.cpp runtime/src/native_memory.cpp)
     target_link_libraries(button_glyphs_tests PRIVATE shadow_lift)

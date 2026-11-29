@@ -1,4 +1,5 @@
 #include "shadow/backends/storage_backends.h"
+#include "nio/engine.h"
 #include "gekko/cpu_diag.h"
 #include "gekko/thread_name.h"  // ES-T1
 #include "gekko/thread_sampler.h"
@@ -7473,6 +7474,8 @@ int run(Options options) {
                   << " read-ms " << static_cast<double>(stats.read_ns) / 1.0e6 << " worst-ms "
                   << static_cast<double>(stats.read_ns_max) / 1.0e6 << "\n";
     }
+    // the I/O engine every game read runs on (docs/io/io-core/README.md)
+    std::cout << nio::Engine::shared().report_line() << std::endl;
     if (options.measure.count("r3") != 0u) {
         gekko::GameplayScheduler* fp_scheduler = system.gameplay_scheduler();
         if (fp_scheduler != nullptr && fp_scheduler->fp_probe_enabled()) {

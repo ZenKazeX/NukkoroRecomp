@@ -199,87 +199,92 @@ bool serve_exists(Cpu& c) {
     return true;
 }
 
-// ---- Prefetcher -----------------------------------------------------------------------------------------------------
+// ---- Prefetcher (on the nio engine) ---------------------------------------------------------------------------------
+
+namespace {
+std::atomic<std::uint64_t> g_prefetch_group{0x5052454600000000ull};  // "PREF" + a counter: one cancel group each
+}
+
+Prefetcher::Prefetcher(assets::AssetSystem& assets) noexcept : Prefetcher(assets, nio::Engine::shared()) {}
+
+Prefetcher::Prefetcher(assets::AssetSystem& assets, nio::Engine& engine) noexcept
+    : assets_(assets), engine_(engine), group_(g_prefetch_group.fetch_add(1)) {}
 
 Prefetcher::~Prefetcher() {
-    if (worker_.joinable()) {
-        worker_.request_stop();
-        wake_.notify_all();
-        worker_.join();
-    }
+    // queued page-ins were only hints: cancel them, then wait for one that is running (it reads this object's assets)
+    engine_.cancel_group(group_);
+    std::unique_lock lock(mutex_);
+    idle_.wait(lock, [this] { return outstanding_ == 0u; });
 }
 
-void Prefetcher::start() {
-    if (worker_.joinable()) return;
-    worker_ = std::jthread([this](std::stop_token stop) { work(stop); });
-}
+void Prefetcher::start() { started_ = true; }
 
 void Prefetcher::submit(assets::AssetId id) {
-    if (!id.valid()) return;
+    if (!id.valid() || !started_) return;
     {
         std::lock_guard lock(mutex_);
         ++stats_.submitted;
-        if (std::find(queue_.begin(), queue_.end(), id) != queue_.end()) {
+        if (queued_.count(id.value) != 0u) {
             ++stats_.coalesced;
             return;
         }
-        queue_.push_back(id);
+        queued_[id.value] = true;
+        ++outstanding_;
     }
-    wake_.notify_one();
+    // The guard ends the job's accounting whichever way it ends (ran, cancelled, engine shut down): the engine drops
+    // the job - and with it the guard - when the request completes.
+    struct Done {
+        Prefetcher* self;
+        ~Done() {
+            std::lock_guard lock(self->mutex_);
+            if (--self->outstanding_ == 0u) self->idle_.notify_all();
+        }
+    };
+    std::shared_ptr<Done> guard(new Done{this});
+    engine_.post(nio::Priority::Prefetch, [this, id, guard] { page_in(id); }, group_);
+}
+
+void Prefetcher::page_in(assets::AssetId id) {
+    {
+        std::lock_guard lock(mutex_);
+        queued_.erase(id.value);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    u64 bytes = 0u, pages = 0u;
+    bool ok = false;
+    {
+        const assets::AssetHandle handle = assets_.resources().acquire(id);
+        if (handle.valid() && handle.bytes().data != nullptr) {
+            const u8* data = handle.bytes().data;
+            bytes = handle.bytes().size;
+            nio::advise_willneed(data, bytes);
+            // one read per page brings each page into this process's working set (a soft fault here instead of on
+            // the game thread)
+            pages = nio::touch_pages(data, bytes);
+            ok = true;
+        }
+    }
+    const u64 ns = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+    std::lock_guard lock(mutex_);
+    if (ok) {
+        ++stats_.prefetched;
+        stats_.bytes += bytes;
+        stats_.pages += pages;
+    } else {
+        ++stats_.failed;
+    }
+    stats_.worker_ns += ns;
 }
 
 void Prefetcher::drain_for_test() {
     std::unique_lock lock(mutex_);
-    idle_.wait(lock, [this] { return queue_.empty() && !busy_; });
+    idle_.wait(lock, [this] { return outstanding_ == 0u; });
 }
 
 Prefetcher::Stats Prefetcher::stats() const {
     std::lock_guard lock(mutex_);
     return stats_;
-}
-
-void Prefetcher::work(std::stop_token stop) {
-    constexpr u64 kPage = 0x1000u;
-    for (;;) {
-        assets::AssetId id{};
-        {
-            std::unique_lock lock(mutex_);
-            busy_ = false;
-            if (queue_.empty()) idle_.notify_all();
-            if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); })) return;
-            id = queue_.front();
-            queue_.pop_front();
-            busy_ = true;
-        }
-        const auto started = std::chrono::steady_clock::now();
-        u64 bytes = 0u, pages = 0u;
-        bool ok = false;
-        {
-            const assets::AssetHandle handle = assets_.resources().acquire(id);
-            if (handle.valid() && handle.bytes().data != nullptr) {
-                const u8* data = handle.bytes().data;
-                bytes = handle.bytes().size;
-                assets::prefault_range(data, bytes);
-                // One read per page brings each page into this process's working set (a soft fault here instead of on
-                // the game thread); the volatile sum keeps the reads.
-                volatile u8 sink = 0u;
-                for (u64 at = 0; at < bytes && !stop.stop_requested(); at += kPage, ++pages) sink = sink + data[at];
-                (void)sink;
-                ok = true;
-            }
-        }
-        const u64 ns = static_cast<u64>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
-        std::lock_guard lock(mutex_);
-        if (ok) {
-            ++stats_.prefetched;
-            stats_.bytes += bytes;
-            stats_.pages += pages;
-        } else {
-            ++stats_.failed;
-        }
-        stats_.worker_ns += ns;
-    }
 }
 
 // ---- AsyncIo ----------------------------------------------------------------------------------------------------------
