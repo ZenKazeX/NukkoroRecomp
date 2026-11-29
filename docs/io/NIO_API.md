@@ -131,3 +131,5 @@ This makes the guest-visible trace a function of the game state alone; the tape 
 ## Changes
 
 - 1.0 (2026-11-29): first version.
+- 1.1 (2026-11-30, addition): `Engine::Config::max_prefetch_running` (default 1): Prefetch-priority work runs at most
+  this many at a time. Source-compatible.

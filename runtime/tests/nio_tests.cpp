@@ -702,6 +702,40 @@ void test_prefetch() {
     r.dest = buf.data();
     check(engine.read(std::move(r)).status == nio::Status::Ok && reads.load() == before && matches(buf.data(), 41, 4096, 4096),
           "prefetch: a prefetched range is served from the cache");
+    // Prefetch-priority work runs one at a time (Config::max_prefetch_running = 1), whatever the worker count
+    {
+        nio::Engine::Config c4;
+        c4.workers = 4;
+        nio::Engine e4(c4);
+        std::atomic<int> running{0}, peak{0};
+        for (int i = 0; i < 16; ++i)
+            e4.post(nio::Priority::Prefetch, [&] {
+                const int now = running.fetch_add(1) + 1;
+                int seen = peak.load();
+                while (now > seen && !peak.compare_exchange_weak(seen, now)) {
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                running.fetch_sub(1);
+            });
+        e4.drain();
+        check(peak.load() == 1, "prefetch: at most one prefetch job at a time (peak " + std::to_string(peak.load()) + ")");
+        nio::Engine::Config c0 = c4;
+        c0.max_prefetch_running = 0;
+        nio::Engine e0(c0);
+        running = 0;
+        peak = 0;
+        for (int i = 0; i < 16; ++i)
+            e0.post(nio::Priority::Prefetch, [&] {
+                const int now = running.fetch_add(1) + 1;
+                int seen = peak.load();
+                while (now > seen && !peak.compare_exchange_weak(seen, now)) {
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                running.fetch_sub(1);
+            });
+        e0.drain();
+        check(peak.load() > 1, "control: without the limit prefetch jobs overlap");
+    }
 }
 
 // ---- 9. GCM pack ---------------------------------------------------------------------------------------------------------

@@ -97,6 +97,7 @@ struct RequestState {
     std::uint64_t available = 0;         // bytes the source can give for this request
     std::shared_ptr<std::vector<std::byte>> buffer;
     std::uint64_t prefetch_key = 0;      // coalescing key of a queued prefetch (0: none)
+    bool counted_prefetch = false;       // claimed from the Prefetch queue (Config::max_prefetch_running)
 };
 
 // ---- block cache ------------------------------------------------------------------------------------------------------
@@ -285,8 +286,24 @@ public:
     }
 
     // Pops the next claimable request (highest priority, FIFO), or null.
+    bool prefetch_blocked_locked() const noexcept {
+        return config_.max_prefetch_running != 0u && prefetch_running_ >= config_.max_prefetch_running;
+    }
+    // Something a worker could claim now (dead entries may make this a false positive; pop_locked removes them).
+    bool claimable_locked() const noexcept {
+        for (int p = 0; p < kPriorityCount; ++p) {
+            if (queues_[p].empty()) continue;
+            if (p == static_cast<int>(Priority::Prefetch) && prefetch_blocked_locked()) continue;
+            return true;
+        }
+        return false;
+    }
+
     std::shared_ptr<RequestState> pop_locked() {
-        for (auto& q : queues_) {
+        for (int p = 0; p < kPriorityCount; ++p) {
+            auto& q = queues_[p];
+            const bool prefetch_queue = p == static_cast<int>(Priority::Prefetch);
+            if (prefetch_queue && prefetch_blocked_locked()) continue;  // hints run a few at a time
             while (!q.empty()) {
                 std::shared_ptr<RequestState> s = std::move(q.front());
                 q.pop_front();
@@ -295,6 +312,10 @@ public:
                     --queued_;
                     ++running_;
                     if (s->prefetch_key != 0u) prefetch_keys_.erase(s->prefetch_key);
+                    if (prefetch_queue) {
+                        s->counted_prefetch = true;
+                        ++prefetch_running_;
+                    }
                     return s;
                 }
                 // cancelled, or a duplicate left behind by a raise: skip
@@ -555,9 +576,13 @@ public:
         s->job = nullptr;
     }
 
-    void after_run() {
+    void after_run(const std::shared_ptr<RequestState>& s) {
         std::lock_guard<std::mutex> hold(queue_mutex_);
         --running_;
+        if (s->counted_prefetch) {
+            --prefetch_running_;
+            if (!queues_[static_cast<int>(Priority::Prefetch)].empty()) wake_one_locked();
+        }
         if (queued_ == 0 && running_ == 0 && inflight_ == 0) idle_cv_.notify_all();
     }
 
@@ -574,7 +599,7 @@ public:
             std::shared_ptr<RequestState> s;
             {
                 std::unique_lock<std::mutex> hold(queue_mutex_);
-                queue_cv_.wait(hold, [&] { return stopping_ || queued_ != 0; });
+                queue_cv_.wait(hold, [&] { return stopping_ || claimable_locked(); });
                 s = pop_locked();
                 if (!s) {
                     if (stopping_) return;
@@ -582,7 +607,7 @@ public:
                 }
             }
             execute(s);
-            after_run();
+            after_run(s);
         }
     }
 
@@ -607,7 +632,7 @@ public:
                 }
                 if (s) {
                     execute(s);
-                    after_run();
+                    after_run(s);
                 }
             }
         }
@@ -834,6 +859,7 @@ private:
     std::unordered_set<std::uint64_t> prefetch_keys_;
     std::uint64_t queued_ = 0;
     std::uint64_t running_ = 0;
+    unsigned prefetch_running_ = 0;
     std::atomic<std::uint64_t> inflight_{0};
     bool stopping_ = false;
     std::vector<std::thread> workers_;

@@ -121,6 +121,8 @@ public:
         std::uint64_t max_chunk = 64ull << 20;      // one native read's limit (larger requests are split)
         unsigned max_inflight_native = 64;          // overlapped reads in flight at once
         std::size_t max_prefetch_queue = 4096;      // queued Prefetch requests beyond this are dropped (counted)
+        unsigned max_prefetch_running = 1;          // Prefetch-priority work running at once (0: no limit); page-ins
+                                                    // contend with the game thread for the memory manager
         bool inline_view_reads = true;              // read(): copy from a view on the caller's thread
         std::string name = "nio";                   // thread names: "<name> io <n>"
     };

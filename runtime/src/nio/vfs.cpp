@@ -11,6 +11,16 @@
 
 #include "nio/name_policy.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace nio {
 
 namespace {
@@ -52,6 +62,7 @@ struct Vfs::Impl {
     std::vector<Entry> entries;
     std::unordered_map<std::string, FileId> files;       // folded path -> id (after seal; kept current while building)
     std::unordered_map<std::string, bool> directories;   // folded path of every directory
+    std::unordered_map<std::string, std::size_t> child_index;  // folded path -> index in its parent's children
     bool sealed = false;
     Stats stats;
 
@@ -63,21 +74,25 @@ struct Vfs::Impl {
         Node* node = &root;
         path.clear();
         created = false;
+        std::string folded;  // the folded path so far: the key of child_index
         for (std::size_t i = 0; i < parts.size(); ++i) {
             const bool last = i + 1 == parts.size();
             const bool want_dir = !(last && file);
-            auto it = std::find_if(node->children.begin(), node->children.end(),
-                                   [&](const Node& c) { return same_name(c.name, parts[i]); });
+            if (!folded.empty()) folded.push_back('/');
+            for (const char c : parts[i]) folded.push_back(lower(c));
+            const auto found = child_index.find(folded);
+            auto it = found == child_index.end() ? node->children.end()
+                                                 : node->children.begin() + static_cast<std::ptrdiff_t>(found->second);
             if (it == node->children.end()) {
                 if (!create) return nullptr;
                 Node made;
                 made.name = parts[i];
                 made.directory = want_dir;
+                child_index.emplace(folded, node->children.size());
                 node->children.push_back(std::move(made));
                 it = node->children.end() - 1;
                 if (last) created = true;
                 if (want_dir) {
-                    const std::string folded = fold(path.empty() ? parts[i] : path + "/" + parts[i]);
                     directories[folded] = true;
                     ++stats.directories;
                 }
@@ -297,8 +312,18 @@ Ticket Vfs::preopen(Engine& engine) const {
     sources.reserve(impl_->entries.size());
     for (const Entry& e : impl_->entries) sources.push_back(e.source);
     return engine.post(Priority::Low, [sources = std::move(sources)] {
+#ifdef _WIN32
+        // below the game's threads for the CPU while it opens (as the pre-open thread before nio); the I/O priority stays
+        // normal, so a read waiting for this open of the same file never waits behind background-priority I/O
+        const HANDLE self = GetCurrentThread();
+        const int was = GetThreadPriority(self);
+        SetThreadPriority(self, THREAD_PRIORITY_LOWEST);
+#endif
         for (const SourcePtr& s : sources)
             if (s) (void)ensure_open(*s);
+#ifdef _WIN32
+        SetThreadPriority(self, was);
+#endif
     });
 }
 
