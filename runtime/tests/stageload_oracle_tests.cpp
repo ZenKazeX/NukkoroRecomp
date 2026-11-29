@@ -105,6 +105,7 @@ struct Stand {
     u32 heap_top = kHeap;
     std::vector<Call> log;
     bool chaos = true;
+    bool new_fails = true;  // operator new returns NULL now and then (off where the caller would throw: MSL map nodes)
 };
 
 // The globals a stand-in may change behind an owner's back (identical draws on both machines).
@@ -189,7 +190,7 @@ struct Machine {
             case Ret::Tri: result = r.below(3); break;
             case Ret::New: {
                 const u32 size = (c.gpr[3] + 31u) & ~31u;
-                if (r.below(16) != 0u && stand.heap_top + size < kHeapEnd) {
+                if ((r.below(16) != 0u || !stand.new_fails) && stand.heap_top + size < kHeapEnd) {
                     result = stand.heap_top;
                     stand.heap_top += size + 0x20u;
                     for (u32 i = 0; i < size; i += 4u) c.mem_write32(result + i, 0u);
@@ -246,7 +247,7 @@ struct Machine {
         cpu.pc = entry;
         cpu.npc = entry + 4u;
         for (unsigned long long steps = 0; cpu.pc != kReturn && !cpu.stopped(); ++steps) {
-            require(steps < 20'000'000ull, "a call to " + hex(entry) + " did not return");
+            require(steps < 20'000'000ull, std::string(native ? "N" : "O") + ": a call to " + hex(entry) + " did not return");
             cpu.run_steps(1u);
         }
         require(!cpu.stopped(), "the machine stopped in " + hex(entry) + ": " + cpu.stop().detail);
@@ -503,6 +504,10 @@ void resource_family(Pair& p, Rng& g, unsigned rounds) {
         u32 nv[18] = {};
         p.both([&](Machine& m) {
             m.stand.chaos = false;
+            m.stand.new_fails = false;
+            for (u32 i = 0; i < 0x20u; i += 4u) m.memory.write32(kRM + i, 0u);  // fresh storage, as the BSS singleton is
+            // the map ctor copies its (empty) comparator / allocator objects from its own stack frame: same bytes on both
+            for (u32 a = kStackLow; a < kStack + 0x100u; a += 4u) m.memory.write32(a, 0x5A5A0000u | (a & 0xFFFFu));
             m.call(0x80012C90u, {kRM}, nv);
             m.memory.write32(kRM + 0x10u, 0u);
             m.memory.write32(kRM + 0x14u, 0x17u);
@@ -529,6 +534,7 @@ void resource_family(Pair& p, Rng& g, unsigned rounds) {
                       seed++);
         p.both([](Machine& m) { m.stand.chaos = true; });
     }
+    p.both([](Machine& m) { m.stand.new_fails = true; });
 }
 
 void init_family(Pair& p, Rng& g, unsigned rounds) {

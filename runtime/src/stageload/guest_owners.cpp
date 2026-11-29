@@ -61,10 +61,27 @@ s32 current_id(Cpu& c) { return static_cast<s32>(c.mem_read32(kStageRecord)); }
 // and its back chain word is put back), so callee frames land where the original's callees put theirs.
 class Frame {
 public:
-    Frame(Cpu& c, u32 size) : c_(c), sp0_(c.gpr[1]), lr_(c.lr), sp_(c.gpr[1] - size) {
+    // `first_saved` / `save_offset`: the original's stmw rN, off(r1) (or stw r31): the caller's non-volatile registers
+    // are stored where the original stores them, so the frame bytes a callee can see are the original's.
+    Frame(Cpu& c, u32 size, u32 first_saved = 32u, u32 save_offset = 0u)
+        : c_(c), sp0_(c.gpr[1]), lr_(c.lr), sp_(c.gpr[1] - size) {
         c_.mem_write32(sp_, sp0_);
         c_.mem_write32(sp0_ + 4u, lr_);
+        for (u32 k = first_saved; k < 32u; ++k) c_.mem_write32(sp_ + save_offset + 4u * (k - first_saved), c_.gpr[k]);
         c_.gpr[1] = sp_;
+    }
+    // stfd fN, off(r1)
+    void save_double(u32 offset, u32 fpr) {
+        const u64 bits = c_.fpr[fpr].bits[0];
+        c_.mem_write32(sp_ + offset, static_cast<u32>(bits >> 32));
+        c_.mem_write32(sp_ + offset + 4u, static_cast<u32>(bits));
+    }
+    // psq_st fN, off(r1), 0, 0 with GQR0 = float: both halves as singles
+    void save_paired(u32 offset, u32 fpr) {
+        for (u32 h = 0; h < 2u; ++h) {
+            const float v = static_cast<float>(std::bit_cast<double>(c_.fpr[fpr].bits[h]));
+            c_.mem_write32(sp_ + offset + 4u * h, std::bit_cast<u32>(v));
+        }
     }
     ~Frame() { c_.gpr[1] = sp0_; }
     Frame(const Frame&) = delete;
@@ -133,7 +150,7 @@ u32 record_flag20(Cpu& c, u32 record, u32 set) {
 
 // 0x80203BC4(record, id): StageRecord::set.
 u32 record_set(Cpu& c, u32 record, u32 id) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 30u, 8u);
     c.mem_write32(record, id);
     record_singleton(c);
     const StageRecord r = stage_record(static_cast<s32>(c.mem_read32(record)));
@@ -233,7 +250,7 @@ struct ResourceMap {
 // 0x8001299C(rm, key, resource): add under a fixed key; 0 (and the resource is left to its caller, who leaks it) when
 // the key is taken. Every add counts as pending.
 u32 resource_add(Cpu& c, u32 rm, u32 key, u32 resource) {
-    Frame f(c, 0x30u);
+    Frame f(c, 0x30u, 31u, 0x2Cu);
     const ResourceMap map{c, rm};
     c.mem_write32(f.at(8), key);
     c.mem_write32(f.at(0xC), resource);
@@ -247,7 +264,7 @@ u32 resource_add(Cpu& c, u32 rm, u32 key, u32 resource) {
 
 // 0x800128D8(rm, resource): add under the first free key from the dynamic base (+0x14), 100 tries; -1 when full.
 u32 resource_add_dynamic(Cpu& c, u32 rm, u32 resource) {
-    Frame f(c, 0x40u);
+    Frame f(c, 0x40u, 28u, 0x30u);
     const ResourceMap map{c, rm};
     c.mem_write32(f.at(8), resource);
     const u32 base = c.mem_read32(rm + 0x14u);
@@ -267,7 +284,7 @@ u32 resource_add_dynamic(Cpu& c, u32 rm, u32 resource) {
 
 // 0x800127F8(rm, key): unload (vf +0x10), delete (vf +8, 1) and erase the key's resource.
 void resource_remove(Cpu& c, u32 rm, u32 key) {
-    Frame f(c, 0x20u);
+    Frame f(c, 0x20u, 30u, 0x18u);
     const ResourceMap map{c, rm};
     c.mem_write32(f.at(8), key);
     const u32 node = map.find(key);
@@ -282,7 +299,7 @@ void resource_remove(Cpu& c, u32 rm, u32 key) {
 // is loaded now (vf +0xC: synchronous at stage start) in ascending key order and counted. A resource that failed
 // (state 4) is retried every pass and keeps the count above 0.
 void resource_update(Cpu& c, u32 rm) {
-    Frame f(c, 0x20u);
+    Frame f(c, 0x20u, 31u, 0x1Cu);
     const ResourceMap map{c, rm};
     c.mem_write32(rm + 0x10u, 0u);
     for (u32 node = map.begin(); node != map.end(); node = map.next(node)) {
@@ -295,6 +312,7 @@ void resource_update(Cpu& c, u32 rm) {
 // 0x800122A0(task, f1 dt): ResourceManagerTask exec.
 void resource_task_exec(Cpu& c) {
     Frame f(c, 0x10u);
+    f.save_double(8u, 31u);
     const u32 rm = f.call(kResourceSingleton, 0x800122B8u, {});
     f.call(kResourceUpdate, 0x800122C0u, {rm});
 }
@@ -308,7 +326,7 @@ constexpr s32 kSettleUpdates = 3;      // updates with nothing left to wait for 
 
 // 0x80177684(task, group, flags).
 u32 init_ctor(Cpu& c, u32 task, u32 group, u32 flags) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 30u, 8u);
     f.call(kTaskBaseCtor, 0x801776A0u, {task, group});
     c.mem_write32(task + 0x18u, kInitTaskVtable);
     c.mem_write32(task, c.mem_read32(kTaskDefaultName));
@@ -326,7 +344,7 @@ u32 init_ctor(Cpu& c, u32 task, u32 group, u32 flags) {
 // (1P: character 0xE; two-player rows: G+0x13C / G+0x140 clamped to 14..19). Then the final-boss attachment (row flag
 // 0x8) and the block point is cleared. 1 when ready, else 0.
 u32 init_blocks_ready(Cpu& c, u32 start) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 30u, 8u);
     const u32 bm = c.mem_read32(kBlockManage);
     if (bm == 0u || c.mem_read8(bm + 0x979u) == 0u) return 0u;
     if (c.mem_read8(bm + 0x978u) != 0u || c.mem_read32(bm + 0x40u) != 0u) return 0u;
@@ -352,7 +370,7 @@ u32 init_blocks_ready(Cpu& c, u32 start) {
 
 // 0x80177510(task): TStageInitalizeTask exec.
 void init_update(Cpu& c, u32 task) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 31u, 0xCu);
     // The read pause (set by StageManager's ctor) lifts in the 30th update: the countdown is decremented first.
     c.mem_write32(task + kInitCountdown, c.mem_read32(task + kInitCountdown) - 1u);
     if (c.mem_read32(task + kInitCountdown) == 0u) f.call(kReadPause, 0x80177544u, {0u});
@@ -396,7 +414,7 @@ void clear_start_floats(Cpu& c, u32 zero_word, bool with_g1c) {
 
 // 0x80177868(manager, async): open stg%04d/stg%04d_dat.one; async through TBGRead with callback 0x80177964.
 u32 dat_request(Cpu& c, u32 manager, u32 async) {
-    Frame f(c, 0x30u);
+    Frame f(c, 0x30u, 29u, 0x24u);
     const u32 id = c.mem_read32(kStageRecord);
     c.mem_write32(kPtpBuffer, 0u);
     c.mem_write32(kPtpObject, 0u);
@@ -429,7 +447,9 @@ u32 retry_dat(Cpu& c, u32 manager) {
 // a stage start, in the original's order (RE 06 section 2.1); the object archives are only queued here and load in
 // the next ResourceManagerTask pass.
 u32 build(Cpu& c, u32 manager) {
-    Frame f(c, 0x70u);
+    Frame f(c, 0x70u, 28u, 0x50u);
+    f.save_double(0x60u, 31u);
+    f.save_paired(0x68u, 31u);
     u32 r = f.call(kStartData, 0x801783F4u, {});
     f.call(kStartReset, 0x801783FCu, {r, 1u});
     // Task groups and the stage's first tasks: SetManagerTask and TStageInitalizeTask under group 6 (Manager).
@@ -540,7 +560,7 @@ u32 build(Cpu& c, u32 manager) {
 // 0x801781B8(manager): the teardown (StageManager state 3). Releases in the original's order; the boot-resident
 // CommonEffect / shadow.one / sound bank 0 keep their boot references.
 u32 teardown(Cpu& c, u32 manager) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 30u, 8u);
     const u32 id = c.mem_read32(kStageRecord);
     if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) sink->on_teardown(static_cast<s32>(id));
     record_singleton(c);
@@ -583,7 +603,7 @@ u32 teardown(Cpu& c, u32 manager) {
 // 0x80178C2C(manager, stage id, mode): StageManager ctor. Sets the TBGRead read pause (lifted by the init task's 30th
 // update), the stage record (0x80203BC4) and the current-manager global, and opens the loading screen.
 u32 manager_ctor(Cpu& c, u32 manager, u32 id, u32 mode) {
-    Frame f(c, 0x20u);
+    Frame f(c, 0x20u, 28u, 0x10u);
     f.call(0x802D2AB8u, 0x80178C50u, {manager, 1u});  // phase-object base
     c.mem_write32(manager, 0x8052CF0Cu);
     c.mem_write32(manager + 8u, 0u);
@@ -614,7 +634,7 @@ u32 manager_ctor(Cpu& c, u32 manager, u32 id, u32 mode) {
 
 // 0x80178B38(manager): StageManager vf +0x10, end requested.
 void request_end(Cpu& c, u32 manager) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 30u, 8u);
     c.mem_write32(f.call(kActionController, 0x80178B50u, {}) + 0x10u, 2u);
     const u32 holder = f.call(0x800BB1D0u, 0x80178B5Cu, {});
     f.call(0x801E3238u, 0x80178B64u, {holder});
@@ -633,7 +653,7 @@ void request_init_action(Frame& f, Cpu& c, u32 manager, u32 holder_link, u32 con
 
 // 0x80178A48(manager): StageManager update. 0 build, 1 retry dat.one, 2 run, 3 teardown (returns the exit code).
 u32 stage_update(Cpu& c, u32 manager) {
-    Frame f(c, 0x10u);
+    Frame f(c, 0x10u, 31u, 0xCu);
     switch (static_cast<s32>(c.mem_read32(manager + 8u))) {
     case 0:
         if (low_byte(f.call(kBuild, 0x80178A8Cu, {manager})))
@@ -721,7 +741,7 @@ void new_init_task(Frame& f, u32 link_new, u32 link_root, u32 link_group, u32 li
 }
 
 void restart_update(Cpu& c, u32 action) {
-    Frame f(c, 0x60u);
+    Frame f(c, 0x60u, 30u, 0x58u);
     switch (static_cast<s32>(c.mem_read32(action + 4u))) {
     case 0: {
         if (f.call(0x80044E38u, 0x802062ECu, {}) != 1u) return;
@@ -768,7 +788,7 @@ void restart_update(Cpu& c, u32 action) {
 }
 
 void continue_update(Cpu& c, u32 action) {
-    Frame f(c, 0x60u);
+    Frame f(c, 0x60u, 30u, 0x58u);
     switch (static_cast<s32>(c.mem_read32(action + 4u))) {
     case 0: {
         if (f.call(0x80044E38u, 0x802046FCu, {}) != 1u) return;
