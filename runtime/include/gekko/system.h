@@ -58,6 +58,7 @@
 #include "gekko/native_directory_scan.h"
 #include "gekko/native_cri_file_device.h"
 #include "gekko/native_rtgcnfs.h"
+#include "gekko/ds_asyncio.h"
 #include "gekko/native_jobs.h"
 #include "gekko/native_expand_jobs.h"
 #include "gekko/native_one.h"
@@ -212,6 +213,7 @@ public:
     NativeExpandJobs& expand_jobs() noexcept { return *native_expand_jobs_; }
     const NativeOne* native_one() const noexcept { return native_one_.get(); }
     const NativeRtGcnFs* native_rtgcnfs() const noexcept { return rtgcnfs_.get(); }
+    const ds_asyncio::AsyncIo* async_io() const noexcept { return async_io_.get(); }
     // CRI's server threads as native calls at their events (docs/NATIVE_THREADS.md stage B).
     NativeCri& native_cri() noexcept { return *native_cri_; }
     NativeSvm& native_svm() noexcept { return *native_svm_; }
@@ -976,6 +978,9 @@ private:
     std::unique_ptr<NativeFileApi> file_api_;
     // PRS members decoded ahead of their expand calls (prs_ahead.h). After assets_: destroyed first.
     std::unique_ptr<PrsAhead> prs_ahead_;
+    // The asyncio piece (ds_asyncio.h): the exists filter's C++ owner and the host prefetcher. After assets_: its worker
+    // reads assets_ and is joined first.
+    std::unique_ptr<ds_asyncio::AsyncIo> async_io_;
     std::unique_ptr<GameplayScheduler> gameplay_scheduler_;
     bool boundary_stop_pending_ = false;
     StopReason boundary_stop_reason_ = StopReason::HostRequest;

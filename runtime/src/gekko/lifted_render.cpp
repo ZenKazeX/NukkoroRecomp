@@ -2,6 +2,7 @@
 
 #include "far_world/far_world.h"
 #include "gekko/asset_mount.h"
+#include "gekko/ds_asyncio.h"
 #include "far_world/world_cache.h"
 #include "gekko/native_effect_update.h"
 #include "gekko/native_rw_world.h"
@@ -650,7 +651,12 @@ void LiftedRender::set_far_world_cache(const FarWorldSettings& settings, assets:
     if (assets_system != nullptr && assets_system->mounted()) {
         // The guest's "exists" gate is the baked name list that equals the disc (distance-streaming-re/08); the
         // mounted namespace is the disc's tree (plus what mods replace, which the guest reads too).
+        // The game's own admission is the list (ds_asyncio::NameListGate, published at the first exists call): a file a
+        // mod adds outside it is never requested by the game, so the far cache leaves it too. Before the list is
+        // published (no background request yet this run) the namespace alone answers.
         exists = [assets_system](const std::string& path) {
+            if (const auto gate = ds_asyncio::NameListGate::shared(); gate != nullptr && !gate->contains(path))
+                return false;
             const s32 entry = assets_system->names().resolve(path);
             return entry >= 0 && assets_system->asset_of(static_cast<u32>(entry)).valid();
         };

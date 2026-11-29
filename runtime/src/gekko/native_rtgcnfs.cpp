@@ -263,8 +263,10 @@ void NativeRtGcnFs::install() {
         c.gpr[1] = sp;
         c.lr = resume;
         set_cr0(c, cr0);
-        if (sync_ || os_threads::yield_is_noop(c)) {  // no other thread of this priority is ready - continued at once
+        const bool noop = os_threads::yield_is_noop(c);
+        if (sync_ || noop) {  // no other thread of this priority is ready - continued at once
             ++stats_.yields_elided;
+            if (!noop) ++stats_.yields_elided_not_noop;  // read_sync's elision where the yield would not have returned
             pending_ = Pending{sp, resume};
             return;
         }
@@ -573,6 +575,7 @@ void NativeRtGcnFs::install() {
         c.mem_write32(file + fAsync, 0u);  // synchronous (an asynchronous open was refused above)
         c.mem_write32(file + fStatus, kStatusReady);
         c.mem_write32(file + fPriority, 2u);
+        if (open_observer_) open_observer_(static_cast<u32>(entry));
         done(1u);  // RTFS_ERROR_NOERROR
     });
     own(kClose, "close", [](Cpu& c) {

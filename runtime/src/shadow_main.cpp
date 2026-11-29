@@ -8933,7 +8933,19 @@ int run(Options options) {
                       << st.transfers << ", bytes " << st.bytes << ", yields " << st.yields
                       << ", background reads inline " << st.background_reads << " (" << st.background_chunks
                       << " chunks; GEKKO_NATIVE_BG_READ=1), reads for native callers " << st.sync_reads
-                      << " (yields continued at once " << st.yields_elided << ")\n";
+                      << " (yields continued at once " << st.yields_elided << ", of them where OSYieldThread would not "
+                      << "have returned at once " << st.yields_elided_not_noop << ")\n";
+        }
+        if (const gekko::ds_asyncio::AsyncIo* io = system.async_io()) {
+            const auto st = io->stats();
+            std::cout << "ds asyncio: exists filter "
+                      << (io->name_gate_owned() ? "C++ owner (SHADOW_DS_NAME_GATE=1)" : "original") << " calls "
+                      << st.gate_calls << " (found " << st.gate_yes << ", declined " << st.gate_declined
+                      << "); prefetch " << (io->prefetching() ? "on (SHADOW_DS_PREFETCH=1)" : "off") << " submitted "
+                      << st.prefetch.submitted << " (coalesced " << st.prefetch.coalesced << "), paged in "
+                      << st.prefetch.prefetched << " files / " << st.prefetch.bytes << " bytes / "
+                      << st.prefetch.pages << " pages (failed " << st.prefetch.failed << ") in "
+                      << st.prefetch.worker_ns / 1000000u << " ms of worker time\n";
         }
         {
             const auto& cri = system.native_cri().stats();

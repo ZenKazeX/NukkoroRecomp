@@ -1034,6 +1034,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_directory_scan.cpp
     runtime/src/gekko/native_cri_file_device.cpp
     runtime/src/gekko/native_rtgcnfs.cpp
+    runtime/src/gekko/ds_asyncio.cpp  # distance + streaming rewrite, piece asyncio (docs/distance-streaming/asyncio/)
     runtime/src/gekko/native_jobs.cpp
     runtime/src/gekko/native_expand_jobs.cpp
     runtime/src/gekko/native_one.cpp
@@ -3689,6 +3690,16 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME native_bg_read_tests COMMAND native_bg_read_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_bg_read_tests PROPERTIES TIMEOUT 300 LABELS "reference;native-runtime")
+        # The asyncio piece (docs/distance-streaming/asyncio/): the exists filter 0x801E2A28 and its index 0x801E2B88 against
+        # the original instructions; TBGRead's byte counts against 0x80045150; the host prefetcher.
+        add_executable(ds_asyncio_tests runtime/tests/ds_asyncio_tests.cpp)
+        target_link_libraries(ds_asyncio_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(ds_asyncio_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET ds_asyncio_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME ds_asyncio_tests COMMAND ds_asyncio_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(ds_asyncio_tests PROPERTIES TIMEOUT 600 LABELS "reference;native-runtime")
         # TExpandBG without a GameCube thread (docs/NATIVE_WORKERS.md W1): the native Thread constructor against the
         # original words in the reference interpreter.
         add_executable(native_expand_jobs_tests runtime/tests/native_expand_jobs_tests.cpp)

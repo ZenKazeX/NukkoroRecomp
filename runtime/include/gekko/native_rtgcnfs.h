@@ -63,6 +63,11 @@ public:
         u64 background_chunks = 0;  // ... their RwFread chunks
         u64 sync_reads = 0;         // reads for a native caller (read_sync)
         u64 yields_elided = 0;      // ... their yields continued at once (no other thread of the caller's priority)
+        // ... of those, yields continued at once although OSYieldThread would NOT have returned at once (another guest
+        // thread active, or an interrupt pending): the read_sync hazard of the asyncio record (docs/distance-streaming/
+        // asyncio/README.md 6). Counted, never changed: the default runtime has one guest thread (os.threads refuses a
+        // second), and an interrupt pending there is taken at the next dispatch, as every reference run did.
+        u64 yields_elided_not_noop = 0;
     };
     const Stats& stats() const noexcept { return stats_; }
 
@@ -89,6 +94,9 @@ public:
     // Continues the read after yields that were elided (OSYieldThread would return at once): the continuation entries, inline.
     void drain(Cpu& c);
 
+    // Told the namespace entry of every file open() resolved (game thread, after the record is written). Unset: nobody.
+    void set_open_observer(std::function<void(u32 entry)> observer) { open_observer_ = std::move(observer); }
+
     bool chunked_read_installed() const noexcept { return static_cast<bool>(chunked_read_); }
     std::optional<u32> chunked_read(Cpu& c, u32 file, u32 destination, u32 chunk) {
         return chunked_read_(c, file, destination, chunk);
@@ -96,6 +104,7 @@ public:
 
 private:
     std::function<std::optional<u32>(Cpu&, u32, u32, u32)> chunked_read_;
+    std::function<void(u32 entry)> open_observer_;
     // The read state machine's three entries (kRead, its chunk and transfer continuations), for read_sync.
     std::function<void(Cpu&)> read_entry_, read_chunk_, read_transfer_;
     struct Pending {

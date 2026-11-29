@@ -1,0 +1,171 @@
+# Distance + streaming rewrite, piece "asyncio": the game's asynchronous file I/O
+
+Branch `rewrite/ds-asyncio` (base `rewrite/far-world` 7fe994a). Brief:
+`H:\ShadowTheHedgehogDiskGC_Extract\distance-streaming-re\REWRITE_BRIEF.md`. RE record: `distance-streaming-re\08-async-io-cri-dvd\`
+(REWRITE SPEC section 11) and `r2-04-frame-order-io\` (task tree, completion pass rule, worker windows, no flush at
+teardown). Evidence marks: **VERIFIED** (read from the instructions at the address given, or proven by a test named
+here), **INFERRED** (reasoning given).
+
+Scope: the TBGRead background reader (FIFO, one read in flight, main-thread allocation, whole-file read, completion
+Task under group 0, read pause 0x805EF1DC), the name-list exists gate 0x801E2A28 (3,614 names), the whole-file sync
+load 0x800450C4, and RtGCNFS / the game file API boundary. CRI (ADX / AFS / SFD) is out of scope; its reads share no
+queue with the game's in this port (section 7).
+
+## 1. What was already native, and what this piece adds
+
+Most of this area was made native before the rewrite (docs/NATIVE_STREAMING_REPLACEMENT_PLAN.md; the defaults since
+2026-11-08, S4). The rewrite builds on it and does not duplicate it:
+
+| Layer | Native code | State | Proof |
+|---|---|---|---|
+| DVD SDK entry points | `native_file_api.cpp` | owners (never decline) | `native_file_api_tests`, `native_file_api_reference_tests` |
+| RtGCNFS open / read / close / sync / abort | `native_rtgcnfs.cpp` | owners | `native_rtgcnfs_tests` |
+| TBGRead's chunked read 0x80045150 | `native_rtgcnfs.cpp` | owner (`GEKKO_NATIVE_BG_READ`, default 1) | `native_bg_read_tests` |
+| TBGReadManager::update 0x800453E0, the read's publication at the reaper, no TBGRead object (W2) | `native_expand_jobs.cpp` | owner (`GEKKO_NATIVE_EXPAND_JOBS`, default 5) | `native_expand_jobs_tests`; census runs (STREAMING_DIFFERENTIAL_VALIDATION.md 9) |
+| Whole-file sync load 0x800450C4, ONE layer | `native_one.cpp` | owners (`GEKKO_NATIVE_ONE`, default 1) | `native_one_tests` |
+| **Exists gate 0x801E2A28 + index 0x801E2B88** | **`ds_asyncio.cpp` (new)** | **C++ owner behind `SHADOW_DS_NAME_GATE=1`; pure model for native callers** | **`ds_asyncio_tests` (new)** |
+| **TBGRead byte counts** | **`ds_asyncio.h` `BgReadSizes` (new)** | **library** | **`ds_asyncio_tests` against 0x80045150** |
+| **Host page-in of every RtGCNFS open** | **`ds_asyncio.cpp` `Prefetcher` (new)** | **behind `SHADOW_DS_PREFETCH=1`** | **`ds_asyncio_tests` (host-only)** |
+| **read_sync hazard instrumentation** | **`native_rtgcnfs.cpp`** | **always (counts only)** | **exit report line** |
+
+`INVENTORY.md` lists every guest function of area 08 with its native counterpart and status.
+
+## 2. Contract kept bit-exact (feature off)
+
+From 08 REWRITE SPEC (a) and r2-04 1.5 / 1.7 / 2b, with the reference being the current native runtime's behaviour
+(contract C2, user decision 2026-11-04):
+
+1. **Admission**: the answer comes from the baked 3,614-name list in main.dol with the original's normalisation; a name
+   missing from it is dropped by 0x8004506C with no callback and no state change. Never the host file system (a mod
+   adding a file must not change which requests run; the 24 stages without a `.fog` depend on the drop). The C++ owner
+   reads the list and its index from guest memory exactly as the original does (section 3).
+2. **Queue policy** (unchanged code: the W2 owner of 0x800453E0): FIFO, lists 0 > 1 > 2 (every requester passes 1), at
+   most one spawn per update, only with in-flight 0x805EF1D8 == 0 and pause 0x805EF1DC == 0, open on the game thread,
+   failed open dropped silently, node freed at spawn, `alloc(roundup32(len), 2)` on the game thread when the request
+   has no buffer, word +8 := roundup32(len).
+3. **Bytes**: the whole file from offset 0 regardless of the request's size; reported size = the 0x2000-chunk sum with
+   the last chunk rounded up to 32 (`BgReadSizes::reported`, proven against 0x80045150).
+4. **Publication**: W2's rule - the completion Task (0x48, Task ctor under the read manager's parent = group 0) is built
+   at the reaper's entry of the main-loop iteration after the spawn; it first updates in that iteration's tree pass,
+   after the read manager (so the next spawn precedes the previous callback, r2-04 1.5(d)). In-flight +1 at the spawn,
+   -1 at that reaper.
+5. **Pause**: unchanged guest code (setter 0x80045320 from the StageManager ctor and TStageInitalizeTask's 30-pass
+   countdown; lift in k+30, first spawn k+31, r2-04 1.5(b)); it blocks spawns only.
+6. **No flush at teardown** (r2-04 2b): queued requests, an in-flight read and pending completions survive into the next
+   stage. Nothing in this piece adds a flush (an erratum-switch candidate, section 8).
+
+## 3. The exists gate, rewritten (0x801E2A28 / 0x801E2B88) - VERIFIED from the instructions
+
+Index build 0x801E2B88 (called once at boot through the getter 0x801E2B54 from 0x801E2694, before 0x801E26A8 installs
+the filter; guard byte r13+0x4565):
+- `memset(0x80584B60, 0xFF, 0x6C)`; count = the data word 0x805F7520 (`lwz r8, -0x3260(r2)`) = 3,614;
+- for i = count-1 down to 0: first byte of `table[i]` (0x8053F638, signed) in 'A'..'Z' -> `index[c - 'A'] = i`
+  (0x801E2C00 `stw r7, -0x104(r4)`), so each letter ends with its FIRST name;
+- `index[26] = count` (0x801E2C1C); for j = 25 down to 0, `index[j] < 0` -> `index[j] = index[j+1]` (0x801E2C28..44).
+
+Exists 0x801E2A28(path), frame 0xA0, buffer at sp+8, r28..r31 saved at sp+0x90:
+- copy loop (ctr = 0x80, 0x801E2A48..0x801E2AAC): each byte, signed compare: 'a'..'z' -> minus 0x20, '\' -> '/', else as
+  is; stored, then tested for NUL. At most 0x80 bytes; a path of 0x80 bytes or more is left unterminated in the buffer.
+- bucket (0x801E2AB0..0x801E2AE8): c = buffer[0] (signed). **c < 'A' -> [0, index[1])** (`lwz r29, 4(r3)` with r3 =
+  0x80584B60), else `[index[c-'A'], index[c-'A'+1])` (`lwz r0, -0x104(r3)` / `lwz r29, -0x100(r3)` with r3 = 0x80584B60 + c*4;
+  past 'Z' these are words after the 27-word index).
+- start == -1 -> 0 (0x801E2AEC); else the first i < end (signed) with `strcmp(table[i], buffer) == 0` -> 1, else 0.
+  strcmp 0x803AD96C is a leaf (no frame).
+
+Facts checked on the DOL's list by `ds_asyncio_tests`: 3,614 names in the disc's FST order (grouped by first letter; not strictly byte-sorted: 2 inversions), no duplicates, upper case, '/' separators,
+every name starts with 'A'..'Z', longest 41 bytes. Consequences: for real input the c < 'A' range never matches (no
+name starts below 'A'), and a path of 0x80+ bytes never matches (no name that long).
+
+The C++ owner (`ds_asyncio::serve_exists`):
+- writes the original's frame (back chain, saved LR at the caller's sp+4, r28..r31 at +0x90, the buffer bytes exactly as
+  the copy loop stores them) and leaves r3, r0, r1, LR and r28..r31 as the epilogue does;
+- reads the index, the pointer table and the strings from guest memory (so it equals the original under any memory
+  state it accepts), and compares byte by byte, continuing past an unterminated buffer into the stack words as strcmp
+  does;
+- declines (writes nothing; the original instructions run) only when the bucket range would scan outside
+  `[0, count)` - possible only for a first byte past 'Z' with odd memory after the index.
+
+The pure model (`NameListGate`) builds the same index from the list and answers `Yes / No / Unknown` (Unknown: a first
+byte past 'Z', or an unterminated buffer against a name of 0x80+ bytes - the two cases where the original reads memory
+outside the list). `NameListGate::shared()` is published from guest memory at the first exists call of a run (the
+declining hook does this even with the owner off) and is the far-visibility query "is this a disc file the game could
+request" (`contains`).
+
+## 4. TBGRead byte counts (VERIFIED)
+
+`BgReadSizes::allocation(len) = roundup32(len)` (0x800454A4..0x800454B8). `BgReadSizes::reported(len, chunk)`: while
+the remaining count is greater than the chunk (signed compare) add the chunk, else add the remainder rounded up to 32;
+chunk 0 reads the file in one RwFread and returns len x count. Proven against the loop 0x80045150 with an RwFread that
+delivers every count, over lengths 0..0xFFFFFFE0 (including the signed-compare region past 2^31) and chunks 0, 0x100,
+0x2000, 0x7FFFFFFF. A negative chunk (>= 0x80000000) never ends for some lengths in the original; the game passes only
+0x2000 (`li r7, 0x2000` at 0x800456C0).
+
+## 5. Modernized: host I/O off the game thread (`Prefetcher`) - not observable
+
+The files are RAM-resident through mapped views (FileProvider / the storage backend's views): a read is one host copy
+into guest memory, and the only host I/O left is the page-in of a cold mapping. Until now that page-in happened as
+4 KiB major faults on the game thread, inside the guest's read (`MappedFile::prefault()` existed but had no caller;
+fog-colour-intel NOTES round 5).
+
+With `SHADOW_DS_PREFETCH=1` every file the RtGCNFS open owner resolves (TBGRead spawns, whole-file sync loads, ONE Open,
+RwFexist / FileLength probes) is handed to one `std::jthread`:
+- the game thread pays one short mutex + notify per open (`Prefetcher::submit`), never a wait;
+- the worker acquires the asset through the resource manager (thread-safe; the same path Far World's workers use),
+  calls `assets::prefault_range` (PrefetchVirtualMemory / MADV_WILLNEED: large asynchronous reads) and touches one byte
+  per page, so the pages are in the process's working set before the game thread copies them;
+- the worker reads host memory only, never guest memory or game state; nothing the guest sees changes (bytes, calls,
+  order, timing). If the worker is behind, the copy takes the faults itself, exactly as before.
+
+Why this is where the time is: a TBGRead spawned in iteration N is copied at the reaper of N+1, one frame later
+(about 16 ms of lead for the OS); a sync load copies right after its open, and still gains from the OS reading the
+whole range at once instead of fault by fault. Warm-cache runs (the tape gate, A/B timing) see little either way: the
+gain is the cold first load after boot.
+
+## 6. Native hazards in this piece
+
+| Hazard (08 11(e), fog-colour-intel round 5) | Where | What was done |
+|---|---|---|
+| `MappedFile::prefault()` has no caller: first touches page-fault on the game thread | asset providers | `prefault_range` (MappedFile::prefault is now a call of it) used by the Prefetcher on a host thread (section 5) |
+| W2 `read_sync` without the thread-ready check | `NativeRtGcnFs::read_sync` (W2's chunked read at the reaper, NativeOne's reads) | Analysed: the default runtime has exactly one guest thread (os.threads stops the run at an OSYieldThread with a second one), so the elided yields could only differ when an interrupt is pending - it is then taken at the next dispatch, as in every reference run (changing it would change the reference). Now **counted**: `yields_elided_not_noop` (RtGCNFS exit line) counts every elided yield where OSYieldThread would not have returned at once. Must read 0 with no pending interrupt; non-zero is evidence, not silently ignored. NativeOne keeps its own pre-check (it declines with a thread ready). |
+| PrsAhead decode-ahead waits up to 50 ms per member on the game thread; up to 96 MiB speculative | `prs_ahead.cpp` / `game_memory.cpp` | **Not in this piece** (PRS / TExpandBG belong to the archives piece). Recorded as a seam. |
+
+## 7. Contracts that differ on purpose
+
+- The exists owner's volatile registers (r4..r12, CTR, CR0/1/5-7) are not the original's; the ABI makes them
+  caller-dead and no caller reads them (the repository's owner rule, as `native_bg_read_tests`).
+- CRI shares no drive queue here: in the native file API a read completes inside its entry point
+  (native_file_api.h), so the console's single DVD FIFO at priority 2 (r2-04 2a) is not modelled; it was never
+  gameplay-visible (r2-04 2a rule).
+- Far World's file-exists source should be `NameListGate::shared()->contains()` (the game's own admission) instead of
+  the mounted namespace; with Far World off nothing changes. Not wired in this branch (the call site is in
+  `lifted_render.cpp`, owned by Far World; see the report's seams).
+
+## 8. Errata candidates (not implemented; keep with the feature off)
+
+- Teardown keeps queued / in-flight reads (r2-04 2b): a stale `.fog` completion can reach the next stage; a switch
+  would cancel requests whose requester was destroyed.
+- The reader overruns a caller buffer smaller than the file (sizes ignored).
+- Enqueue writes the node before checking the allocation; path copies of 0x40 / 0x44 bytes (no disc name is longer
+  than 41).
+
+## 9. Installed or library
+
+See "Installation status" at the end of this file (filled from the gate and timing runs).
+
+## 10. Corrections to the RE record
+
+- 08 README inventory row 0x801E2A28 says "c<'A' -> whole table". Wrong: the range is `[0, index[1])` (`lwz r29,
+  4(r3)` at 0x801E2ACC). Unobservable with the disc's list (no name starts below 'A').
+- 08 README 4.3 / 5: the index count 0x805F7520 is a data word (3,614 in the DOL), not written at run time.
+- 08 REWRITE SPEC (a) 1 "max 0x80 chars": the copy stops after 0x80 bytes WITHOUT a terminator; matching then depends
+  on the stack bytes after the buffer (never for disc names, all shorter).
+
+## Installation status
+
+Default build (both switches unset): the original exists filter runs (a declining hook at 0x801E2A28 only reads the
+list once to publish `NameListGate::shared()`), no prefetch; the read_sync counters and the exit-report line are new.
+Nothing guest-visible changes.
+
+The owner (`SHADOW_DS_NAME_GATE=1`) and the prefetcher (`SHADOW_DS_PREFETCH=1`) stay off by default until the tape gate
+(12/12 with them on) and the A/B tape timing (same executable, switches off vs on) accept them. Results: see the
+branch's final report / the section below when filled.

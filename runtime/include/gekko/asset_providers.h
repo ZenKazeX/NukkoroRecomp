@@ -131,6 +131,11 @@ private:
     std::atomic<bool> stop_{false};
 };
 
+// Asks the OS to read [base, base + size) of a mapped view ahead, asynchronously (PrefetchVirtualMemory / MADV_WILLNEED);
+// returns at once and never fails a load. MappedFile::prefault is this over the whole mapping; the asyncio prefetcher
+// (gekko/ds_asyncio.h) calls it on a host thread for every file the game opens.
+void prefault_range(const void* base, u64 size) noexcept;
+
 // cs2/ram: drops the resident pages of [base, base + size) of a mapped host file from the process's working set (they stay
 // in the system file cache; a later read faults them back softly). For ranges read once at the mount. Windows: VirtualUnlock
 // on pages that are not locked removes them from the working set; elsewhere nothing.

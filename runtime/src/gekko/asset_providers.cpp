@@ -2,6 +2,7 @@
 #include "gekko/thread_name.h"  // ES-T1
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -107,8 +108,10 @@ bool MappedFile::open(const std::filesystem::path& path) {
 #endif
 }
 
-void MappedFile::prefault() const noexcept {
-    if (base_ == nullptr || size_ == 0u) return;
+void MappedFile::prefault() const noexcept { prefault_range(base_, size_); }
+
+void prefault_range(const void* base, u64 size) noexcept {
+    if (base == nullptr || size == 0u) return;
 #ifdef _WIN32
     // PrefetchVirtualMemory issues the reads asynchronously and never blocks
     // on them. It is Windows 8+, so resolve it dynamically and simply do
@@ -123,11 +126,15 @@ void MappedFile::prefault() const noexcept {
     }();
     if (prefetch == nullptr) return;
     WIN32_MEMORY_RANGE_ENTRY range{};
-    range.VirtualAddress = const_cast<u8*>(base_);
-    range.NumberOfBytes = static_cast<SIZE_T>(size_);
+    range.VirtualAddress = const_cast<void*>(base);
+    range.NumberOfBytes = static_cast<SIZE_T>(size);
     prefetch(GetCurrentProcess(), 1, &range, 0);
 #else
-    ::madvise(const_cast<u8*>(base_), static_cast<std::size_t>(size_), MADV_WILLNEED);
+    // madvise wants a page-aligned start: widen the range down to its page.
+    const std::uintptr_t page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(base);
+    const std::uintptr_t start = at & ~(page - 1u);
+    ::madvise(reinterpret_cast<void*>(start), static_cast<std::size_t>(size + (at - start)), MADV_WILLNEED);
 #endif
 }
 
