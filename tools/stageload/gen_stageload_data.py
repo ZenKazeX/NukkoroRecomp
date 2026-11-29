@@ -69,7 +69,7 @@ def gen_table(dol, out):
         name_ptr = u32(r + 4)
         hooks = [u32(r + o) for o in (0x0C, 0x10, 0x14, 0x18)]
         paths = [(s32(r + 0x1C + 0xC * p), s32(r + 0x20 + 0xC * p), s32(r + 0x24 + 0xC * p)) for p in range(3)]
-        lines.append('{0x%08Xu, %d, 0x%08Xu, %s, 0x%Xu, {0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu}, {{%s}}, %d, %d, %d, %d},' % (
+        lines.append('{0x%08Xu, %d, 0x%08Xu, %s, 0x%Xu, {0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu}, {{{%s}}}, %d, %d, %d, %d},' % (
             r, s32(r), name_ptr, c_string(cstr(name_ptr)), u32(r + 8), hooks[0], hooks[1], hooks[2], hooks[3],
             '}, {'.join('%d, %d, %d' % p for p in paths), s32(r + 0x40), s32(r + 0x44), s32(r + 0x48), s32(r + 0x4C)))
     # The word the stage record setter reads as flags for an id that is not in the table (index -1: row - 0x50 + 8).
