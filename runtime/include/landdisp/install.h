@@ -19,7 +19,8 @@
 // apply (RenderSink), and receives the recipe's render states through the same functions its lowered sites call.
 // Without a sink (the legacy renderer) the recipe calls the guest's own setters, as the original.
 //
-// Switch: SHADOW_NATIVE_LANDDISP=0 leaves the guest functions translated (the A side of the A/B timing).
+// Switch: SHADOW_NATIVE_LANDDISP=1 installs the owners; unset or anything else leaves the guest functions translated
+// (default off: see enabled_by_environment).
 
 #include "gekko/types.h"
 
@@ -47,7 +48,7 @@ struct InstallStats {
     gekko::u64 layer_passes = 0, recipe_calls = 0, syncs = 0, sphere_owner = 0, sphere_native = 0;
 };
 
-/// Whether SHADOW_NATIVE_LANDDISP leaves the owners on (default: on).
+/// Whether SHADOW_NATIVE_LANDDISP=1 asks for the owners (default: off).
 bool enabled_by_environment();
 
 /// Installs the owners (no-op when disabled); `sink` may be null. Returns whether they were installed.

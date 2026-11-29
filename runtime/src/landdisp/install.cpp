@@ -118,8 +118,12 @@ bool install_one(gekko::Cpu& cpu, u32 entry, const char* name) {
 }  // namespace
 
 bool enabled_by_environment() {
+    // Opt-in until the tape gate's state digest accepts it: with the owners on, behaviour, audio and screenshots are
+    // the original's and every live guest byte too, but the DEAD stack below r1 holds other leftovers (the original's
+    // frames of 0x8004620C / 0x800471BC / the walk are not written), and the gate hashes all memory
+    // (docs/distance-streaming/landdisp/README.md section 3).
     const char* env = std::getenv("SHADOW_NATIVE_LANDDISP");
-    return env == nullptr || std::strcmp(env, "0") != 0;
+    return env != nullptr && std::strcmp(env, "1") == 0;
 }
 
 const InstallStats& stats() { return g_stats; }
