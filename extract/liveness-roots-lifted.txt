@@ -7,11 +7,14 @@
 #   runtime/src/gekko/bloom.cpp
 #   runtime/src/gekko/bloom_gpu.cpp
 #   runtime/src/gekko/native_gpu.cpp
+#   runtime/src/gekko/native_guest_scheduler.cpp
+#   runtime/src/gekko/native_hud.cpp
 #   runtime/src/gekko/native_immediate.cpp
 #   runtime/src/gekko/native_renderer.cpp
 #   runtime/src/gekko/render/gpu_transfer.cpp
 #   runtime/src/gekko/render/upload_arena.cpp
 #   runtime/src/gekko/rw_capture.cpp
+#   runtime/tests/compiler_body_tests.cpp
 0x80000000
 0x80000001
 0x80000004
@@ -624,7 +627,6 @@
 0x8007D158
 0x8007D8D8
 0x8007F03C
-0x80080000
 0x800801FC
 0x80081160
 0x80082D24
@@ -636,7 +638,6 @@
 0x8008E2F8
 0x8008ED8C
 0x8008FA9C
-0x80090000
 0x80092798
 0x80094364
 0x800981A4
@@ -646,9 +647,6 @@
 0x80099DCC
 0x8009EBFC
 0x8009F724
-0x800A0000
-0x800A0010
-0x800A0020
 0x800A29BC
 0x800A4068
 0x800A5C4C
@@ -808,8 +806,6 @@
 0x800E8C54
 0x800EAD10
 0x800ECD18
-0x800F0000
-0x800F1000
 0x800F3658
 0x800F37EC
 0x800F90F8
@@ -1287,8 +1283,6 @@
 0x80372594
 0x803725B0
 0x803726D8
-0x80372C68
-0x80373100
 0x803731CC
 0x8037324C
 0x80373590
@@ -1332,9 +1326,6 @@
 0x80378498
 0x803784CC
 0x8037850C
-0x803787B0
-0x803788FC
-0x80378904
 0x803789D8
 0x80378A08
 0x80378A44
@@ -1664,8 +1655,6 @@
 0x803C5750
 0x803C59B4
 0x803C5B2C
-0x803C5D8C
-0x803C607C
 0x803C7B40
 0x803C9DE4
 0x803C9E30
