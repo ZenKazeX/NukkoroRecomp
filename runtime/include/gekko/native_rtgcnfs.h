@@ -94,8 +94,14 @@ public:
     // Continues the read after yields that were elided (OSYieldThread would return at once): the continuation entries, inline.
     void drain(Cpu& c);
 
-    // Told the namespace entry of every file open() resolved (game thread, after the record is written). Unset: nobody.
-    void set_open_observer(std::function<void(u32 entry)> observer) { open_observer_ = std::move(observer); }
+    // Told the namespace entry and the RtFile record of every file open() resolved (game thread, after the record is
+    // written). Unset: nobody. (io-callers: queues the file's host read, gekko/io_callers.h.)
+    void set_open_observer(std::function<void(u32 entry, u32 file)> observer) { open_observer_ = std::move(observer); }
+    // Called with the RtFile record before every transfer's copy out of the file (game thread). io-callers' publication
+    // point: it waits there for the file's host read. Unset: nothing.
+    void set_transfer_gate(std::function<void(u32 file)> gate) { transfer_gate_ = std::move(gate); }
+    // Told the RtFile record of every close (game thread). Unset: nobody.
+    void set_close_observer(std::function<void(u32 file)> observer) { close_observer_ = std::move(observer); }
 
     bool chunked_read_installed() const noexcept { return static_cast<bool>(chunked_read_); }
     std::optional<u32> chunked_read(Cpu& c, u32 file, u32 destination, u32 chunk) {
@@ -104,7 +110,9 @@ public:
 
 private:
     std::function<std::optional<u32>(Cpu&, u32, u32, u32)> chunked_read_;
-    std::function<void(u32 entry)> open_observer_;
+    std::function<void(u32 entry, u32 file)> open_observer_;
+    std::function<void(u32 file)> transfer_gate_;
+    std::function<void(u32 file)> close_observer_;
     // The read state machine's three entries (kRead, its chunk and transfer continuations), for read_sync.
     std::function<void(Cpu&)> read_entry_, read_chunk_, read_transfer_;
     struct Pending {

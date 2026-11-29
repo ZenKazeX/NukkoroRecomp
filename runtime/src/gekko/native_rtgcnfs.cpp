@@ -294,6 +294,7 @@ void NativeRtGcnFs::install() {
         c.gpr[29] = file;
         c.gpr[30] = c.mem_read32(file + fFileSystem);
         c.gpr[1] = frame;
+        if (transfer_gate_) transfer_gate_(file);
         if (!files_.device_read(c, c.mem_read32(file + fToken) + offset, buffer, aligned)) {
             stop(c, "a read of " + std::to_string(aligned) + " bytes at " + std::to_string(offset) +
                         " could not be delivered");
@@ -575,13 +576,14 @@ void NativeRtGcnFs::install() {
         c.mem_write32(file + fAsync, 0u);  // synchronous (an asynchronous open was refused above)
         c.mem_write32(file + fStatus, kStatusReady);
         c.mem_write32(file + fPriority, 2u);
-        if (open_observer_) open_observer_(static_cast<u32>(entry));
+        if (open_observer_) open_observer_(static_cast<u32>(entry), file);
         done(1u);  // RTFS_ERROR_NOERROR
     });
-    own(kClose, "close", [](Cpu& c) {
+    own(kClose, "close", [this](Cpu& c) {
         const u32 frame = prologue(c, c.gpr[1], c.lr, kSmallFrame);
         c.mem_write32(frame + 0xCu, c.gpr[31]);
         c.mem_write32(c.gpr[3] + fStatus, kStatusClosed);  // after DVDClose(file + 0x40): nothing left to close
+        if (close_observer_) close_observer_(c.gpr[3]);
         c.gpr[0] = c.lr;
         c.gpr[3] = 1u;  // the original's r3 was DVDClose's TRUE
     });

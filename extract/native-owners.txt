@@ -351,6 +351,34 @@
 0x8047C1A4 RtGCNFS sync
 0x8047C3D4 RtGCNFS abort
 #
+# runtime/src/gekko/io_callers.cpp (io_callers::IoCallers::install; docs/io/io-callers/README.md): the I/O rewrite's
+# piece io-callers - the RenderWare file API as the game uses it (RtFS manager + RwF* over RtGCNFS), RtGCNFS's other
+# device functions, and TBGRead's request / enqueue / completion Task. The read slot's and the requester callback's
+# continuations are entries. Must equal io_callers::addresses() (io_callers_tests).
+0x8004506C TBGReadManager request
+0x80045520 TBGReadManager enqueue
+0x8004580C TFileControlAsycManager::update
+0x80045868 entry: TFileControlAsycManager::update, the requester's callback returned
+0x8047A840 _rtFSFileExists
+0x8047A898 RtFS isEOF
+0x8047AE1C _rtFSManagerFOpenOnFS
+0x8047AFA0 RtFSManagerFOpen
+0x8047B094 RtFSManagerGetFileSystemFromFileName
+0x8047B1C8 RwFopen
+0x8047B3D8 RwFclose
+0x8047B430 RwFread
+0x8047B460 entry: RwFread, the read slot returned
+0x8047B478 RwFwrite
+0x8047B4C0 RwFseek
+0x8047B568 RwFgets
+0x8047B5AC entry: RwFgets, the read slot returned
+0x8047B6A0 RwFeof
+0x8047B6CC RwFexist
+0x8047C0A0 RtGCNFS write
+0x8047C0B0 RtGCNFS setPosition
+0x8047C3FC RtGCNFS getStatus
+0x8047C43C RtGCNFS fExists
+#
 # runtime/src/gekko/game_memory.cpp (GameMemory::install): the game's memory
 # services (docs/memory-architecture-20261006/README.md).
 # Must equal GameMemory::addresses(). (RealMode 0x80376B48, the OS's real-mode trampoline, is gone: its only
