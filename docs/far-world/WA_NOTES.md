@@ -134,6 +134,144 @@ budget, textures, collision), blocks resident of those with an archive, loads in
 frame. The exit report prints two `[far-world]` lines. `far_world_probe <files> <stage> [budget MiB]` runs the cache
 on a stage without the game.
 
-## 4. Results
+Diagnostics (environment, Far World on only): `SHADOW_FAR_WORLD_TINT=1` draws the cache's blocks red,
+`SHADOW_FAR_WORLD_ALL=1` also draws the blocks the guest draws itself (double draw: an alignment check),
+`SHADOW_FAR_WORLD_XRAY=1` draws them without the depth test (where they are on screen, whatever is in front).
 
-(filled in below as measured)
+## 4. Results (2026-11-29)
+
+All runs headless through the machine coordinator, with the gate's own scripts
+(`wt-fix-shoes\tools\native\gate.ps1`, `run_tape.ps1`, `ab_tape.ps1`, `-Env SHADOW_RETAIL_SHOE_JETS=1` as the
+release validation runs them). Scratch folder: `H:\ShadowTheHedgehogDiskGC_Extract\far-world-scratch\cache` (= `S`
+below). Executables: `S\exeBase\ShadowTheHedgehog.exe` (md5 6c4be6f0) = clean `5d39d4d`, built by W-C's session at
+13:36 before its tree was modified (every modified file there is newer than that build); `S\exeGate.exe` (md5
+04096313) = commit 13e9a3e; `S\exeFinal.exe` (md5 8f959b36) = the final commit (see 4.1).
+
+### 4.1 Gate, Far World OFF
+
+| Executable | Result | Log |
+|---|---|---|
+| 13e9a3e (`exeGate.exe`) | **PASS, 12 of 12** equal the references: Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd + `behaviour_diff --exact` PASS, 10 screenshots 5ff173d70e8e, Final Haunt state 46e94ea3142c, audio fa2abc800651039e | `S\gate\off\result.json`, `S\gate_off.log` |
+| final (`exeFinal.exe`) | see 4.7 | `S\gate\final_off\result.json` |
+
+### 4.2 Far World ON: the guest is untouched
+
+The same gate with `-Extra --far-world` (`S\gate\on\result.json`, `S\gate_on.log`): **11 of 12 equal the OFF
+references** - Westopolis state, audio, behaviour (exact), Final Haunt state and audio - and only the screenshot hash
+differs (the picture is the point of the feature). So with the cache on, no guest byte (state report), no audio sample
+and no behaviour sample changes on either tape: the cache is an additional, host-only world. Every ON run also
+reported the same state hash 6d9d956eec70 (run_tape lines in `S\shots_speed.log`, `S\tint.log`, `S\xray.log`), and two
+ON runs drew exactly the same number of block layers (5,168,765 draws).
+
+### 4.3 Far World ON: residency, telemetry, eviction
+
+Westopolis tape, exit report (`S\shots_on\stdout.log`):
+
+    [far-world] FAR WORLD stg0100  resident 7.5 MiB (geo 1.6 / 512, tex 5.4, coll 0.5)  blocks 23/23  loading 0  evicted 0  misses 0
+    [far-world] stages 1; loads 23 (failures 0), evictions 0, worker time 15.5 ms; draws 5168765, misses 5; textures 93
+    (names not found 0); peak resident 7.45 MiB; collision published, 9856 triangles, 0.47 MiB (game-thread wait 0.0 ms);
+    layer hooks 566100, layers drawn 283050, deferred 18918
+
+The whole stage (23 block archives, 93 texCM textures) is resident 7.45 MiB at peak, loaded in 15.5 ms of worker
+time; the collision publication never had to wait. With `--far-world-budget-mb 1` (`S\shots_on_b1\stdout.log`): geometry
+held at 1.0 of 1 MiB, 12 of 23 blocks resident at the end, 31 loads, 19 evictions, 19,820 block-frames missed, state
+still 6d9d956eec70. The HUD line (left side) is in the captures with `--fps-counter`: `S\shots_on_b1png\f-4000.png`
+("geo 1.0/1 ... evicted 12" at that frame), `S\shots_onpng\*.png`, `S\shots_tintpng\*.png`.
+
+Probe (the cache without the game, `S\probe_*.txt`): stg0100 23/23 blocks, 41,602 triangles, 19 collision blocks
+9,856 triangles; stg0201 21/21; stg0403 (the largest, 139 BDT records) 79/79 blocks, 80,131 triangles, 39 collision
+blocks; stg0604 24/24, 17,403 collision triangles. 0 failures, every renderer handle given back at release
+(`meshes live 0, textures live 0`). Ground queries under BDT region centres hit 22/28 (stg0100), 36/36, 138/139,
+36/37 (the misses are regions over voids). Budget 1 MiB on stg0100: 7 evictions, geometry 1.0/1.
+
+### 4.4 Far World ON: what the picture shows (Westopolis)
+
+- **Alignment** (`SHADOW_FAR_WORLD_TINT=1 SHADOW_FAR_WORLD_ALL=1`, `S\shots_allpng\*.png`): the cache's blocks drawn
+  over the guest's own lie exactly on them (the street, the buildings, the textures, red-tinted, no offset).
+- **In view** (`SHADOW_FAR_WORLD_XRAY=1`, `S\shots_xraypng\*.png`, counts `S\xray_counts.txt`): the cache's far blocks
+  cover up to 79 % of the screen when the depth test is ignored (f-4000: 725,950 pixels; f-11500: 669,362; f-7900:
+  594,232) - the whole city beyond the street walls is drawn every frame.
+- **Normal ON** (`S\gate\on\shots\png`, `S\shots_onpng`, `S\shots_tintpng`; against `S\gate\off\shots\png`,
+  `S\shots_offpng`, diffs `S\diff_gate`, `S\diff_dense`): on this tape the far blocks are almost entirely behind the
+  guest's own near geometry. 8 of the 10 gate frames are pixel-identical to OFF; f-4000 and f-5500 differ in 167 and
+  220 pixels (far geometry over the top-left edge and between buildings). Across the 46-frame series the tint run shows
+  no other cache pixel. The Westopolis route runs through walled streets and shafts: the guest's BDT masks already
+  load what is visible there within 30,000 units. Open-view stages (Glyphic Canyon, GUN Fortress, Final Haunt's
+  corridors under W-C's haze) are where the cache's blocks become the horizon; no tape of an open-view stage was
+  available to this package (open item 6.1).
+
+### 4.5 Speed
+
+ABBA, Westopolis, 5 rounds each, exclusive reservation (`S\ab_off`, `S\ab_on`; `ab_summary.py`):
+
+| Comparison | game-thread CPU median [min..max] | cycles median | Verdict |
+|---|---|---|---|
+| OFF: base 6c4be6f0 vs 13e9a3e | 19.641 [19.484..19.766] s vs 19.719 [19.641..19.734] s (+0.40 %, lower in 1/5) | 58.738 vs 58.811 G (+0.12 %, lower in 3/5) | inside the run-to-run spread: no measurable change |
+| ON vs OFF (same exe) | 19.844 vs 20.094 s (+1.26 %) | 59.091 vs 60.199 G (+1.88 %) | ON costs about 1.9 % game-thread cycles (outside the spread) |
+
+The OFF code added: one null-pointer test per task execute and continuation in the scheduler, one in `submit_frame`.
+The ON cost is the per-layer hook (camera bracket, view tests over 23 blocks, 340 draws a frame) and the per-frame
+guest reads; loading itself runs on the workers (15.5 ms of worker time for the stage). Audio timings are unchanged in
+both comparisons. The final commit's OFF path is the same source as 13e9a3e's (the later commits touched only ON
+paths: HUD text, diagnostics, the recipe source).
+
+### 4.6 The edge (coordinator directive 2026-11-29, "eliminate cut off edge")
+
+How this cache meets W-E (the guest's own resident content drawn to the horizon) and W-C (horizon, haze):
+
+- **Which blocks:** the cache draws every block the guest does not draw itself this frame - not (slot state 5 AND
+  current mask), read at the first layer of every pass, so per viewport - including the blocks the guest holds in its
+  previous mask buffer (resident, not drawn). W-E extends exactly the blocks the guest draws. So every block is drawn by
+  one of the two, never both (no double draw, no gap), in every viewport.
+- **Distance:** the cache never culls by distance; only the side planes and the near plane, and a half-pixel size. The
+  horizon W-C derives (the farthest corner of the stage's BDT extent) contains every block by construction, so the
+  cache's blocks reach the horizon wherever the projection does (W-C's infinite reverse-Z). On this branch, without
+  W-C, the projection still clips at the guest far (30,000 in Westopolis). When merged, `sphere_in_view` can be replaced
+  by `far_world::classify_sphere(view, ...)` from W-C's `far_render.h` with no change of result (its horizon test
+  never rejects a block of the stage).
+- **Haze:** the cache's recipe is `layer_recipe()` once the frame has one (the far proxies' recipe, which W-C's
+  `far_fog` finishes): its blocks get the same haze colour, planes and 0.35 cap as everything else, only where the
+  layer fogs (flag 0x04 and the land fog byte).
+- **Skylines:** `_N_` / `_D_` layers and backdrop-only blocks only while the guest's current mask holds the block (2.5);
+  these are the designers' per-region backdrops. Whether the guest's current backdrop should be hidden when the real
+  far city is drawn is a look decision (open item 6.2).
+
+### 4.7 Final commit
+
+(see below)
+
+## 5. Where the architecture was changed, and why
+
+- **"Read through the native ONE layer (GEKKO_NATIVE_ONE)"**: that layer is the native owners of the guest's ONE
+  functions; it works on guest archive objects in the guest heap. The cache reads through the mounted asset system
+  and parses with `runtime/lift/assets` instead (2.3), so nothing of the guest is allocated or run.
+- **"Never evict a block inside the guest's current mask"**: kept, and extended to both of the guest's mask buffers
+  (the previous one is what the guest keeps resident without drawing; the cache draws it). Stage-wide blocks
+  (90 % of the stage on both ground axes) are protected as the "always-resident set".
+- **Collision**: never evicted and published once per stage at a guest-visible point (2.7), so far-entity queries are
+  deterministic; ARCHITECTURE 2.6's eviction applies to geometry only.
+- **The skyline rule** (`_N_` / `_D_`, backdrop-only blocks drawn only while current) is from distance-streaming-re
+  04 12(d)4; ARCHITECTURE 2.1 does not mention it.
+- **LOD data and the offline LOD tool** (the W-A row of ARCHITECTURE section 4) are not done in this package: a whole
+  stage's landscape is at most 80,131 triangles (stg0403) and costs 1.9 % game-thread cycles to draw in Westopolis,
+  so LOD is not what limits the far view; it remains open (6.3).
+
+## 6. Open items
+
+1. **An open-view tape.** The Westopolis tape's views are enclosed: the cache's blocks are drawn (x-ray) but almost
+   entirely occluded (4.4). A recorded route through Glyphic Canyon or GUN Fortress would show the far landscape in
+   ordinary screenshots; with W-C's horizon and haze merged, those are the stages to check.
+2. **The guest's current skyline backdrop** (`_D_`/`_N_`, blocks 19 / 20 / 23 in Westopolis) stays drawn by the
+   guest; where the real far city stands behind it, the backdrop can hide it. Suppressing a guest layer is a renderer
+   decision for W-D / W-E (presentation only, no guest state), not done here.
+3. **LOD** (ARCHITECTURE 2.4 / W-A row): not built (5).
+4. **Material effects on cached sectors**: environment maps (MatFX) and texture-change flip-books (ADB, E3's land
+   clock) are not applied to the cache's draws; the guest's own blocks keep them. Lights: world sectors are unlit
+   (prelit), as the guest draws them.
+5. **`_TEXnn` texture sets** (only stg9900, the test stage) resolve against texCM (2.3).
+6. **Settings**: CLI only (`--far-world`, `--far-world-budget-mb`, `--far-world-workers`); no display.cfg key or
+   launcher control (W-D's integration). Merging with W-B / W-C: both also add a `--far-world` flag; one flag should
+   drive `LiftedRender::set_far_world` here and W-C's `far_world::set_enabled`.
+7. **Legacy scheduler** (`--legacy-scheduler`): the guest traversal runs instead of the native one, so the layer hook
+   never fires; the cache loads but draws nothing there.
+8. **2P**: two viewports are handled (per-pass guest reads and cameras), but no 2P tape was run.
