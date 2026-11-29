@@ -381,11 +381,11 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 |---|---|---|---|---|---|
 | 0x80044ED4 | caller: game directory scan | the game's directory scan | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x8032D138 | caller: disc-error / cover screen | the disc-error screen's load hold query | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
-| 0x8032D150 | caller: disc-error / cover screen | __sinit_glDraw2_cpp | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8032D150 | caller: disc-error / cover screen | Reset_Init [inv] | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8032D17C | caller: disc-error / cover screen | fn_8032D17C | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8032D1D0 | caller: disc-error / cover screen | fn_8032D1D0 | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8032D3D4 | caller: disc-error / cover screen | the RtGCNFS drive-error callback | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
-| 0x8032D444 | caller: disc-error / cover screen | fn_8032D444 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x8032D444 | caller: disc-error / cover screen | DiscErr_DriveCheck [inv] | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032D4CC | caller: disc-error / cover screen | fn_8032D4CC | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032D760 | caller: disc-error / cover screen | fn_8032D760 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032D7CC | caller: disc-error / cover screen | fn_8032D7CC | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
@@ -399,8 +399,8 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 | 0x8032DE9C | caller: disc-error / cover screen | fn_8032DE9C | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032E038 | caller: disc-error / cover screen | fn_8032E038 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032E10C | caller: disc-error / cover screen | fn_8032E10C | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
-| 0x8032E200 | caller: disc-error / cover screen | fn_8032E200 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
-| 0x8032E254 | caller: disc-error / cover screen | fn_8032E254 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x8032E200 | caller: disc-error / cover screen | DiscErr_ReserveBackup [inv] | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x8032E254 | caller: disc-error / cover screen | DiscErr_Init [inv] | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8032E288 | caller: disc-error / cover screen | fn_8032E288 | EMITTED | KEPT | translated, makes no DVD call |
 | 0x80371768 | OS: DI configuration | __OSGetDIConfig | OWNER | REPLACED | refusing owner (thunk stops the run); its former callers read through NativeFileApi::device_read |
 | 0x80373A00 | OS: reboot from disc | fn_80373A00 | PRUNED | REMOVED | no translated body: no live caller (pruned by the generator) |
@@ -542,7 +542,7 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 | 0x803CDA00 | caller: CRI gcCi device | fn_803CDA00 | EMITTED | KEPT | translated, makes no DVD call |
 | 0x803CDA0C | caller: CRI gcCi device | fn_803CDA0C | EMITTED | KEPT | translated, makes no DVD call |
 | 0x803CDA20 | caller: CRI gcCi device | fn_803CDA20 | EMITTED | KEPT | translated, makes no DVD call |
-| 0x803CDAD8 | caller: CRI gcCi device | fn_803CDAD8 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x803CDAD8 | caller: CRI gcCi device | gcci_rd_cbfn | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x803CDADC | caller: CRI gcCi device | gcCi GetNumTr | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x803CDB3C | caller: CRI gcCi device | gcCi SetSctLen | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x803CDB80 | caller: CRI gcCi device | fn_803CDB80 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
@@ -565,14 +565,14 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 | 0x803CE910 | caller: CRI gcCi device | gcCi EntryErrFunc | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x803CE924 | caller: CRI gcCi device | gcCi ExecServer | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x803CEA9C | caller: CRI gcCi device | gcCi_GetInterface | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
-| 0x8047B818 | caller: RenderWare RtGCNFS device | fn_8047B818 | EMITTED | KEPT | translated, makes no DVD call |
-| 0x8047B844 | caller: RenderWare RtGCNFS device | fn_8047B844 | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047B818 | caller: RenderWare RtGCNFS device | fsGetObject (fs+0x14) | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047B844 | caller: RenderWare RtGCNFS device | fsClose (fs+0x18) | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8047B864 | caller: RenderWare RtGCNFS device | fn_8047B864 | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8047B874 | caller: RenderWare RtGCNFS device | RtGCNFS open | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x8047B8C8 | caller: RenderWare RtGCNFS device | fn_8047B8C8 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047B988 | caller: RenderWare RtGCNFS device | RtGCNFS close | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
-| 0x8047B9C0 | caller: RenderWare RtGCNFS device | fn_8047B9C0 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
-| 0x8047B9C8 | caller: RenderWare RtGCNFS device | fn_8047B9C8 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x8047B9C0 | caller: RenderWare RtGCNFS device | RtGCNFS read callback | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
+| 0x8047B9C8 | caller: RenderWare RtGCNFS device | RtGCNFS submit | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047BA6C | caller: RenderWare RtGCNFS device | fn_8047BA6C | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047BAA0 | caller: RenderWare RtGCNFS device | fn_8047BAA0 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047BAA4 | caller: RenderWare RtGCNFS device | fn_8047BAA4 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
@@ -589,7 +589,7 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 | 0x8047BBFC | caller: RenderWare RtGCNFS device | fn_8047BBFC | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047BC60 | caller: RenderWare RtGCNFS device | RtGCNFS read | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x8047BE50 | caller: RenderWare RtGCNFS device | fn_8047BE50 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
-| 0x8047C0A0 | caller: RenderWare RtGCNFS device | fn_8047C0A0 | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047C0A0 | caller: RenderWare RtGCNFS device | RtGCNFS write (fs+0x34) | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8047C1A4 | caller: RenderWare RtGCNFS device | RtGCNFS sync | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
 | 0x8047C1E8 | caller: RenderWare RtGCNFS device | fn_8047C1E8 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047C214 | caller: RenderWare RtGCNFS device | fn_8047C214 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
@@ -607,7 +607,7 @@ Calls of a DVD SDK function in the generated code (outside its own thunk): none.
 | 0x8047C368 | caller: RenderWare RtGCNFS device | fn_8047C368 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047C374 | caller: RenderWare RtGCNFS device | fn_8047C374 | PRUNED | REMOVED | pruned: its only callers are native owners or lowered sites |
 | 0x8047C3D4 | caller: RenderWare RtGCNFS device | RtGCNFS abort | OWNER | REPLACED | native owner at the caller boundary (no DVD call) |
-| 0x8047C3FC | caller: RenderWare RtGCNFS device | fn_8047C3FC | EMITTED | KEPT | translated, makes no DVD call |
-| 0x8047C43C | caller: RenderWare RtGCNFS device | cPlayer::PostPhysicsUpdate(void) | EMITTED | KEPT | translated, makes no DVD call |
-| 0x8047C45C | caller: RenderWare RtGCNFS device | fn_8047C45C | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047C3FC | caller: RenderWare RtGCNFS device | RtGCNFS getStatus (fs+0x48) | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047C43C | caller: RenderWare RtGCNFS device | RtGCNFS fExists (fs+0x4C) | EMITTED | KEPT | translated, makes no DVD call |
+| 0x8047C45C | caller: RenderWare RtGCNFS device | RtGCNFSystemInit | EMITTED | KEPT | translated, makes no DVD call |
 | 0x8047C4B8 | caller: RenderWare RtGCNFS device | fn_8047C4B8 | EMITTED | KEPT | translated, makes no DVD call |
