@@ -356,12 +356,12 @@ void RwDriver::e5_step(Cpu& c) {
     const u32 data = c.mem_read32(kFogManager + kFogManagerData);
     if (!guest_word_address(data))
         return;
-    far_world::FogEntry entries[far_world::kFogEntries];
-    std::uint8_t active[far_world::kFogEntries];
+    ::far_world::FogEntry entries[::far_world::kFogEntries];
+    std::uint8_t active[::far_world::kFogEntries];
     const u32 flags = c.gpr[1] + kActiveFlagsOnStack;
-    for (u32 i = 0; i < far_world::kFogEntries; ++i) {
+    for (u32 i = 0; i < ::far_world::kFogEntries; ++i) {
         const u32 e = data + i * kFogEntrySize;
-        far_world::FogEntry& f = entries[i];
+        ::far_world::FogEntry& f = entries[i];
         for (u32 k = 0; k < 4u; ++k)
             f.mask[k] = c.mem_read32(e + 4u * k);
         f.near_plane = read_f32(c, e + 0x10u);
@@ -420,12 +420,12 @@ void RwDriver::far_fog(shadow::render::Recipe& r) const {
         r.fog_colour.w = 1.0f;
     r.fog_mode = shadow::render::kFogCapped;
     if (far_world_ && haze_horizon_ > 0.0f) {
-        const far_world::FogPlanes planes =
-            e5_valid_ && e5_.has_end() ? far_world::haze_planes(e5_fog_start_, e5_.end(), haze_horizon_)
-                                       : far_world::FogPlanes{0.0f, haze_horizon_};
+        const ::far_world::FogPlanes planes =
+            e5_valid_ && e5_.has_end() ? ::far_world::haze_planes(e5_fog_start_, e5_.end(), haze_horizon_)
+                                       : ::far_world::FogPlanes{0.0f, haze_horizon_};
         r.fog_start = planes.start;
         r.fog_end = planes.end;
-        r.fog_colour.w = far_world::kHazeCap;
+        r.fog_colour.w = ::far_world::kHazeCap;
     } else if (e5_valid_ && e5_.has_end()) {
         r.fog_end = e5_.end();
     }

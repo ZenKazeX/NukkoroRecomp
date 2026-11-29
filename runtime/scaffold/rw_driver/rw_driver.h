@@ -324,7 +324,7 @@ public:
         fog_e5_ = e5 || far_world;  // far_fog runs: E5's colour / end, and / or the haze
     }
     bool far_world_on() const noexcept { return far_world_; }
-    const far_world::FogErratum& fog_erratum() const noexcept { return e5_; }
+    const ::far_world::FogErratum& fog_erratum() const noexcept { return e5_; }
 
     // ---- render states (render_states.cpp) ----
     u32 render_state_set(Cpu& c, u32 state, u32 value);
@@ -723,7 +723,7 @@ private:
     bool far_world_ = false;
     bool fog_e5_ = false;
     bool e5_on_ = false;
-    far_world::FogErratum e5_;
+    ::far_world::FogErratum e5_;
     u32 e5_task_ = 0;
     u32 e5_stage_ = ~0u;
     bool e5_valid_ = false;

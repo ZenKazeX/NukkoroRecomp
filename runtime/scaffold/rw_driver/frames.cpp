@@ -233,16 +233,16 @@ bool guest_pointer(u32 address) {
 void RwDriver::far_world_view(Cpu& c, u32 camera) {
     if (camera != c.mem_read32(layout::kInStageCameraHolder) || bracket_camera_.parallel)
         return;
-    far_world::StageExtent extent;
+    ::far_world::StageExtent extent;
     const u32 manager = c.mem_read32(kBlockManageRegistry);
     const u32 bdt = guest_pointer(manager) ? c.mem_read32(manager + kBlockManageBdt) : 0u;
     if (guest_pointer(bdt)) {
         const u32 count = std::min(c.mem_read32(bdt + kBdtCount), kBdtMaxRecords);
         for (u32 i = 0; i < count; ++i) {
             const u32 record = bdt + kBdtRecords + i * kBdtRecordSize;
-            const far_world::Vec3 lo{read_f32(c, record + kBdtMin), read_f32(c, record + kBdtMin + 4u),
+            const ::far_world::Vec3 lo{read_f32(c, record + kBdtMin), read_f32(c, record + kBdtMin + 4u),
                                      read_f32(c, record + kBdtMin + 8u)};
-            const far_world::Vec3 hi{read_f32(c, record + kBdtMax), read_f32(c, record + kBdtMax + 4u),
+            const ::far_world::Vec3 hi{read_f32(c, record + kBdtMax), read_f32(c, record + kBdtMax + 4u),
                                      read_f32(c, record + kBdtMax + 8u)};
             if (!std::isfinite(lo.x + lo.y + lo.z + hi.x + hi.y + hi.z))
                 continue;
@@ -256,9 +256,9 @@ void RwDriver::far_world_view(Cpu& c, u32 camera) {
             }
         }
     }
-    far_world::set_stage_extent(extent);
+    ::far_world::set_stage_extent(extent);
     const render::Camera& cam = bracket_camera_;
-    far_world::HostView v;
+    ::far_world::HostView v;
     v.valid = true;
     v.frame = stats_.frames;
     v.right = {cam.frame.m[0][0], cam.frame.m[1][0], cam.frame.m[2][0]};
@@ -276,9 +276,9 @@ void RwDriver::far_world_view(Cpu& c, u32 camera) {
     v.window_y = window.y;
     v.near_plane = cam.near_plane;
     v.guest_far = cam.far_plane;
-    v.horizon = far_world::horizon_of(extent, v.eye, cam.far_plane);
-    v.pixels_high = static_cast<float>(far_world::output_pixels_high()) * share_h;
-    far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
+    v.horizon = ::far_world::horizon_of(extent, v.eye, cam.far_plane);
+    v.pixels_high = static_cast<float>(::far_world::output_pixels_high()) * share_h;
+    ::far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
     haze_horizon_ = v.horizon;
 }
 

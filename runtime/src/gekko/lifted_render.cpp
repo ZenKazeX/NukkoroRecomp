@@ -577,7 +577,7 @@ void LiftedRender::effect_layer_keys(unsigned keys) {
 }
 
 void LiftedRender::set_far_world(bool on) noexcept {
-    far_world::set_enabled(on);
+    ::far_world::set_enabled(on);
     if (!impl_->driver)
         return;
     const char* errata = std::getenv("SHADOW_ERRATA");
@@ -672,7 +672,7 @@ void LiftedRender::set_logic_aspect(float aspect) {
 }
 
 void LiftedRender::set_output_aspect(std::uint32_t width, std::uint32_t height) {
-    far_world::set_output_pixels(width, height);  // Far World's host views (far_world/far_render.h)
+    ::far_world::set_output_pixels(width, height);  // Far World's host views (far_world/far_render.h)
     if (impl_->driver && width != 0u && height != 0u)
         impl_->driver->set_output_aspect(static_cast<float>(width) / static_cast<float>(height));
     impl_->output_width = width;
