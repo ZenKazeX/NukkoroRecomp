@@ -181,9 +181,36 @@ ignored 16/32-bit layout flag - each must disagree with the original.
 
 Results in section 6.
 
-## 6. Results
+## 6. Results (2026-11-29/30, image of commit 9bd79ef, `.build\release`, md5 31d8ffc1)
 
-(Filled from the runs; see the final section.)
+Tests: `cri_io_tests` 37 checks, 0 failures; `native_cri_afs_tests` 3,016 queries (1,325 found, 1,691 refused), the
+three controls disagree on 1,319 / 874 / 429 queries, 10,011 checks, 0 failures; `native_cri_file_device_tests` 153
+calls x 2 (engine off and on), 0 failures, both negative controls caught in both passes.
+
+Tape gate (`wt-fix-shoes\tools\native\gate.ps1`, env SHADOW_RETAIL_SHOE_JETS=1, engine ON = the default): **PASS 12/12** -
+Westopolis state 6d9d956eec70, PCM c64ee7883f980f73, behaviour 1c58e3df08dd + exact diff, 10 shots 5ff173d70e8e; Final
+Haunt state 46e94ea3142c, PCM fa2abc800651039e (`.build\gate\io-cri\result.json`). State run: 31 opens, 741 reads /
+18.4 MB, hand-offs resident 609 / in flight 1 / cold 51; the 29 voice-line opens are of the composed voice archive (a
+native Memory replacement in that data: not paged in, by design); voice TOC wait 477 polls over 590 ms of game time
+(about 13 polls per retrace: a wait, not a spin).
+
+A/B timing (`ab_tape.ps1`, exclusive, Westopolis, 5 ABBA rounds, same exe; A = SHADOW_CRI_IO=0, B = default): game-thread
+CPU median 20.094 vs 20.141 s (+0.23 %, B lower in 1/5), cycles +0.60 % - **inside the run-to-run spread**; state, ticks
+and counters equal in all 10 runs. No speed claim either way.
+
+Cold / warm stage load (`.build\io-scratch\loadtime.ps1`, exclusive; Westopolis tape, 30 s of game time; cold = first run
+on a fresh unbuffered copy of the game data; one run each, indicative only):
+
+| arm | kind | process s | CRI hand-off copies | all asset reads |
+|---|---|---:|---:|---:|
+| engine on | cold | 2.62 | 6.7 ms (longest 3.7 ms) | 153 ms |
+| engine on | warm | 1.82 | 0.4 ms | 3.3 ms |
+| engine off | cold | 2.47 | 9.0 ms (longest 4.0 ms) | 111 ms |
+| engine off | warm | 1.80 | 1.1 ms | 3.7 ms |
+
+CRI's own read cost drops (cold -25 %, warm -64 %; 75 of 84 hand-offs found their range resident; both AFS entries made
+resident), but CRI reads are 1.8 MB of the load; the whole-stage time is dominated by the other readers and single-run
+noise: no whole-load-time claim.
 
 ## 7. Contracts, open items, corrections
 
