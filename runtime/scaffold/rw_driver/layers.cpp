@@ -56,8 +56,9 @@ constexpr LayerRange kLayerRanges[] = {
     {0x800471BCu, 380u, render::EffectLayer::Landscape},
 };
 
-// The level recipe 0x80046D80 (census 4): its flags word in r31 from 0x80046D98 to its return.
-constexpr u32 kLevelRecipe = 0x80046D80u, kLevelRecipeSize = 772u;
+// The level recipe 0x80046D80 (census 4): its flags word in r31 from 0x80046D98 to its return. 0x43C bytes
+// (0x80046D80..0x800471B8; distance-streaming-re 04 listed 0x304, corrected by docs/distance-streaming/landdisp).
+constexpr u32 kLevelRecipe = 0x80046D80u, kLevelRecipeSize = 0x43Cu;
 
 // The render-class flags of the table 0x8051E328 (census 4) -> the land layer: 0x100 the inverse-colour blend,
 // 0x80 additive (fogged 0x04: _K_; unfogged: _G_ / _GL_ in GlareWorld), 0x40 alpha blend, else opaque or
@@ -98,10 +99,16 @@ render::EffectLayer RwDriver::layer_of_caller(Cpu& c) {
         layer = layer_at(saved & ~3u);
         frame = back;
     }
+    // The native land display has no guest frame of 0x800471BC: it announces its passes (land_pass). An effect drawn
+    // inside a pass keeps its own (innermost) layer, as with the walk.
+    if (layer == render::EffectLayer::None && land_pass_active_)
+        layer = render::EffectLayer::Landscape;
     return layer;
 }
 
 void RwDriver::note_land_class(Cpu& c) noexcept {
+    if (land_explicit_)
+        return;   // landdisp announces the flags (land_class)
     // At a state dispatch r31 still holds the recipe's flags (0x80046D98 mr r31, r4; restored only at its return).
     if ((c.lr & ~3u) - kLevelRecipe < kLevelRecipeSize)
         land_flags_ = c.gpr[31];

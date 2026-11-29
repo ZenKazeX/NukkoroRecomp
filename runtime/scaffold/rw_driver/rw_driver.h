@@ -501,7 +501,19 @@ public:
     void tag_draws(Cpu& c, shadow::render::EffectLayer known = shadow::render::EffectLayer::None, bool land = false);
     shadow::render::EffectLayer layer_of_caller(Cpu& c);
     // A render state set by the level recipe 0x80046D80: its render-class flags (r31 there) name the land layer.
+    // Unused once the native land display announces its passes (land_pass / land_class below).
     void note_land_class(Cpu& c) noexcept;
+    // ---- the native land display's explicit announcements (landdisp/install.h RenderSink) ----
+    // The land passes and the recipe's flags come from landdisp itself, not from the guest call chain and r31: with
+    // the native owners installed no guest frame of 0x800471BC exists and r31 is not the recipe's.
+    void set_land_explicit(bool on) noexcept { land_explicit_ = on; }
+    void land_pass(bool begin, u32 layer, u32 world) noexcept {
+        land_pass_active_ = begin;
+        land_pass_layer_ = layer;
+        land_pass_world_ = world;
+    }
+    void land_class(u32 flags) noexcept { land_flags_ = flags; }
+    bool land_pass_active() const noexcept { return land_pass_active_; }
     // ---- the glare (glare.cpp): PreGlare's and PostGlare's copies ----
     void glare_sources_begin(Cpu& c, u32 raster);
     void glare_composite(Cpu& c, u32 raster);
@@ -962,7 +974,10 @@ private:
     std::function<bool()> display_blank_;
     bool no_distortion_ = false;  // diagnostics: SHADOW_R2_NO_DISTORTION
     bool tag_layers_ = false;     // this frame's draws carry their effect layer (an effect layer switch is set)
-    u32 land_flags_ = 0;          // the render-class flags the level recipe last applied (note_land_class)
+    u32 land_flags_ = 0;          // the render-class flags the level recipe last applied (note_land_class / land_class)
+    bool land_explicit_ = false;  // landdisp announces land passes and recipe flags (no call-chain / r31 reading)
+    bool land_pass_active_ = false;
+    u32 land_pass_layer_ = 0, land_pass_world_ = 0;
     bool game_window_screen_test_ = false;  // diagnostics: SHADOW_GAME_WINDOW_SCREEN_TEST
     shadow::render::Framing framing_ = shadow::render::Framing::SquarePixels;
     // The open Chao::CSD widget is world-anchored: its Im2D draws are Projected.

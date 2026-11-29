@@ -19,6 +19,7 @@
 #include "gekko/native_rw_node_stops.h"
 #include "gekko/native_rw_texbind.h"
 #include "gekko/native_driver_callbacks.h"
+#include "landdisp/install.h"
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,9 @@ u32 rw_pipeline_execute_im3d_transform(Cpu& c, u32 pipeline, u32 pool, u32);  //
 u32 rw_native_texture_loaded(Cpu& c, u32 texture, u32 bias_clamp, u32 edge_lod, u32 max_aniso, double lod_bias);  // rw_driver.cpp
 u32 rw_raster_clear(Cpu& c, std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h, std::uint32_t rgba, bool colour, bool depth);
 u32 rw_pipeline_execute_im3d_render(Cpu& c, u32 pipeline, u32 stash, u32);
+u32 rw_render_state_set(Cpu& c, u32 state, u32 value);                                  // rw_driver.cpp
+u32 rw_alpha_compare(Cpu& c, u32 cmp0, u32 ref0, u32 op, u32 cmp1, u32 ref1);            // rw_driver.cpp
+u32 rw_alpha_test_mode(Cpu& c, u32 off);                                                 // rw_driver.cpp
 }  // namespace gekko::scaffold
 
 namespace gekko {
@@ -690,6 +694,25 @@ void LiftedRender::install_owners(Cpu& cpu) {
     if (impl_->driver)
         impl_->driver->material_probe().install(cpu);
     scaffold::install_device_surface_owners(cpu);
+    // The native land display / culling (docs/distance-streaming/landdisp): the land layers' whole passes, the recipe
+    // and the world camera sync; the renderer hears land passes and recipe flags from it (SHADOW_NATIVE_LANDDISP=0: off).
+    {
+        landdisp::RenderSink sink;
+        sink.ctx = impl_->driver.get();
+        if (sink.ctx != nullptr) {
+            sink.land_pass = [](void* ctx, Cpu&, bool begin, u32 layer, u32 world) {
+                static_cast<scaffold::RwDriver*>(ctx)->land_pass(begin, layer, world);
+            };
+            sink.land_class = [](void* ctx, Cpu&, u32 flags) { static_cast<scaffold::RwDriver*>(ctx)->land_class(flags); };
+            sink.render_state_set = [](Cpu& c, u32 state, u32 value) { return scaffold::rw_render_state_set(c, state, value); };
+            sink.alpha_compare = [](Cpu& c, u32 c0, u32 r0, u32 op, u32 c1, u32 r1) {
+                return scaffold::rw_alpha_compare(c, c0, r0, op, c1, r1);
+            };
+            sink.alpha_test_mode = [](Cpu& c, u32 off) { return scaffold::rw_alpha_test_mode(c, off); };
+        }
+        const bool native_land = landdisp::install(cpu, sink.ctx != nullptr ? &sink : nullptr);
+        if (impl_->driver) impl_->driver->set_land_explicit(native_land);
+    }
     scaffold::install_display_owners(cpu);  // the display swap (docs/agents/vi.md, step 12)
     scaffold::install_raster_render_owner(cpu);  // RwRasterRender core 0x80499924 (docs/agents/os-other.md, step 13)
     scaffold::install_im2d_prim_owners(cpu);  // the device table's Im2D line / triangle emitters (docs/agents/os-other.md, step 12)

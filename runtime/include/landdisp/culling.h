@@ -337,7 +337,14 @@ u32 sector_render_atomics(P& p, u32 sector, Test test = {}) {
         if (p.r16(atomic + L::atomic::kRenderStamp) == p.r16(rw_globals(p) + L::globals::kRenderFrame)) continue;
         const u32 sphere = atomic_world_sphere<M>(p, atomic);
         if (!p.ok()) return sector;
-        const u32 verdict = test.template operator()<M>(p, p.r32(rw_globals(p) + L::globals::kCurCamera), sphere);
+        // A port of the running game routes the test through the installed owner of 0x80486718 (System's native
+        // visibility: the displayed frustum, ElecCoreWall's logic aspect, W-E's forwarding of rejections), with the
+        // registers that owner reads (lr = the sector loop's return 0x80460454, r31 = the atomic).
+        u32 verdict;
+        if constexpr (requires { p.test_sphere(0u, 0u, 0u); })
+            verdict = p.test_sphere(p.r32(rw_globals(p) + L::globals::kCurCamera), sphere, atomic);
+        else
+            verdict = test.template operator()<M>(p, p.r32(rw_globals(p) + L::globals::kCurCamera), sphere);
         if (!p.ok()) return sector;
         if (verdict != 0) {
             p.call(p.r32(atomic + L::atomic::kRenderCallBack), {atomic});

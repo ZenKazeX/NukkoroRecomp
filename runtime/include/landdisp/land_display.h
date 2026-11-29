@@ -166,15 +166,19 @@ void layer_states(P& p, u32 land, u32 flags, u32 world) {
     set({rw_state::kFogEnable, r.fog_from_land ? static_cast<u32>(p.r8(land + L::land::kFogActive)) : 0u});
 }
 
-/// One RenderWare world pass with a layer's states, through the guest entries (0x800471BC's six calls).
+/// One RenderWare world pass with a layer's states, through the guest entries (0x800471BC's six calls). A port of the
+/// running game also announces the pass to the renderer (land_pass begin / end: which layer, which world), which is how
+/// the renderer tells land draws from object draws - explicitly, instead of reading the guest call chain.
 template <class P>
-void layer_world_pass(P& p, u32 land, u32 camera, u32 flags_address, u32 world) {
+void layer_world_pass(P& p, u32 land, u32 camera, u32 flags_address, u32 world, u32 layer) {
+    if constexpr (requires { p.land_pass(true, 0u, 0u); }) p.land_pass(true, layer, world);
     p.call(L::fn::kRpWorldAddCamera, {world, camera});
     p.call(L::fn::kRwCameraBeginUpdate, {camera});
     p.call(L::fn::kLayerStates, {land, p.r32(flags_address), world});
     p.call(L::fn::kRpWorldRender, {world});
     p.call(L::fn::kRwCameraEndUpdate, {camera});
     p.call(L::fn::kRpWorldRemoveCamera, {world, camera});
+    if constexpr (requires { p.land_pass(true, 0u, 0u); }) p.land_pass(false, layer, world);
 }
 
 /// LandDrawLayer 0x800471BC(land, camera, layer). Dead test of layer bit 0x200 kept; no TBlockManage -> nothing. Slot i's
@@ -196,13 +200,13 @@ void land_draw_layer(P& p, u32 land, u32 camera, s32 layer) {
         if (static_cast<s32>(p.r32(slot + L::land::kSlotState)) != 5 || world == 0) continue;
         const u32 mode = M == Mutation::LayerMaskModeZero ? 0u : 1u;
         if ((p.call(L::fn::kBlockInMask, {bm, p.r32(slot + L::land::kSlotBlock), mode}) & 0xFFu) == 0) continue;
-        layer_world_pass(p, land, camera, record + L::layer_record::kFlags, world);
+        layer_world_pass(p, land, camera, record + L::layer_record::kFlags, world, static_cast<u32>(layer));
         if (!p.ok()) return;
     }
     if (p.r8(land + L::land::kDrawColi) != 0) return;
     const u32 objects = p.r32(record + L::layer_record::kObjectWorld);
     if (objects == 0 || static_cast<s32>(p.r32(objects + L::world::kNumClumps)) <= 0) return;
-    layer_world_pass(p, land, camera, record + L::layer_record::kFlags, objects);
+    layer_world_pass(p, land, camera, record + L::layer_record::kFlags, objects, static_cast<u32>(layer));
 }
 
 /// LandDispManager::Exec 0x8004620C (every frame, every layer): layer 0 forces the land manager's lazy construction

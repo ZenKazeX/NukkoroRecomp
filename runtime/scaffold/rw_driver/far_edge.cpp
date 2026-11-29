@@ -149,7 +149,9 @@ void RwDriver::far_edge_begin(Cpu& c, u32 camera) {
     if (!edge_view_valid_ || bracket_camera_.parallel)
         return;
     const u32 world = c.mem_read32(c.mem_read32(layout::kRwGlobals) + layout::kGlobalsCurrentWorld);
-    if (!guest_pointer(world) || layer_of_caller(c) != render::EffectLayer::Landscape)
+    // A land pass: announced by the native land display (land_pass), else found on the guest call chain (0x800471BC).
+    const bool land = land_explicit_ ? land_pass_active_ : layer_of_caller(c) == render::EffectLayer::Landscape;
+    if (!guest_pointer(world) || !land)
         return;
     edge_world_ = world;
     edge_camera_ = camera;
