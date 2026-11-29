@@ -213,6 +213,8 @@ public:
     NativeExpandJobs& expand_jobs() noexcept { return *native_expand_jobs_; }
     const NativeOne* native_one() const noexcept { return native_one_.get(); }
     const NativeRtGcnFs* native_rtgcnfs() const noexcept { return rtgcnfs_.get(); }
+    const NativeCriFileDevice* cri_file_device() const noexcept { return cri_file_device_.get(); }
+    const cri_io::Engine* cri_io_engine() const noexcept { return cri_io_engine_.get(); }
     const ds_asyncio::AsyncIo* async_io() const noexcept { return async_io_.get(); }
     // CRI's server threads as native calls at their events (docs/NATIVE_THREADS.md stage B).
     NativeCri& native_cri() noexcept { return *native_cri_; }
@@ -981,6 +983,9 @@ private:
     // The asyncio piece (ds_asyncio.h): the exists filter's C++ owner and the host prefetcher. After assets_: its worker
     // reads assets_ and is joined first.
     std::unique_ptr<ds_asyncio::AsyncIo> async_io_;
+    // The CRI file layer's I/O engine (cri_io.h; docs/io/io-cri). After assets_: its workers read assets_ and are joined
+    // first. The gcCi device (cri_file_device_, destroyed later) only keeps a pointer it no longer uses then.
+    std::unique_ptr<cri_io::Engine> cri_io_engine_;
     std::unique_ptr<GameplayScheduler> gameplay_scheduler_;
     bool boundary_stop_pending_ = false;
     StopReason boundary_stop_reason_ = StopReason::HostRequest;

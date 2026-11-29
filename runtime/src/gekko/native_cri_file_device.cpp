@@ -3,11 +3,14 @@
 
 #include "gekko/native_cri_file_device.h"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
 
 #include "gekko/asset_mount.h"
+#include "gekko/asset_providers.h"
 #include "gekko/cpu.h"
+#include "gekko/guest_memory.h"
 #include "gekko/native_file_api.h"
 #include "gekko/recomp.h"
 
@@ -108,7 +111,164 @@ bool call_guest(Cpu& c, u32 function, u32 r3, u32 r4, u32 r5) {
 
 s32 s(u32 v) noexcept { return static_cast<s32>(v); }
 
+// The index of a pool handle, or kHandles for an address that is not one.
+u32 index_of(u32 h) noexcept {
+    if (h < kPool || h >= kPool + kHandles * kHandleSize || (h - kPool) % kHandleSize != 0u) return kHandles;
+    return (h - kPool) / kHandleSize;
+}
+
+// A file the asset system serves, as the engine sees it: a range is made resident by asking the OS to read it ahead and
+// touching one byte per page (worker thread; host memory only).
+class AssetSource final : public cri_io::Source {
+public:
+    AssetSource(assets::ResourceManager& resources, assets::AssetId id, u64 size) noexcept
+        : resources_(resources), id_(id), size_(size) {}
+    u64 size() const noexcept override { return size_; }
+    u64 prefetch(u64 offset, u64 length, const std::atomic<bool>& stop) override {
+        constexpr u64 kPage = 0x1000u;
+        const assets::AssetHandle handle = resources_.acquire(id_);
+        if (!handle.valid() || handle.bytes().data == nullptr) return 0u;
+        const u64 have = handle.bytes().size;
+        if (offset >= have) return 0u;
+        if (length > have - offset) length = have - offset;
+        const u8* data = handle.bytes().data + offset;
+        assets::prefault_range(data, length);
+        volatile u8 sink = 0u;
+        for (u64 at = 0; at < length && !stop.load(std::memory_order_relaxed); at += kPage) sink = sink + data[at];
+        (void)sink;
+        return length;
+    }
+
+private:
+    assets::ResourceManager& resources_;
+    const assets::AssetId id_;
+    const u64 size_;
+};
+
 }  // namespace
+
+bool NativeCriFileDevice::afs_range(Cpu& c, u32 partition, u32 file, AfsRange& out) {
+    // 0x803C6348: 0 <= ptid < 0x100, a partition at 0x805B4804[ptid], 0 <= file < pt+8 (signed compares).
+    const s32 ptid = s(partition), index = s(file);
+    if (ptid < 0 || ptid >= 0x100) return false;
+    const u32 pt = c.mem_read32(kAfsPartitions + static_cast<u32>(ptid) * 4u);
+    if (pt == 0u) return false;
+    // (Not in the original: an observer must never fault where the original would only read later.)
+    if (!c.guest_memory().mapped(GcAddr(pt), 0x11Cu)) return false;
+    if (index < 0 || index >= s(c.mem_read32(pt + 0x8u))) return false;
+    if (!c.guest_memory().mapped(GcAddr(pt + 0x118u), 8u + static_cast<u32>(index + 1) * 4u)) return false;
+    // pt+0xF == 1: 32-bit start and sizes (+0x118, +0x11C...); else 16-bit (+0x118, +0x11A...). The sum is 32-bit.
+    u32 sum = 0u;
+    if (c.mem_read8(pt + 0xFu) == 1u) {
+        sum = c.mem_read32(pt + 0x118u);
+        for (s32 i = 0; i < index; ++i) sum += c.mem_read32(pt + 0x11Cu + static_cast<u32>(i) * 4u);
+        out.sectors = c.mem_read32(pt + 0x11Cu + static_cast<u32>(index) * 4u);
+    } else {
+        sum = c.mem_read16(pt + 0x118u);
+        for (s32 i = 0; i < index; ++i) sum += c.mem_read16(pt + 0x11Au + static_cast<u32>(i) * 2u);
+        out.sectors = c.mem_read16(pt + 0x11Au + static_cast<u32>(index) * 2u);
+    }
+    out.name.clear();
+    for (u32 i = 0u; i < 0x100u; ++i) {  // strncpy(dst, pt + 0x10, 0x100): up to the first NUL
+        const u8 ch = c.mem_read8(pt + 0x10u + i);
+        if (ch == 0u) break;
+        out.name.push_back(static_cast<char>(ch));
+    }
+    out.dir = c.mem_read32(pt + 0x110u);
+    out.sector = c.mem_read32(pt + 0x114u) + sum;
+    return true;
+}
+
+void NativeCriFileDevice::afs_start(Cpu& c, u32 partition, u32 file) {
+    ++stats_.afs_starts;
+    if (engine_ == nullptr || resources_ == nullptr) return;
+    AfsRange range;
+    if (!afs_range(c, partition, file, range) || range.name.empty() || range.sectors == 0u) {
+        ++stats_.afs_unresolved;
+        return;
+    }
+    // The path the device will open: the prefix, then the name with '\' as '/' (gcCi Open, below).
+    std::string path;
+    for (u32 i = 0u; i < kPrefixSize; ++i) {
+        const u8 ch = c.mem_read8(kPrefix + i);
+        if (ch == 0u) break;
+        path.push_back(static_cast<char>(ch));
+    }
+    path += range.name;
+    for (char& ch : path)
+        if (ch == '\\') ch = '/';
+    const assets::AssetNamespace& names = assets_.names();
+    const s32 entry = names.resolve(path);
+    if (entry < 0 || names.is_directory(static_cast<u32>(entry))) {
+        ++stats_.afs_unresolved;
+        return;
+    }
+    Archive& archive = archives_[static_cast<u32>(entry)];
+    if (archive.group == 0u) {
+        const assets::AssetId id = assets_.asset_of(static_cast<u32>(entry));
+        if (!id.valid()) {
+            archives_.erase(static_cast<u32>(entry));
+            ++stats_.afs_unresolved;
+            return;
+        }
+        archive.group = engine_->open_group();
+        archive.source = std::make_shared<AssetSource>(*resources_, id, names.entry(static_cast<u32>(entry)).size);
+    }
+    const u64 offset = static_cast<u64>(range.sector) * kDefaultSectorLength;
+    const u64 length = static_cast<u64>(range.sectors) * kDefaultSectorLength;
+    if (engine_->submit(archive.group, archive.source, offset, length, cri_io::Priority::Demand) != 0u)
+        ++stats_.afs_prefetches;
+}
+
+void NativeCriFileDevice::stream_open(u32 index, u32 entry) {
+    if (engine_ == nullptr || resources_ == nullptr || index >= kHandles) return;
+    stream_close(index);
+    const assets::AssetId id = assets_.asset_of(entry);
+    if (!id.valid()) return;
+    Stream& st = streams_[index];
+    st.group = engine_->open_group();
+    st.source = std::make_shared<AssetSource>(*resources_, id, assets_.names().entry(entry).size);
+    st.ahead = 0u;
+    st.entry = entry;
+    ++stats_.streams;
+    // The first window: CRI's first request at this file comes on a later server pass (ADXSTM opens, seeks and reads
+    // in separate passes), so it is wanted soon.
+    if (engine_->submit(st.group, st.source, 0u, kWindow, cri_io::Priority::Demand) != 0u) ++stats_.prefetch_requests;
+    st.ahead = kWindow;
+}
+
+void NativeCriFileDevice::stream_read(u32 index, u64 offset, u64 length) {
+    if (engine_ == nullptr || index >= kHandles) return;
+    Stream& st = streams_[index];
+    if (st.group == 0u) return;
+    cri_io::Coverage coverage = engine_->covered(st.group, offset, length);
+    if (coverage == cri_io::Coverage::None) {
+        // An archive entry (a voice line) made resident when ADXT_StartAfs named it.
+        if (const auto it = archives_.find(st.entry); it != archives_.end())
+            coverage = engine_->covered(it->second.group, offset, length);
+    }
+    switch (coverage) {
+        case cri_io::Coverage::Resident: ++stats_.handoff_resident; break;
+        case cri_io::Coverage::InFlight: ++stats_.handoff_in_flight; break;
+        case cri_io::Coverage::Queued: ++stats_.handoff_queued; break;
+        case cri_io::Coverage::None: ++stats_.handoff_cold; break;
+    }
+    // The next window, once this read has used more than half of what was asked for; a jump (a seek) restarts there.
+    const u64 end = offset + length;
+    if (end > st.ahead || offset + 2u * kWindow < st.ahead) st.ahead = end;
+    if (end + kWindow / 2u >= st.ahead) {
+        if (engine_->submit(st.group, st.source, st.ahead, kWindow, cri_io::Priority::ReadAhead) != 0u)
+            ++stats_.prefetch_requests;
+        st.ahead += kWindow;
+    }
+}
+
+void NativeCriFileDevice::stream_close(u32 index) {
+    if (index >= kHandles) return;
+    Stream& st = streams_[index];
+    if (st.group != 0u && engine_ != nullptr) stats_.prefetch_cancelled += engine_->cancel_group(st.group);
+    st = Stream{};
+}
 
 const NativeCriFileDevice::Address* NativeCriFileDevice::addresses(std::size_t& count) noexcept {
     count = sizeof(kAddresses) / sizeof(kAddresses[0]);
@@ -146,7 +306,7 @@ void NativeCriFileDevice::install() {
             if (ch == '\\') ch = '/';
         return true;
     };
-    const auto file_of = [this](const std::string& path, u32& token, u32& length) {
+    const auto file_of = [this](const std::string& path, u32& token, u32& length, u32* entry_out = nullptr) {
         const assets::AssetNamespace& names = assets_.names();
         const s32 entry = names.resolve(path);
         if (entry < 0 || names.is_directory(static_cast<u32>(entry))) return false;
@@ -154,6 +314,7 @@ void NativeCriFileDevice::install() {
         if (size > 0xFFFFFFFFull) return false;
         token = assets_.token_of(static_cast<u32>(entry));
         length = static_cast<u32>(size);
+        if (entry_out != nullptr) *entry_out = static_cast<u32>(entry);
         return true;
     };
     // The server's completion of one reading handle (the read itself was delivered when it was requested).
@@ -192,6 +353,29 @@ void NativeCriFileDevice::install() {
         c.mem_write8(kDeviceState, kIdle);
         return true;
     };
+
+    // ADXF on the engine: ADXT_StartAfs(handle, partition, file) 0x803C3E40 names an AFS entry a pass or more before the
+    // stream opens and reads it; its range (from ADXF's partition table, read-only) is made resident then. An observer:
+    // it changes nothing and always lets the original (or the handler already installed there) run.
+    {
+        constexpr u32 kAdxtStartAfs = 0x803C3E40u;
+        Cpu::HleHandler previous;
+        std::string previous_name;
+        for (const auto& entry : cpu.hle_entries()) {
+            if (entry.address == kAdxtStartAfs) {
+                previous = entry.handler;
+                previous_name = entry.name;
+            }
+        }
+        cpu.install_hle(
+            kAdxtStartAfs,
+            [this, previous](Cpu& c) {
+                if (c.gpr[3] != 0u) afs_start(c, c.gpr[4], c.gpr[5]);
+                return previous ? previous(c) : false;
+            },
+            previous ? "CRI I/O engine: AFS entry prefetch + " + previous_name
+                     : std::string("CRI I/O engine: AFS entry prefetch (ADXT_StartAfs observer)"));
+    }
 
     own(kGetInterface, "GetInterface", [](Cpu& c) {
         for (u32 i = 0u; i < kPrefixSize; ++i) c.mem_write8(kPrefix + i, 0u);
@@ -243,8 +427,8 @@ void NativeCriFileDevice::install() {
         std::string path;
         if (!path_of(c, name, path)) return;
         ++stats_.opens;
-        u32 token = 0u, length = 0u;
-        if (!file_of(path, token, length)) {
+        u32 token = 0u, length = 0u, entry = 0u;
+        if (!file_of(path, token, length, &entry)) {
             ++stats_.open_misses;
             std::printf("CRI file device: '%s' was not found under /.\n", path.c_str());
             if (!report(c, mOpenFailed, 0u)) return;
@@ -265,12 +449,14 @@ void NativeCriFileDevice::install() {
         c.mem_write8(h + hState, kIdle);
         c.mem_write8(h + hUsed, 1u);
         c.gpr[3] = h;
+        stream_open(index_of(h), entry);
     });
-    own(kClose, "Close", [cancel](Cpu& c) {
+    own(kClose, "Close", [this, cancel](Cpu& c) {
         const u32 h = c.gpr[3];
         if (h == 0u) return;
         if (!cancel(c, h)) return;
         for (u32 i = 0u; i < kHandleSize; i += 4u) c.mem_write32(h + i, 0u);
+        stream_close(index_of(h));
     });
     own(kSeek, "Seek", [report](Cpu& c) {
         const u32 h = c.gpr[3], whence = c.gpr[5];
@@ -354,7 +540,15 @@ void NativeCriFileDevice::install() {
             c.gpr[3] = 0u;  // DVDReadPrio of nothing returned 0 bytes, which the original took as a failure
             return;
         }
-        if (!files_.device_read(c, c.mem_read32(h + hToken) + static_cast<u32>(offset), buffer, aligned)) {
+        stream_read(index_of(h), static_cast<u32>(offset), aligned);
+        const auto copy_started = std::chrono::steady_clock::now();
+        const bool delivered = files_.device_read(c, c.mem_read32(h + hToken) + static_cast<u32>(offset), buffer, aligned);
+        const u64 copy_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 std::chrono::steady_clock::now() - copy_started)
+                                                 .count());
+        stats_.handoff_ns += copy_ns;
+        if (copy_ns > stats_.handoff_ns_max) stats_.handoff_ns_max = copy_ns;
+        if (!delivered) {
             std::string why = "a read of " + std::to_string(aligned) + " bytes at " + std::to_string(offset) +
                               " could not be delivered";
             stop(c, why);

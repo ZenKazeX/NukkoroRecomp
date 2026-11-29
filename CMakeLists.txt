@@ -1033,6 +1033,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/prs_ahead.cpp
     runtime/src/gekko/native_directory_scan.cpp
     runtime/src/gekko/native_cri_file_device.cpp
+    runtime/src/gekko/cri_io.cpp  # the CRI file layer's I/O engine seam (docs/io/io-cri/)
     runtime/src/gekko/native_rtgcnfs.cpp
     runtime/src/gekko/ds_asyncio.cpp  # distance + streaming rewrite, piece asyncio (docs/distance-streaming/asyncio/)
     runtime/src/gekko/native_jobs.cpp
@@ -3671,6 +3672,25 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME native_cri_file_device_tests COMMAND native_cri_file_device_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_cri_file_device_tests PROPERTIES TIMEOUT 300 LABELS "reference;native-runtime")
+        # io-cri (docs/io/io-cri/): the CRI file layer's I/O engine seam, host-only (64-bit ranges, priorities,
+        # cancellation, coverage, budget, concurrency, shutdown).
+        add_executable(cri_io_tests runtime/tests/cri_io_tests.cpp)
+        target_link_libraries(cri_io_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(cri_io_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET cri_io_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME cri_io_tests COMMAND cri_io_tests)
+        set_tests_properties(cri_io_tests PROPERTIES TIMEOUT 300 LABELS "native-runtime")
+        # io-cri: ADXF's AFS entry range as the engine reads it, against the original adxf_GetFnameRangeEx 0x803C6348.
+        add_executable(native_cri_afs_tests runtime/tests/native_cri_afs_tests.cpp)
+        target_link_libraries(native_cri_afs_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(native_cri_afs_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET native_cri_afs_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME native_cri_afs_tests COMMAND native_cri_afs_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(native_cri_afs_tests PROPERTIES TIMEOUT 300 LABELS "reference;native-runtime")
         # Disc cut 4: RenderWare's RtGCNFS native, against its original words in the reference interpreter.
         add_executable(native_rtgcnfs_tests runtime/tests/native_rtgcnfs_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
         target_link_libraries(native_rtgcnfs_tests PRIVATE shadow_runtime_reference)

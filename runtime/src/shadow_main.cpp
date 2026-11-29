@@ -8948,6 +8948,28 @@ int run(Options options) {
                       << st.prefetch.pages << " pages (failed " << st.prefetch.failed << ") in "
                       << st.prefetch.worker_ns / 1000000u << " ms of worker time\n";
         }
+        if (const gekko::NativeCriFileDevice* device = system.cri_file_device()) {
+            const auto& st = device->stats();
+            std::cout << "CRI file device (gcCi): opens " << st.opens << " (missing " << st.open_misses << "), reads "
+                      << st.requests << " / " << st.bytes << " bytes, completions " << st.completions << ", stops "
+                      << st.stops << "; I/O engine "
+                      << (system.cri_io_engine() != nullptr ? "on (default)" : "off (SHADOW_CRI_IO=0)") << ": streams "
+                      << st.streams << ", requests " << st.prefetch_requests << " (cancelled at close "
+                      << st.prefetch_cancelled << "), hand-offs resident " << st.handoff_resident << " / in flight "
+                      << st.handoff_in_flight << " / queued " << st.handoff_queued << " / cold " << st.handoff_cold
+                      << ", hand-off copies " << st.handoff_ns / 1000u << " us (longest " << st.handoff_ns_max / 1000u
+                      << " us); AFS entries started " << st.afs_starts << " (made resident " << st.afs_prefetches
+                      << ", unresolved " << st.afs_unresolved << ")";
+            if (const gekko::cri_io::Engine* engine = system.cri_io_engine()) {
+                const gekko::cri_io::Stats es = engine->stats();
+                std::cout << "; engine " << gekko::cri_io::Engine::backend() << ", " << engine->workers()
+                          << " workers, submitted " << es.submitted << " (coalesced "
+                          << es.coalesced << ", over budget " << es.refused_budget << "), completed " << es.completed
+                          << ", " << es.bytes_resident << " bytes resident in " << es.worker_ns / 1000000u
+                          << " ms of worker time, longest queue wait " << es.queue_ns_max / 1000u << " us";
+            }
+            std::cout << '\n';
+        }
         {
             const auto& cri = system.native_cri().stats();
             std::cout << "native CRI: " << (system.native_cri().enabled() ? "on (default)" : "off (SHADOW_NATIVE_CRI=0)")
