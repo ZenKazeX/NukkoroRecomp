@@ -14,6 +14,8 @@
 #include "gekko/native_gx_texobj.h"
 #include "gekko/native_shoe_jets.h"
 #include "far_world/entity_range.h"
+#include "far_world/far_edge.h"
+#include "far_world/far_world.h"
 #include "gekko/native_rw_alloc.h"
 #include "gekko/native_driver_callbacks.h"
 #include "gekko/menu_backgrounds.h"
@@ -1247,6 +1249,12 @@ bool System::native_frustum_test(Cpu& cpu) {
         case camera::Visibility::Outside:
             result = 0u;
             ++native_visibility_stats_.outside;
+            // Far World W-E (far_world/far_edge.h): the verdict the guest gets stays this one; what it drops is drawn
+            // by the host when its own view (to the horizon) holds it. r31 is the sector loop's atomic (0x804603E0
+            // keeps it there across the call); the sphere it passed is that atomic's world sphere (+0x2C).
+            if (gekko::far_world::enabled() && ::far_world::edge_active())
+                ::far_world::edge_rejected(cpu, cpu.lr, sphere == cpu.gpr[31] + 0x2Cu ? cpu.gpr[31] : 0u,
+                                           ::far_world::Vec3{s.x, s.y, s.z}, s.radius);
             break;
         case camera::Visibility::Intersecting:
             result = 1u;

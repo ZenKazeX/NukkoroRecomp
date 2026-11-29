@@ -190,6 +190,10 @@ u32 RwDriver::camera_begin(Cpu& c, u32 camera) {
     if (!frame_open_)
         sample_event_framing(c);  // the frame's views are shown as the game's state is when it starts drawing
     current_camera_ = camera;
+    if (edge_on_) {  // Far World W-E: a new bracket has no host view and no land pass until far_edge_begin says so
+        edge_view_valid_ = false;
+        edge_pending_ = false;
+    }
     const u32 raster = c.mem_read32(camera + layout::kCameraFrameBuffer);
     last_bracket_type_ = raster != 0u ? (c.mem_read8(raster + layout::kRasterType) & 7u) : 0xFEu;
     View* view = view_for(c, camera);
@@ -208,6 +212,8 @@ u32 RwDriver::camera_begin(Cpu& c, u32 camera) {
         e5_refresh(c);
     if (far_world_)
         far_world_view(c, camera);
+    if (edge_on_)
+        far_edge_begin(c, camera);
     return 1u;
 }
 
@@ -234,16 +240,16 @@ bool guest_pointer(u32 address) {
 void RwDriver::far_world_view(Cpu& c, u32 camera) {
     if (camera != c.mem_read32(layout::kInStageCameraHolder) || bracket_camera_.parallel)
         return;
-    far_world::StageExtent extent;
+    ::far_world::StageExtent extent;
     const u32 manager = c.mem_read32(kBlockManageRegistry);
     const u32 bdt = guest_pointer(manager) ? c.mem_read32(manager + kBlockManageBdt) : 0u;
     if (guest_pointer(bdt)) {
         const u32 count = std::min(c.mem_read32(bdt + kBdtCount), kBdtMaxRecords);
         for (u32 i = 0; i < count; ++i) {
             const u32 record = bdt + kBdtRecords + i * kBdtRecordSize;
-            const far_world::Vec3 lo{read_f32(c, record + kBdtMin), read_f32(c, record + kBdtMin + 4u),
+            const ::far_world::Vec3 lo{read_f32(c, record + kBdtMin), read_f32(c, record + kBdtMin + 4u),
                                      read_f32(c, record + kBdtMin + 8u)};
-            const far_world::Vec3 hi{read_f32(c, record + kBdtMax), read_f32(c, record + kBdtMax + 4u),
+            const ::far_world::Vec3 hi{read_f32(c, record + kBdtMax), read_f32(c, record + kBdtMax + 4u),
                                      read_f32(c, record + kBdtMax + 8u)};
             if (!std::isfinite(lo.x + lo.y + lo.z + hi.x + hi.y + hi.z))
                 continue;
@@ -257,9 +263,9 @@ void RwDriver::far_world_view(Cpu& c, u32 camera) {
             }
         }
     }
-    far_world::set_stage_extent(extent);
+    ::far_world::set_stage_extent(extent);
     const render::Camera& cam = bracket_camera_;
-    far_world::HostView v;
+    ::far_world::HostView v;
     v.valid = true;
     v.frame = stats_.frames;
     v.right = {cam.frame.m[0][0], cam.frame.m[1][0], cam.frame.m[2][0]};
@@ -277,10 +283,12 @@ void RwDriver::far_world_view(Cpu& c, u32 camera) {
     v.window_y = window.y;
     v.near_plane = cam.near_plane;
     v.guest_far = cam.far_plane;
-    v.horizon = far_world::horizon_of(extent, v.eye, cam.far_plane);
-    v.pixels_high = static_cast<float>(far_world::output_pixels_high()) * share_h;
-    far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
+    v.horizon = ::far_world::horizon_of(extent, v.eye, cam.far_plane);
+    v.pixels_high = static_cast<float>(::far_world::output_pixels_high()) * share_h;
+    ::far_world::publish_view(static_cast<unsigned>(bracket_view_), v);
     haze_horizon_ = v.horizon;
+    edge_view_ = v;  // Far World W-E (far_edge.cpp): this bracket's view
+    edge_view_valid_ = true;
 }
 
 bool RwDriver::ensure_pass() {
@@ -306,6 +314,11 @@ bool RwDriver::ensure_pass() {
 }
 
 u32 RwDriver::camera_end(Cpu& c, u32 camera) {
+    if (edge_on_) {  // Far World W-E: a land pass that drew nothing of its own still gets its extra sectors
+        if (edge_pending_)
+            far_edge_flush(c);
+        edge_view_valid_ = false;
+    }
     // The in-stage camera's bracket is ending: the far-object proxies join its pass.
     if (camera != 0u && camera == c.mem_read32(layout::kInStageCameraHolder))
         draw_far_proxies(c);
