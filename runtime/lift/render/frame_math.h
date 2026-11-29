@@ -189,6 +189,12 @@ inline Mat4 projection_of(const Camera& camera, float view_aspect, float canvas_
         p.m[2][2] = -1.0f / (f - n);
         p.m[2][3] = f / (f - n);
         p.m[3][3] = 1.0f;
+    } else if (std::isinf(f)) {
+        // Far World: no far plane. The limit of the mapping below as f grows: depth = n / z, 1 at the near plane,
+        // towards 0 at any distance - the float depth buffer keeps its relative precision everywhere.
+        p.m[2][2] = 0.0f;
+        p.m[2][3] = n;
+        p.m[3][2] = 1.0f;
     } else {
         p.m[2][2] = -n / (f - n);
         p.m[2][3] = n * f / (f - n);
@@ -285,6 +291,26 @@ inline std::array<std::array<float, 4>, 2> canvas_image_rows(const Mat4& placeme
     // Clip x = m00 x + m03 -> fraction (clip + 1) / 2; clip y = m11 y + m13 -> fraction (1 - clip) / 2.
     return {{{0.5f * placement.m[0][0], 0.0f, 0.5f * (placement.m[0][3] + 1.0f), 0.0f},
              {0.0f, -0.5f * placement.m[1][1], 0.5f * (1.0f - placement.m[1][3]), 0.0f}}};
+}
+
+// Far World: a canvas draw's depth on a view drawn with an infinite far plane. A canvas z is the game's screen depth
+// on its own camera (near n, far f): z = f (1 - n / d) / (f - n) at eye depth d; the infinite mapping stores n / d,
+// which is 1 - z (f - n) / f. So the canvas depth row is scaled by (f - n) / f; 1 (unchanged) without Far World.
+inline float canvas_depth_scale(bool far_world, float near_plane, float far_plane) {
+    if (!far_world || !(far_plane > near_plane) || std::isinf(far_plane))
+        return 1.0f;
+    return (far_plane - near_plane) / far_plane;
+}
+
+// The shaders' fog word (fog_enabled in shaders/*.hlsl) of a draw fogged as `fog` says and blended into its target
+// with destination factor `dst`: 0 no fog; 1 GX linear fog (kFogGx); 2 the capped fog toward the fog colour, its
+// share scaled by the colour's alpha byte; 3 the same toward black (an additive draw: destination factor One).
+inline std::uint32_t fog_word(const Recipe& fog, Blend dst) {
+    if (!fog.fog)
+        return 0u;
+    if (fog.fog_mode == kFogGx)
+        return 1u;
+    return dst == Blend::One ? 3u : 2u;
 }
 
 // RGBA8 with R in the lowest byte, as the shaders unpack it.

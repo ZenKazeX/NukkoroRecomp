@@ -63,7 +63,14 @@ struct Recipe {
     float fog_end = 1.0f;
     Float4 fog_colour{0, 0, 0, 1};
     float alpha_cutoff = 0.0f;  // a texel at or below this alpha is not drawn; 0 = everything is drawn
+    // How the fog is applied (frame_math.h fog_word). kFogGx: GX's linear fog toward fog_colour (the original; the
+    // only mode without Far World / erratum E5). kFogCapped: the fog share is scaled by fog_colour.w (E5: 1; the Far
+    // World haze: its cap), and a draw whose destination factor is One fogs toward black (it scales what it adds)
+    // instead of adding the fog colour (docs/far-world/WC_NOTES.md).
+    std::uint8_t fog_mode = 0;
 };
+inline constexpr std::uint8_t kFogGx = 0;
+inline constexpr std::uint8_t kFogCapped = 1;
 
 struct Sampler {
     Filter filter = Filter::Anisotropic;
@@ -351,6 +358,10 @@ struct FramePacket {
     // The aspect of the box the views are shown in, centred in the output with black outside it; 0: the whole output.
     // An in-engine cutscene keeps the 4:3 it was composed for.
     float content_aspect = 0.0f;
+    // Far World (--far-world, docs/far-world/WC_NOTES.md): perspective passes are drawn with an infinite far plane
+    // (reverse-Z depth = near / z, frame_math.h projection_of) and canvas depths are mapped to match. False: the
+    // guest camera's far plane, as the original.
+    bool far_world = false;
     std::vector<ViewRecord> views;
     std::vector<LightSet> light_sets;
     std::vector<PassRecord> passes;

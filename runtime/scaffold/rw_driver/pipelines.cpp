@@ -226,6 +226,8 @@ render::Recipe RwDriver::layer_recipe(Cpu& c, s32 layer, float* cutoff) const {
         r.fog_start = level_fog_start_;
         r.fog_end = level_fog_end_;
     }
+    if (fog_e5_)
+        far_fog(r);  // Far World / E5 (render_states.cpp): after the layer's own blend and fog
     return r;
 }
 

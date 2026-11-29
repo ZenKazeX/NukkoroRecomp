@@ -88,9 +88,16 @@ GLARE_TILES_ENTRY float4 PSParticle(ParticlePixel i) : SV_Target
         discard;
     if (fog_enabled != 0)
     {
-        precise const float3 fog =
+        precise float3 fog =
             float3(fog_colour & 0xFF, (fog_colour >> 8) & 0xFF, (fog_colour >> 16) & 0xFF) / 255.0;
-        precise const float f = saturate((i.depth - fog_start) / max(fog_end - fog_start, 1e-6));
+        precise float f = saturate((i.depth - fog_start) / max(fog_end - fog_start, 1e-6));
+        // Far World / erratum E5 (frame_math.h fog_word): 2 = capped share, 3 = capped, toward black (additive).
+        if (fog_enabled >= 2)
+        {
+            f = f * (float(fog_colour >> 24) / 255.0);
+            if (fog_enabled == 3)
+                fog = float3(0.0, 0.0, 0.0);
+        }
         result.rgb = lerp(result.rgb, fog, f);
     }
     mark_glare_tile(i.position);

@@ -1009,6 +1009,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_one.cpp
     runtime/src/gekko/native_cri.cpp
     runtime/src/gekko/game_errata.cpp
+    runtime/src/far_world/far_render.cpp  # Far World W-C: host render distance + culling API (docs/far-world/WC_NOTES.md)
+    runtime/src/far_world/haze.cpp        # Far World W-C: erratum E5 fog evaluation + haze planes
     runtime/src/gekko/native_message_system.cpp
     runtime/src/gekko/native_dialogue_voice.cpp
     runtime/src/gekko/native_message_voice_owner.cpp

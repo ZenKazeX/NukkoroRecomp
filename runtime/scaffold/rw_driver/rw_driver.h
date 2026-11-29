@@ -27,6 +27,8 @@
 #include "gekko/hud_listener.h"
 #include "gekko/appear_fade.h"
 #include "far_objects.h"
+#include "far_world/far_render.h"
+#include "far_world/haze.h"
 #include "material_probe.h"
 #include "ui/hud_layout.h"
 #include "game/rw_api.h"
@@ -313,6 +315,16 @@ public:
     // Diagnostics: GEKKO_MATERIAL_PROBE (material_probe.h).
     MaterialProbe& material_probe() noexcept { return material_probe_; }
     void set_far_pixel_height(float pixels) noexcept { far_pixel_height_ = pixels; }
+    // Far World (docs/far-world/WC_NOTES.md): `far_world` the host render distance and the haze (render_states.cpp
+    // far_fog, frames.cpp far_world_view); `e5` erratum E5's fog evaluation (far_world/haze.h; on with Far World unless
+    // SHADOW_ERRATA_E5=0, or alone with SHADOW_ERRATA_E5=1). Before the game runs. Both off: nothing of this runs.
+    void set_far_world(bool far_world, bool e5) noexcept {
+        far_world_ = far_world;
+        e5_on_ = e5;
+        fog_e5_ = e5 || far_world;  // far_fog runs: E5's colour / end, and / or the haze
+    }
+    bool far_world_on() const noexcept { return far_world_; }
+    const far_world::FogErratum& fog_erratum() const noexcept { return e5_; }
 
     // ---- render states (render_states.cpp) ----
     u32 render_state_set(Cpu& c, u32 state, u32 value);
@@ -597,6 +609,16 @@ private:
 
     // FOGCOLOR / FOGTYPE: GX fog armed with the current camera's planes.
     void rearm_fog(Cpu& c);
+    // Far World / E5 (render_states.cpp): one TFogSet run past its gates, from the FOGCOLOR read-back at 0x8016A9B4
+    // (its only caller; r23 = the task, sp + 0x10 = the 24 active-entry flags of 0x8016A788); the fog of a recipe
+    // replaced by E5's colour / end and, with Far World, the haze's planes and cap; whether E5's state belongs to the
+    // stage now running.
+    void e5_step(Cpu& c);
+    void far_fog(shadow::render::Recipe& r) const;
+    void e5_refresh(Cpu& c);
+    // Far World (frames.cpp): at the in-stage camera's bracket, the stage's extent, the horizon and the host view
+    // (far_world/far_render.h publish_view).
+    void far_world_view(Cpu& c, u32 camera);
     // An Im2D primitive (`indices` 0: the vertices in order) on the current view's canvas; `anchor` (null: the 2D
     // layout policy decides) places it. `native_vertices`: the vertices as values, made by a game owner (NE-RW1)
     // instead of read at `vertices`.
@@ -695,6 +717,19 @@ private:
     // The last frame a FOGCOLOR / FOGTYPE change re-armed GX fog inside a CameraRender level, and its planes.
     u64 level_fog_frame_ = ~u64{0};
     float level_fog_start_ = 0.0f, level_fog_end_ = 1.0f;
+    // Far World / E5 (set_far_world). e5_task_: the TFogSet whose runs E5 follows; e5_stage_: the stage id it ran in;
+    // e5_valid_: that task is still the live one of the running stage (e5_refresh); e5_fog_start_: the camera's fog
+    // start at its last run; haze_horizon_: the horizon at the in-stage camera's last bracket (0: none yet).
+    bool far_world_ = false;
+    bool fog_e5_ = false;
+    bool e5_on_ = false;
+    far_world::FogErratum e5_;
+    u32 e5_task_ = 0;
+    u32 e5_stage_ = ~0u;
+    bool e5_valid_ = false;
+    float e5_fog_start_ = 0.0f;
+    float haze_horizon_ = 0.0f;
+    u64 e5_logged_task_ = 0;
     // Measuring (SHADOW_FAR_VALIDATE): the lights each geometry the game drew this frame got, against the proxies'.
     struct GameLights {
         shadow::render::LightSet set;

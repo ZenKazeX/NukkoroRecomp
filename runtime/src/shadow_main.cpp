@@ -863,6 +863,9 @@ struct Options {
     // authored range; 8 = wherever the object still covers a pixel.
     float draw_distance = 1.0f;  // the original until the far-object proxies leave alpha (user 2026-10-30)
     bool draw_distance_explicit = false;  // given on the command line: display.cfg's draw_distance does not apply
+    // Far World (docs/far-world/WC_NOTES.md): no GameCube far-plane limit in the host renderer, the fog as thin haze
+    // (erratum E5) and the event far-plane erratum E6. Off: the original game, bit for bit.
+    bool far_world = false;
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): layers off, a soloed layer, a solo
     // without the world. A viewing tool: the game runs the same, only what is drawn changes. F6 in the window too.
     std::string effects_off;
@@ -1496,6 +1499,7 @@ void print_usage() {
                  "                            magnify the guest raster in the fitted output\n"
                  "  --aspect <ratio>          Screen ratio: auto, W:H (4:3, 16:9, 32:10, 64:27, ...) or a number\n"
                  "  --draw-distance <scale>   Object draw distance: 1 (the original) to 8 (to a pixel); default 1\n"
+                 "  --far-world               Far World: no far-plane limit, the fog as thin haze (default off)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
                  "                            --list-effect-layers)\n"
@@ -3342,6 +3346,7 @@ int run(Options options) {
         // The 2D identity hooks' announcements lay the game's 2D out for the real output (R2_DRIVER.md 4.8).
         system.set_hud_listener(lifted_render.hud_listener());
         lifted_render.set_draw_distance(options.draw_distance);
+        lifted_render.set_far_world(options.far_world);
         {
             std::string layer_error;
             if (!lifted_render.set_effect_layers(options.effects_off, options.effects_solo, options.effects_isolate,
@@ -3464,6 +3469,8 @@ int run(Options options) {
     }
 #endif
     system.start();
+    if (options.far_world && system.install_far_world_errata())
+        std::cerr << "[far-world] erratum E6 installed (event script far planes)\n";
     // The generated code has no original body for a native owner: every one
     // must be installed before recompiled code runs.
     if (options.recompiled && gekko::recomp::kFunctionCount != 0) {
@@ -9707,6 +9714,10 @@ Options parse_options(int argc, char** argv) {
         }
         if (argument == "--effects-isolate") {
             options.effects_isolate = true;
+            continue;
+        }
+        if (argument == "--far-world") {
+            options.far_world = true;
             continue;
         }
         if (argument == "--draw-distance" && index + 1 < argc) {
