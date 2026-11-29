@@ -245,6 +245,45 @@ validation records the same one-pixel, one-level flake on an unchanged executabl
 screenshot hash differed once"). The final ON gate (`S\gate\final_on\result.json`) gives the same result as 4.2: 11 of
 12, only the screenshot hash differs (83d3615b893d, the same as the 13e9a3e ON run).
 
+### 4.8 Merged with W-B and W-C (`rewrite/far-world` a61a790, merge commit 3c46a28)
+
+Before merging, the branch's line endings were restored to the repository's (LF; `gameplay_scheduler.cpp` CRLF as
+it was): the earlier commits had rewritten whole files with CRLF (commit "restore the repository's line endings").
+
+Conflicts (5 files; CMakeLists.txt merged cleanly once the endings matched) and their resolution:
+- `shadow_main.cpp`: ONE `far_world` option member and ONE `--far-world` parse (the integration's) and ONE help entry
+  drive all three parts: `gekko::far_world::g_enabled` (W-B, set before System::start), `LiftedRender::set_far_world`
+  (W-C: reverse-Z, horizon, haze, E5 / E6 errata) and `LiftedRender::set_far_world_cache` (this cache; renamed from
+  W-A's `set_far_world` so the two are distinct). `--far-world-budget-mb` / `--far-world-workers` kept.
+- `lifted_render.h/.cpp`, `rw_driver.h`, `frames.cpp`: both sides kept. `RwDriver::set_far_world_cache` likewise.
+  The far_world names are qualified `::far_world::` where `gekko::far_world` (W-B's switch header) is visible -
+  including two W-C calls in `lifted_render.cpp` that did not compile in that translation unit after the merge.
+- The cache's view test is W-C's `far_world::classify_sphere` on the bracket's published host view (frustum, horizon,
+  one-pixel diameter); without a view of this frame the cache's own test remains.
+- Cached blocks take W-C's infinite reverse-Z (the pass camera) and its haze through `layer_recipe()` (4.6).
+- New diagnostic `SHADOW_FAR_WORLD_CACHE=0`: Far World without the cache (A/B of the cache alone).
+
+Results on the merged executable (`S\exeMerge.exe`, md5 fb9c6d5e):
+
+| Check | Result | Where |
+|---|---|---|
+| Gate, Far World OFF | **PASS, 12 of 12** | `S\gate\merge_off\result.json` |
+| Westopolis ON state | 81e84c534c31 with the cache and without it (`SHADOW_FAR_WORLD_CACHE=0`) = W-B's separate ON runs (WB_NOTES "determinism") | `S\merge_on\runs.log` |
+| GUN Fortress (pause-restart tape, start area) ON state | 527c3d09ed8f with and without the cache (OFF 926bc8af0649) | same |
+| W-B rule check, Westopolis OFF vs ON traces | PASS: R1 0 of 30 gated events before orig_seen, R2 204 / 204 and 98 / 98, R3 0; runtime "gated events before orig_seen 0" - the same figures as W-B's own runs | `S\merge_on\rule.json` |
+| Cache telemetry ON | Westopolis 23/23 blocks, 7.45 MiB peak, 0 failures; GUN Fortress 30/30 blocks, 6.14 MiB peak, 9,232 collision triangles, 0 failures | `S\merge_on\west-on\stdout.log`, `gf-on\stdout.log` |
+| Screenshots | `S\merge_on\{west-on, west-on-nocache, gf-on, gf-on-nocache, gf-off, gf-on-xray}\png`; HUD line in `west-on`, `gf-on` | |
+
+The cache changes no state with the merged Far World either. In the pictures, with W-C's haze, the cache's
+contribution is again only the HUD line at the sampled frames: the GUN Fortress tape's start area is the hangar
+(x-ray: one cached block layer drawn, hidden), Westopolis as in 4.4. Speed of the merged build was not measured.
+
+**W-B's ground rule and `active_collision()`:** not wired. W-B spawns a far enemy only where the game's own block is
+resident because the enemy's movement and fall use the GAME's collision queries, which (by decision 4) see only the
+game's block set. Pointing `grounded()` at the cache's collision would let enemies spawn where the game has no ground
+and they would fall - the failure W-B's rule fixed. Using the cache's collision needs the far enemies' own collision
+queries routed to `active_collision()` (a W-B change in the entity code), not a change of the spawn test; left open.
+
 ## 5. Where the architecture was changed, and why
 
 - **"Read through the native ONE layer (GEKKO_NATIVE_ONE)"**: that layer is the native owners of the guest's ONE
