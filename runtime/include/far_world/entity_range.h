@@ -49,6 +49,7 @@ struct Stats {
     u64 near_spawns = 0;          // spawns the original range admitted
     u64 orig_seen = 0;            // far lives that reached the original spawn condition
     u64 far_leaves = 0;           // leave tests answered "out" by the far range
+    u64 ungrounded_leaves = 0;    // ... of them because the enemy's landscape block was no longer resident
     u64 registry_deferred = 0;    // enemy registry registrations held until orig_seen
     u64 registry_made = 0;        // ... and made at orig_seen
     u64 start_deferred = 0;       // lock-on / damage registrations (0x801A9088) held until orig_seen

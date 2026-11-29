@@ -1,6 +1,6 @@
 """Far World W-B rule check: compares a Far World ON trace with the original (OFF) trace of the same tape.
 
-Both traces are written by the runtime when SHADOW_FAR_WORLD_TRACE names a file (far_world/entity_range.cpp):
+Frames below are layout-pass indices (the n-th pass of the run). Both traces are written by the runtime when SHADOW_FAR_WORLD_TRACE names a file (far_world/entity_range.cpp):
 JSON lines with "e" = stage | eye | spawn | orig | reg | start | group | leave | holder | held_id_lookup.
 
   rule_check.py <off-trace.jsonl> <on-trace.jsonl> [--report out.json]
@@ -26,29 +26,34 @@ from collections import defaultdict
 
 
 def load(path):
+    """The events, each with "n": the index of the layout pass it belongs to (the game's frame counter "f" is
+    restored at a checkpoint restart, so it is not monotonic; the pass index is)."""
     events = []
+    n = -1
     with open(path, encoding="utf-8") as stream:
         for line in stream:
             line = line.strip()
-            if line:
-                events.append(json.loads(line))
+            if not line:
+                continue
+            e = json.loads(line)
+            if e["e"] == "eye":
+                n += 1
+            e["gf"] = e.get("f")
+            e["f"] = n
+            events.append(e)
     return events
 
 
 def eyes(events):
-    out = {}
-    for e in events:
-        if e["e"] == "eye":
-            out.setdefault(e["f"], e["p"])
-    return out
+    return {e["f"]: e["p"] for e in events if e["e"] == "eye"}
 
 
 def divergence(off_eyes, on_eyes):
-    for f in sorted(set(off_eyes) & set(on_eyes)):
+    common = sorted(set(off_eyes) & set(on_eyes))
+    for f in common:
         a, b = off_eyes[f], on_eyes[f]
         if any(abs(x - y) > 1e-3 for x, y in zip(a, b)):
             return f
-    common = sorted(set(off_eyes) & set(on_eyes))
     return (common[-1] + 1) if common else 0
 
 
@@ -142,9 +147,10 @@ def main():
             if l["far"]:
                 far_by_class[l["cls"]] += 1
     report = {
-        "divergence_frame": div,
-        "off_last_eye_frame": max(eyes(off)) if eyes(off) else None,
-        "on_last_eye_frame": max(eyes(on)) if eyes(on) else None,
+        "divergence_pass": div,
+        "divergence_game_frame": next((e["gf"] for e in on if e["e"] == "eye" and e["f"] == div), None),
+        "off_passes": max(eyes(off)) if eyes(off) else None,
+        "on_passes": max(eyes(on)) if eyes(on) else None,
         "far_lives": far_lives,
         "far_lives_by_class": dict(sorted(far_by_class.items())),
         "R1_gated_events_checked": r1_checked,

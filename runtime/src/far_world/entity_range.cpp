@@ -59,6 +59,12 @@ constexpr u32 kPassLink = 0x800CAC0Cu;  // liveness-roots: value-only
 // ---- data ---------------------------------------------------------------------------------------------------------
 constexpr u32 kFrameCounter = 0x8057E7F0u;    // the game's frame counter
 constexpr u32 kGuestBase = 0x80000000u;
+// The landscape blocks (RE area 03, 4.1): TBlockManage* (data word), its BDT (+0x34: count +0x40, 0x20-byte records
+// from +0x44 = {s32 block, f32 min[3], f32 max[3], pad}), the slot of each block (+0x588, s32[168] of LandSlot*,
+// state word +0: 5 = resident, its collision in the resident list +0x828).
+constexpr u32 kBlockManager = 0x8051DFA8u;
+constexpr u32 kTbmBdt = 0x34u, kTbmSlots = 0x588u, kBdtCount = 0x40u, kBdtRecords = 0x44u, kBdtRecordSize = 0x20u;
+constexpr u32 kBlockCount = 168u, kSlotResident = 5u;
 
 // The layout manager, its slots and entries (docs/DRAW_DISTANCE.md, RE area 01 section 4).
 constexpr u32 kManagerFactories = 0x14u;
@@ -150,7 +156,9 @@ public:
                 read_vec(c, point, at);
                 distance2 = NativeObjectRange::distance_squared(position, at);
                 const float radius = far_radius(c, entry, family);
-                if (distance2 <= radius * radius) spawn = far = true;
+                // An enemy only where the game has its ground (W-A extends the landscape; until then the guest's).
+                if (distance2 <= radius * radius && (family != Family::Enemy || grounded(c, position)))
+                    spawn = far = true;
             }
         }
         if (spawn) begin_life(c, static_cast<u32>(index), slot, far, distance2);
@@ -167,6 +175,17 @@ public:
         const float radius = far_radius(c, entry, family) * (1.0f + g_config.leave_margin) + 50.0f;
         std::string error;
         if (!NativeObjectRange::every_player_outside(c, position, radius * radius, out, error)) return false;
+        // An enemy whose ground is no longer resident leaves once the original would have let it go (outside the
+        // original range + 50): beyond that it would only fall; inside it the original behaviour stands.
+        if (!out && family == Family::Enemy && !grounded(c, position)) {
+            const float original = 100.0f * static_cast<float>(c.mem_read8(entry + kEntryRange)) + 50.0f;
+            bool original_out = false;
+            if (NativeObjectRange::every_player_outside(c, position, original * original, original_out, error) &&
+                original_out) {
+                out = true;
+                ++g_stats.ungrounded_leaves;
+            }
+        }
         if (out) {
             ++g_stats.far_leaves;
             trace("{\"e\":\"leave\",\"f\":%u,\"slot\":%d}", frame(c), slot_index(c, slot));
@@ -282,13 +301,14 @@ public:
 
     void print_summary() const {
         std::fprintf(stderr,
-                     "far world: %llu far spawns, %llu near spawns, %llu reached orig_seen, %llu far leaves; registry "
+                     "far world: %llu far spawns, %llu near spawns, %llu reached orig_seen, %llu far leaves (%llu ungrounded); registry "
                      "held %llu / made %llu; start held %llu / made %llu; cylinder blocked %llu; fades skipped %llu; "
                      "gated events before orig_seen %llu; held-id lookups %llu\n",
                      static_cast<unsigned long long>(g_stats.far_spawns),
                      static_cast<unsigned long long>(g_stats.near_spawns),
                      static_cast<unsigned long long>(g_stats.orig_seen),
                      static_cast<unsigned long long>(g_stats.far_leaves),
+                     static_cast<unsigned long long>(g_stats.ungrounded_leaves),
                      static_cast<unsigned long long>(g_stats.registry_deferred),
                      static_cast<unsigned long long>(g_stats.registry_made),
                      static_cast<unsigned long long>(g_stats.start_deferred),
@@ -359,6 +379,35 @@ private:
         if (c.mem_read32(entry + kEntryMiscSize) < kSoldierAppearType + 4u || !guest_pointer(misc)) return Family::None;
         const u32 appear = c.mem_read32(misc + kSoldierAppearType);
         return appear == kAppearOffsetPos || appear == kAppearWarp ? Family::None : Family::Enemy;
+    }
+
+    // The ground under a far enemy: true when at least one landscape box contains the point and every block whose
+    // box contains it is resident (slot state 5, so its collision is in the game's resident list). The AI start-up
+    // only waits for blocks that are LOADING (0x80039F04); a far enemy on a block that is not requested at all would
+    // start and fall through (Final Haunt, WB_NOTES "Collision of far entities").
+    static bool grounded(Cpu& c, const float p[3]) {
+        const u32 tbm = c.mem_read32(kBlockManager);
+        if (!guest_pointer(tbm)) return false;
+        const u32 bdt = c.mem_read32(tbm + kTbmBdt);
+        if (!guest_pointer(bdt)) return false;
+        const s32 count = static_cast<s32>(c.mem_read32(bdt + kBdtCount));
+        if (count <= 0 || count > 4096) return false;
+        bool any = false;
+        for (s32 i = 0; i < count; ++i) {
+            const u32 record = bdt + kBdtRecords + static_cast<u32>(i) * kBdtRecordSize;
+            float lo[3], hi[3];
+            read_vec(c, record + 4u, lo);
+            read_vec(c, record + 0x10u, hi);
+            bool inside = true;
+            for (int k = 0; k < 3; ++k) inside = inside && p[k] >= lo[k] && !(p[k] >= hi[k]);  // [min, max), 0x8003A578
+            if (!inside) continue;
+            any = true;
+            const u32 block = c.mem_read32(record);
+            if (block >= kBlockCount) return false;
+            const u32 slot = c.mem_read32(tbm + kTbmSlots + block * 4u);
+            if (!guest_pointer(slot) || c.mem_read32(slot) != kSlotResident) return false;
+        }
+        return any;
     }
 
     float far_radius(Cpu& c, u32 entry, Family family) const {
@@ -690,6 +739,15 @@ void install(Cpu& cpu, NativeObjectRange& range) {
     if (!enabled() && !want_trace) return;  // off: nothing installed, the original game
     g_range = &range;
     g_trace_only = !enabled();
+    // Tuning (measurements): SHADOW_FAR_WORLD_RANGE=<props scale>,<enemies scale>, each 1..64.
+    if (const char* r = std::getenv("SHADOW_FAR_WORLD_RANGE"); r != nullptr && enabled()) {
+        float props = 0.0f, enemies = 0.0f;
+        if (std::sscanf(r, "%f,%f", &props, &enemies) == 2 && props >= 1.0f && props <= 64.0f && enemies >= 1.0f &&
+            enemies <= 64.0f) {
+            g_config.props_scale = props;
+            g_config.enemies_scale = enemies;
+        }
+    }
     if (want_trace) {
         g_trace = std::fopen(trace_path, "wb");
         if (g_trace != nullptr) std::setvbuf(g_trace, nullptr, _IOFBF, 1u << 20);
