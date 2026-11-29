@@ -55,6 +55,9 @@ constexpr u32 kRainReturnB = 0x800D54B0u;  // liveness-roots: value-only
 constexpr u32 kRainReturnC = 0x800D54DCu;  // liveness-roots: value-only
 // The link of the registrations made at orig_seen: an address inside the pass, never fetched.
 constexpr u32 kPassLink = 0x800CAC0Cu;  // liveness-roots: value-only
+// The link of the fade-in run for a far prop: an address inside 0x80160004, never fetched.
+constexpr u32 kHolderFadeLink = 0x80160008u;  // liveness-roots: value-only
+constexpr u32 kHolderAlpha = 0x44u;
 
 // ---- data ---------------------------------------------------------------------------------------------------------
 constexpr u32 kFrameCounter = 0x8057E7F0u;    // the game's frame counter
@@ -286,10 +289,24 @@ public:
             return false;
         }, "far world: enemy start-up / AI update (context)");
         cpu.install_hle(kHolderFadeIn, [this](Cpu& c) {
-            if (cur_spawn_ < 0 || !lives_[cur_spawn_].far || !inside(c, kTrySpawnBegin, kTrySpawnEnd)) return false;
+            if (in_fade_call_ || cur_spawn_ < 0 || !lives_[cur_spawn_].far || !inside(c, kTrySpawnBegin, kTrySpawnEnd))
+                return false;
+            // The fade-in runs as in the original (it also prepares the holder's materials for the later see-through
+            // and leave fades: skipping it left far props opaque where the camera's see-through fade should have
+            // shown through them), but it starts at full alpha, so the next holder tick finishes it.
+            const u32 holder = c.gpr[3];
+            u32 ignored = 0;
+            in_fade_call_ = true;
+            const bool ran = guest_call(c, kHolderFadeIn, kHolderFadeLink, {holder}, ignored);
+            in_fade_call_ = false;
+            if (!ran) return true;  // the run is stopped
+            const float one = 1.0f;
+            u32 bits;
+            std::memcpy(&bits, &one, sizeof bits);
+            c.mem_write32(holder + kHolderAlpha, bits);
             ++g_stats.fades_skipped;
-            return true;  // the holder stays as constructed: opaque, not fading
-        }, "far world: model holder fade-in (not for far spawns)");
+            return true;
+        }, "far world: model holder fade-in (starts opaque for far spawns)");
         rng::install(cpu, &EntityRange::classify_static);
     }
 
@@ -715,7 +732,8 @@ private:
     std::unordered_map<u32, u32> enemy_slot_;
     std::unordered_map<u32, Family> families_;
     int cur_spawn_ = -1;
-    bool activating_ = false;  // the held registrations are being made (activate)
+    bool activating_ = false;
+    bool in_fade_call_ = false;  // the held registrations are being made (activate)
     u32 cur_startup_core_ = 0, cur_exec_core_ = 0;
 };
 
