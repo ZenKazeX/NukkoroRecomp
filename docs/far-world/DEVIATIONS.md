@@ -31,3 +31,9 @@ their own sections.
 | B10 | The effect system's per-particle draws (0x80028754), the enemy display damage shake (0x801A11CC / 0x801A11E4) and RainEffect (0x800D5478 / 0x800D54AC / 0x800D54D8) take their numbers from keyed counter-based streams, not the global MT19937 | Presentation draws from far content would otherwise shift every later gameplay draw (RE 02 finding); the user asked for far entities not to alter gameplay-critical random sequences | `far_world/rng_isolation.cpp` |
 | B11 | Every draw made inside a layout spawn (any class's constructor) or inside an enemy's start-up / AI update takes its number from the stream keyed by (stage, entry, life, phase FAR/NEAR); the NEAR counter starts at 0 at `orig_seen` | Entity randomness depends only on the entity itself, so the number and order of other live entities - which Far World changes - cannot change it, and the global generator keeps only player and system draws (fardist\PLAN.md design) | `classify` in `entity_range.cpp` |
 | B12 | Consequently the global generator's sequence differs from the original's from the first isolated draw on, and the random choices of every entity differ from the original's (the same distribution, other values) | Unavoidable with any isolation: the original interleaves all draws in one stream. Repeated runs with the same configuration and inputs stay identical (determinism check, WB_NOTES) | - |
+
+## W-E: the cut-off edge (WE_NOTES.md)
+
+None. W-E is presentation only: every guest frustum verdict, the guest camera, sector arrays, stamps, sphere caches,
+render callbacks and material / light state stay the original's; the host draws, read-only, what the guest's far
+plane drops. Checked: the ON state digest is identical with and without W-E on all three tapes (WE_NOTES 5.2).
