@@ -572,6 +572,12 @@ public:
             } catch (...) {
             }
         }
+        // Drop what the request held (the source, the callback, a job and its captures) BEFORE it is seen complete:
+        // a waiter, ready() and cancel_or_wait() may then destroy whatever those refer to (API 1.4). Released here
+        // on this thread, outside every lock.
+        s->request.source.reset();
+        s->request.on_complete = nullptr;
+        s->job = nullptr;
         {
             std::lock_guard<std::mutex> hold(s->mutex);
             s->completion = std::move(c);
@@ -579,10 +585,6 @@ public:
             s->phase.store(kDone);
         }
         s->done_cv.notify_all();
-        // drop what the request held (the source, the callback) now that it is complete
-        s->request.source.reset();
-        s->request.on_complete = nullptr;
-        s->job = nullptr;
     }
 
     void after_run(const std::shared_ptr<RequestState>& s) {
@@ -931,6 +933,22 @@ bool Ticket::cancel() const {
     if (!state_) return false;
     if (auto core = state_->core.lock()) return core->cancel(state_);
     return false;
+}
+
+Completion Ticket::cancel_or_wait() const {
+    if (!state_) {
+        Completion c;
+        c.status = Status::Refused;
+        return c;
+    }
+    if (auto core = state_->core.lock()) {
+        (void)core->cancel(state_);         // queued: completes Cancelled here; running or done: false
+        return core->wait(state_, false);   // returns once finish() has released the request's holdings
+    }
+    // the engine is gone: its shutdown completed every request
+    std::unique_lock<std::mutex> hold(state_->mutex);
+    state_->done_cv.wait(hold, [&] { return state_->done; });
+    return state_->completion;
 }
 
 void Ticket::raise(Priority priority) const {
