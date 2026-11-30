@@ -106,14 +106,12 @@ computed, for the frame bytes' sake.
 - **The stage table is read from typed native data**, not from the guest's 0x804C5AE8 bytes. Equal by test for the
   shipped DOL. A mod that rewrites the table in guest memory would not be seen by the owners (INFERRED: no game code
   writes the table; it lies in `.data` and every reader found in RE 06 / r2-05 only loads from it).
-- **Frames.** Each owner builds the original's frame: back chain, the caller's LR word, the caller's non-volatile
-  registers stored where the original's `stmw` / `stw` stores them (and f31 where the build / task exec save it), and
-  reloads them on return as `lmw` does. Not reproduced: the original's own working values in r14..r31 while it calls
-  (a callee that saves them stores the original's register allocation; the oracle therefore compares only the bytes a
-  callee reads behind a stack pointer - a holder or record's 0x10 bytes, a report's string), and the propagation of a
-  register a nested callee corrupted through its save area (guest_call restores the non-volatile registers). The latter
-  only happens when 0x80177868's 0x1C-byte name buffer overflows, i.e. for a current stage id longer than four decimal
-  characters, which the ctor never sets (ids come from the stage table); the oracle's id domain says so.
+- **Frames and registers.** Each owner builds the original's frame (back chain, LR word, saved registers as `stmw` /
+  `lmw`, f31 where the build / task exec save it) and keeps the original's working registers at every call; the oracle
+  compares r14..r31 / f31 at every stand-in call and the stack bytes a callee reads behind a stack pointer. Since every
+  calling owner is resumable, a register a callee changes through its save area comes back exactly as in the original
+  (the earlier nested-guest_call limit is gone); the oracle's stage-id domain still keeps the dat.one name buffer from
+  overflowing, as the game does.
 - **Host-side modules** (manifest, plan, prefetch, Far World preload) are not observable by design: they touch no
   guest memory, task or read queue; pass counts of the original do not depend on read time (RE 06 2.4: pause, readiness
   and settle gates count passes).
@@ -185,7 +183,7 @@ Game (release preset, lifted renderer, MSVC 19.52; `SHADOW_RETAIL_SHOE_JETS=1`):
 | gate, final image (the installed set above) | **12/12** (`.build/gate/sl-on4`) |
 
 Open:
-1. The register-propagation limit of nested non-resumable owners (section 5): harmless for table ids.
+1. (closed on rewrite/ds-stageload-exit: no owner makes a nested guest call; section 10.)
 2. The in-stage event-scene loader (TPjsEventActionScene) and the loose-file loaders stay the game's (INVENTORY).
 3. The manifest comes from the RE record's generated table, not from the DOL at run time (cache misses only).
 4. The host-side modules (prefetch cache, Far World preload sink) are not wired into the runtime: they wait for the
@@ -236,3 +234,15 @@ Run them through the machine coordinator (`.coord\coord.ps1 run -Kind game-run`,
 recording is `H:\NukkoroGit-ds-int\.build\crash-exit\rec1` (stage 402, recorded with Far World on), the card
 `H:\NukkoroGit-ds-int\.build\step7\save-data` (override with STAGE_EXIT_REC / STAGE_EXIT_SAVE). Pass = exit code 0 and
 no "Stop reason: execution fault" in the out folder's stdout.log.
+
+## 11. Stage-exit fix: results (exe fe3e9d36, release preset, MSVC 19.52, built from rewrite/ds-stageload-exit)
+
+| Check | Result |
+|---|---|
+| Reproduction with the step-7 exe 7c28bef1 (`.build/repro/int-on`, `int-off`) | both stop at 69.6 s game time: `[guest_call] 0x801EB624 did not return to 0x8017825C` (Far World on and off) |
+| Regression replay, fixed exe, Far World ON (`.build/repro/fix-on`) | exit 0, runs past the exit to the 420 s budget; the recording's checkpoints 69 of 69 match |
+| Regression replay, fixed exe, Far World OFF (`.build/repro/fix-off`) | exit 0, past the exit to 420 s; checkpoints diverge at 34 of 69 on `rng` (the recording was made with Far World on, whose randomness isolation differs - expected) |
+| CTest `stageload|native_file_api_tests` (tests tree) | 8/8; oracle `resumable owners: 300 of 300 return sites resumed` |
+| Tape gate (wt-fix-shoes gate.ps1, `SHADOW_RETAIL_SHOE_JETS=1`) | **PASS 12/12** (`.build/gate/exit1`) |
+| Far World ON (`run_tape --far-world`) | Westopolis state **81e84c534c31**, Final Haunt state **7ff58c2bb33f** (the references) |
+| A/B Westopolis x10 exclusive, A = 7c28bef1 (step 7), B = fe3e9d36 | game-thread CPU median 20.617 -> 20.602 s (-0.08 %; A 20.22..20.91, B 20.55..20.80), cycles 61.64 -> 61.63 G (-0.02 %): not slower (`.build/ab/x10`) |
