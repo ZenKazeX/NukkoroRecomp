@@ -90,7 +90,7 @@ every stage folder on the disc next to the DOL, parsed by the cache's own `parse
 
 ## 5. Results
 
-Image `.buildix1\ShadowTheHedgehog.exe` md5 36c81d6d (base 426a8657). Scripts and logs: `.buildix-scratch\`
+Image `.build\fix1\ShadowTheHedgehog.exe` md5 36c81d6d (base 426a8657). Scripts and logs: `.build\fix-scratch\`
 (`build2.cmd`, `accept1.ps1` .. `accept3.ps1`, `gf_run.ps1`).
 
 | check | result |
