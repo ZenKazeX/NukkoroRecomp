@@ -617,6 +617,19 @@ void owner_list_matches(const char* owners_path) {
     add_owner_addresses<rw_device_state::Owners>(installed, total);
     add_owner_addresses<rw_registry::Owners>(installed, total);
     add_owner_addresses<landstream_owner::Owners>(installed, total);
+    // io-callers (docs/io/io-callers): the RW file API / TBGRead owners; their table is a free function.
+    {
+        std::size_t count = 0;
+        const io_callers::Address* addresses = io_callers::addresses(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!installed.insert(addresses[i].address).second) {
+                char text[96];
+                std::snprintf(text, sizeof(text), "an address is owned twice: 0x%08X %s", addresses[i].address, addresses[i].name);
+                require(false, text);
+            }
+        }
+        total += count;
+    }
     // The return stubs of the native workers: installed by NativeJobs / NativeCri, which keep no owner table.
     for (const u32 stub : {0x80376218u, 0x8037621Cu, 0x80376220u}) require(installed.insert(stub).second, "a return stub is also an owner");
     // Owners of the lifted build only live in the second list (the reference build keeps those guest bodies); most of its
