@@ -108,6 +108,9 @@ public:
     // Opens every host file of the VFS in the background on `engine`'s workers at Priority::Low, in id order (moves
     // CreateFile / mmap setup off the first read). Returns the ticket of the last job (wait on it to know all opened).
     Ticket preopen(Engine& engine) const;
+    // The light variant (API 1.3): reads every host file's metadata in the background (no open for data, no mapping),
+    // at the lowest CPU priority, so cold first opens are cheap without contending with the process's start-up.
+    Ticket warm_metadata(Engine& engine) const;
 
     // The path normalisation lookups use: '\' -> '/', leading '/' and "./" removed, "//" collapsed, ASCII lower case.
     static std::string fold(std::string_view path);

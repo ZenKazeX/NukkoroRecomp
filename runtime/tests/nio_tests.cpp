@@ -592,6 +592,7 @@ void test_vfs() {
     check(text("a/b.bin") != "base-b", "control: the base file is shadowed");
     nio::Ticket t = vfs.preopen(engine);
     check(t.wait().status == nio::Status::Ok, "vfs: preopen runs on the engine");
+    check(vfs.warm_metadata(engine).wait().status == nio::Status::Ok, "vfs: metadata warm-up runs on the engine");
 }
 
 // ---- 7. block cache ----------------------------------------------------------------------------------------------------

@@ -82,6 +82,9 @@ SourcePtr open_host_file(const std::filesystem::path& path, const OpenOptions& o
 SourcePtr lazy_host_file(std::filesystem::path path, std::uint64_t size, const OpenOptions& options = {});
 // Forces a lazy (or plain) host source's open now; true when it is usable. For background pre-opening.
 bool ensure_open(Source& source) noexcept;
+// Reads a host source's file-system metadata without opening it (a cold first open then finds it cached); nothing for
+// other sources or an already opened one. API 1.3.
+void warm_metadata(Source& source) noexcept;
 
 // ---- in-memory and computed sources -----------------------------------------------------------------------------------
 

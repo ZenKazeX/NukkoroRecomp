@@ -136,3 +136,6 @@ This makes the guest-visible trace a function of the game state alone; the tape 
 - 1.2 (2026-11-30, addition): `Vfs::Node::size` (a file node's size, so a tree walk needs no entry lookup). Lookup
   indexes and `Entry::path` are now filled on first need (any of `find`, `is_directory`, `entry`, `entries`); `source`
   and `root` never build them. Source-compatible; thread-safe as before.
+- 1.3 (2026-11-30, addition): `nio::warm_metadata(Source&)` and `Vfs::warm_metadata(Engine&)`: read host files'
+  metadata ahead without opening them for data or mapping them (the storage backends run it from the mount; the full
+  `preopen` is opt-in, `GEKKO_ASSET_PREOPEN=1`).

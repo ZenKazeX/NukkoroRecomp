@@ -120,6 +120,10 @@ protected:
             // use instead (one CreateFile + mapping per file the game actually reads; the asyncio page-in follows).
             const char* setting = std::getenv("GEKKO_ASSET_PREOPEN");
             preopen_armed_.store(setting != nullptr && setting[0] == '1', std::memory_order_release);
+            // What a cold boot does gain from: the files' metadata read ahead (no open for data, no mapping, lowest CPU
+            // priority), from the mount on, while the renderer starts. GEKKO_ASSET_WARM=0 turns it off.
+            const char* warm = std::getenv("GEKKO_ASSET_WARM");
+            if (!preopen_armed_.load() && (warm == nullptr || warm[0] != '0')) (void)vfs_.warm_metadata(*engine_);
         }
         return Status::Ok;
     }

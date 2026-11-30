@@ -413,6 +413,24 @@ Vfs::Stats Vfs::stats() const noexcept {
     return st;
 }
 
+Ticket Vfs::warm_metadata(Engine& engine) const {
+    std::vector<SourcePtr> sources;
+    sources.reserve(impl_->entries.size());
+    for (const Entry& e : impl_->entries) sources.push_back(e.source);
+    return engine.post(Priority::Low, [sources = std::move(sources)] {
+#ifdef _WIN32
+        const HANDLE self = GetCurrentThread();
+        const int was = GetThreadPriority(self);
+        SetThreadPriority(self, THREAD_PRIORITY_LOWEST);
+#endif
+        for (const SourcePtr& s : sources)
+            if (s) nio::warm_metadata(*s);
+#ifdef _WIN32
+        SetThreadPriority(self, was);
+#endif
+    });
+}
+
 Ticket Vfs::preopen(Engine& engine) const {
     // one job opens every file in id order (a job per file would flood the queue with 3,600 entries)
     std::vector<SourcePtr> sources;

@@ -218,6 +218,19 @@ public:
 
     bool ensure() noexcept { return open_once(); }
 
+    // Reads the file's metadata (its file-system record) without opening it for data or mapping it: a cold first open
+    // later finds the record cached. Nothing when the source is already open.
+    void warm_metadata() noexcept {
+        if (opened_.load(std::memory_order_acquire)) return;
+#ifdef _WIN32
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        (void)GetFileAttributesExW(path_.c_str(), GetFileExInfoStandard, &data);
+#else
+        struct stat st {};
+        (void)::stat(path_.c_str(), &st);
+#endif
+    }
+
     bool open_now(std::string* error) {
         const bool ok = open_once();
         if (!ok && error) *error = error_;
@@ -232,6 +245,7 @@ private:
             } catch (...) {
                 open_ok_ = false;
             }
+            opened_.store(true, std::memory_order_release);
         });
         return open_ok_;
     }
@@ -336,6 +350,7 @@ private:
     bool size_known_;
     std::once_flag once_;
     bool open_ok_ = false;
+    std::atomic<bool> opened_{false};
     std::string error_;
     std::shared_ptr<const MappedFile> mapped_;
     void* handle_ = nullptr;
@@ -368,6 +383,10 @@ SourcePtr lazy_host_file(std::filesystem::path path, std::uint64_t size, const O
 bool ensure_open(Source& source) noexcept {
     if (auto* host = dynamic_cast<HostFileSource*>(&source)) return host->ensure();
     return true;
+}
+
+void warm_metadata(Source& source) noexcept {
+    if (auto* host = dynamic_cast<HostFileSource*>(&source)) host->warm_metadata();
 }
 
 // ---- memory / virtual / slice ---------------------------------------------------------------------------------------
