@@ -2250,7 +2250,7 @@ void test_try_hle_filter_is_exact_for_any_hook_count() {
     require(unhooked > 1000000u && cpu.hle_slow_calls() == slow,
             "no unhooked call may leave the inline filter (was: every call, 16 hooks > 8)");
     // cpu/opt2: the entry thunks' filter (hle_clear: the occupancy bit, then the slot). It may only answer "clear"
-    // for an address try_hle rejects inline, never for a hooked one, and with sixteen hooks in 16384 slots it must
+    // for an address try_hle rejects inline, never for a hooked one, and with sixteen hooks in 8192 slots it must
     // answer "clear" for nearly every unhooked address (a set bit only costs the slot test).
     u32 clear = 0;
     for (u32 address = 0x80004000u; address < 0x80504000u; address += 4u) {
@@ -2268,15 +2268,15 @@ void test_try_hle_filter_is_exact_for_any_hook_count() {
     // Two hooks sharing a slot: both served, an unhooked address there still exact. The three addresses share one
     // slot of Cpu::hle_slot_of (checked first: under the earlier slot functions 0x80101000 / 0x80102000 no longer
     // did, so this part had stopped testing a shared slot).
-    static_assert(Cpu::hle_slot_of(0x80100000u) == Cpu::hle_slot_of(0x8010D8A8u) &&
-                      Cpu::hle_slot_of(0x80100000u) == Cpu::hle_slot_of(0x8011B150u),
+    static_assert(Cpu::hle_slot_of(0x80100000u) == Cpu::hle_slot_of(0x8011BA34u) &&
+                      Cpu::hle_slot_of(0x80100000u) == Cpu::hle_slot_of(0x8011CB30u),
                   "the shared-slot case needs three addresses of one slot");
     cpu.install_hle(0x80100000u, [&served](Cpu&) { ++served; return true; }, "slot A");
-    cpu.install_hle(0x8010D8A8u, [&served](Cpu&) { ++served; return true; }, "slot B");
-    require(cpu.try_hle(0x80100000u) && cpu.try_hle(0x8010D8A8u) && served == 18u,
+    cpu.install_hle(0x8011BA34u, [&served](Cpu&) { ++served; return true; }, "slot B");
+    require(cpu.try_hle(0x80100000u) && cpu.try_hle(0x8011BA34u) && served == 18u,
             "hooks sharing a slot are both served");
-    require(!cpu.try_hle(0x8011B150u), "an unhooked address in a shared slot is still declined");
-    require(!cpu.hle_clear(0x80100000u) && !cpu.hle_clear(0x8010D8A8u),
+    require(!cpu.try_hle(0x8011CB30u), "an unhooked address in a shared slot is still declined");
+    require(!cpu.hle_clear(0x80100000u) && !cpu.hle_clear(0x8011BA34u),
             "hooks sharing a slot never pass the entry filter");
 
     // A handler that declines runs the native body.
@@ -2366,7 +2366,7 @@ void test_hle_invoker_kinds_hits_and_chaining() {
     Cpu& cpu = fixture.cpu;
     cpu.lr = 0x80004000u;
     constexpr u32 kCapturing = 0x80210000u, kCaptureless = 0x80211004u, kFnPtr = 0x80212008u, kStdFunction = 0x8021300Cu;
-    constexpr u32 kSharedA = 0x80100000u, kSharedB = 0x8010D8A8u;  // one slot (test_try_hle_filter_is_exact...)
+    constexpr u32 kSharedA = 0x80100000u, kSharedB = 0x8011BA34u;  // one slot (test_try_hle_filter_is_exact...)
     u32 capturing_calls = 0, function_calls = 0;
     const auto token = std::make_shared<u32>(7u);
     cpu.install_hle(kCapturing, [token, &capturing_calls](Cpu& c) { ++capturing_calls; c.gpr[3] = *token; return true; }, "capturing");

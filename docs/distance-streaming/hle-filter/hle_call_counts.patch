@@ -1,0 +1,56 @@
+diff --git a/runtime/include/gekko/cpu.h b/runtime/include/gekko/cpu.h
+index 3420eb2..2c62d04 100644
+--- a/runtime/include/gekko/cpu.h
++++ b/runtime/include/gekko/cpu.h
+@@ -1054,6 +1054,7 @@ public:
+     // Calls that got past the inline filter. Counted on the out-of-line side
+     // only, so the reject path stays call- and write-free.
+     u64 hle_slow_calls() const noexcept { return hle_slow_calls_; }
++    std::vector<u32> hle_call_counts_;  // PROFILING BUILD ONLY
+ 
+     // ---- lowered call sites (gekko/lift_sites.h, extract/lift-sites.txt) ------
+     //
+diff --git a/runtime/src/gekko/cpu.cpp b/runtime/src/gekko/cpu.cpp
+index e837e37..07372e1 100644
+--- a/runtime/src/gekko/cpu.cpp
++++ b/runtime/src/gekko/cpu.cpp
+@@ -579,7 +579,11 @@ void Cpu::rebuild_hle_slots() noexcept {
+     // While verifying, every thunk must reach try_hle_slow (the per-call cut);
+     // while a data-access fault is latched, every call must unwind. Both fill
+     // every slot with kHleSlotAll, so the inline test needs no extra flag.
+-    const bool all = verifying_ || memory_fault_.latched;
++    // PROFILING BUILD ONLY (not committed): SHADOW_HLE_COUNT_CALLS routes every entry to try_hle_slow (the exact
++    // verify fill) and counts calls per guest address.
++    static const bool count_calls = std::getenv("SHADOW_HLE_COUNT_CALLS") != nullptr;
++    if (count_calls && hle_call_counts_.empty()) hle_call_counts_.assign(0x01800000u >> 2, 0u);
++    const bool all = verifying_ || memory_fault_.latched || count_calls;
+     hle_slots_all_ = all;
+     hle_shared_.clear();
+     hle_shared_groups_.clear();
+@@ -759,6 +763,10 @@ bool Cpu::try_hle_slow(u32 address) {
+     // exactly once outside the oracle and verifies a declined call's
+     // translated body as its own segment.
+     ++hle_slow_calls_;
++    if (!hle_call_counts_.empty()) {
++        const u32 i = (address - 0x80000000u) >> 2;
++        if (i < hle_call_counts_.size()) ++hle_call_counts_[i];
++    }
+     // A latched data-access fault halts the machine: a call made by the native
+     // code still unwinding from the fault must not run its callee (or a
+     // handler). Returning "served" makes the thunk return at once, and the
+diff --git a/runtime/src/shadow_main.cpp b/runtime/src/shadow_main.cpp
+index a8c1d44..319dc5a 100644
+--- a/runtime/src/shadow_main.cpp
++++ b/runtime/src/shadow_main.cpp
+@@ -8474,6 +8474,11 @@ int run(Options options) {
+                     std::printf("HLE filter: %zu of %zu hooked slots shared%s%s\n", shared, slots.size(),
+                                 shared != 0u ? ":" : "", members.c_str());
+                 }
++                if (std::getenv("SHADOW_HLE_COUNT_CALLS") != nullptr) {  // PROFILING BUILD ONLY
++                    const auto& counts = system.cpu().hle_call_counts_;
++                    for (std::size_t i = 0; i < counts.size(); ++i)
++                        if (counts[i] != 0u) std::printf("HLECALL 0x%08X %u\n", 0x80000000u + static_cast<gekko::u32>(i) * 4u, counts[i]);
++                }
+                 if (std::getenv("SHADOW_HLE_DUMP") != nullptr) {
+                     // Every installed hook (address, hits): the input of the filter-collision analysis.
+                     for (const auto& entry : system.cpu().hle_entries())
