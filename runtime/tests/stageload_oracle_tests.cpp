@@ -616,6 +616,8 @@ void action_family(Pair& p, Rng& g, unsigned rounds) {
         setup_world(p, g);
         fill_objects(p, g);
         for (u32 i = 0; i < 0x30u; i += 4u) p.write32(kTask + i, g.next());
+        // ContinueAction state 1 reads the continue point's +0x20 (0: no continue point - reset and TryAgain)
+        for (u32 k = 0; k < kObjectCount; ++k) p.write32(kObjects + kObjectStride * k + 0x20u, g.below(3) == 0u ? 0u : 1u);
         p.write32(kTask + 4u, g.below(5) - 1u);
         p.write32(kTask + 8u, g.below(6) - 2u);
         const bool restart = g.below(2) == 0u;
