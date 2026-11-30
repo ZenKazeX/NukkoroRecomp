@@ -30,7 +30,7 @@
 //   --control-countdown   0x801776B8 li r0,30 -> 29 (the read pause would lift one pass early)
 //   --control-key-order   0x80012A7C cmpwi r3,3 -> 4 (loaded resources would load again)
 //   --control-alloc-size  0x80178428 li r3,0x48 -> 0x4C (TStageInitalizeTask's allocation size)
-//   --control-record      0x80203C30 two-player flag from bit 1 instead of bit 2
+//   --control-record      0x80203C48 event-stage flag (record +0xC) from bit 4 instead of bit 5
 //   --control-restart-group 0x80206478 li r4,3 -> 6 (the restart init task in group 6, not Scene)
 // usage: stageload_oracle_tests <sys/main.dol> [--control-...] [--rounds N]
 #include "gekko/cpu.h"
@@ -269,6 +269,7 @@ struct Pair {
     Machine& o;
     Machine& n;
     u64 compared_calls = 0, compared_log_entries = 0;
+    u32 control_word = 0;  // the original word a negative control changed on O (its bytes differ by construction)
 
     void both(const std::function<void(Machine&)>& f) {
         f(o);
@@ -284,9 +285,10 @@ struct Pair {
             o.memory.peek_block(at, a.data(), n_bytes);
             n.memory.peek_block(at, b.data(), n_bytes);
             if (std::memcmp(a.data(), b.data(), n_bytes) != 0) {
-                for (u32 i = 0; i < n_bytes; ++i)
-                    require(a[i] == b[i], what + ": memory differs at " + hex(at + i) + " (O " + hex(a[i]) + ", N " +
-                                              hex(b[i]) + ")");
+                for (u32 i = 0; i < n_bytes; ++i) {
+                    if (a[i] == b[i] || (control_word != 0u && at + i - control_word < 4u)) continue;
+                    require(false, what + ": memory differs at " + hex(at + i) + " (O " + hex(a[i]) + ", N " + hex(b[i]) + ")");
+                }
             }
         }
     }
@@ -624,7 +626,7 @@ constexpr Control kControls[] = {
     {"--control-countdown", 0x801776B8u, 0x3800001Eu, 0x3800001Du},
     {"--control-key-order", 0x80012A7Cu, 0x2C030003u, 0x2C030004u},
     {"--control-alloc-size", 0x80178428u, 0x38600048u, 0x3860004Cu},
-    {"--control-record", 0x80203C30u, 0x5484F7FEu, 0x5484FFFEu},
+    {"--control-record", 0x80203C48u, 0x5484DFFEu, 0x5484E7FEu},
     {"--control-restart-group", 0x80206478u, 0x38800003u, 0x38800006u},
 };
 
@@ -672,6 +674,8 @@ int main(int argc, char** argv) {
             require(known, "unknown control " + control);
         }
         Pair p{*o, *n};
+        for (const Control& c : kControls)
+            if (control == c.flag) p.control_word = c.address;
         Rng g(20261129u);
         setup_world(p, g);
         fill_objects(p, g);

@@ -57,7 +57,7 @@ loads that succeed or fail and are retried, the task exec); setid.bin from the d
 indices -70..100; restart / continue states -1..3 with countdowns -2..3; the StageManager states -1..4.
 
 Negative controls (CTest `WILL_FAIL`), one original word changed on O: `--control-countdown` (30 -> 29),
-`--control-key-order` (state test 3 -> 4), `--control-alloc-size` (0x48 -> 0x4C), `--control-record` (two-player flag
+`--control-key-order` (state test 3 -> 4), `--control-alloc-size` (0x48 -> 0x4C), `--control-record` (event-stage flag
 from the wrong bit), `--control-restart-group` (group 3 -> 6).
 
 `stageload_native_tests`: the typed table equals the DOL's 59 rows word for word (a stale generated file fails); setid.bin
@@ -91,9 +91,14 @@ Nothing of this piece is installed in the running game; `extract/native-owners*.
 - **The stage table is read from typed native data**, not from the guest's 0x804C5AE8 bytes. Equal by test for the
   shipped DOL. A mod that rewrites the table in guest memory would not be seen by the owners (INFERRED: no game code
   writes the table; it lies in `.data` and every reader found in RE 06 / r2-05 only loads from it).
-- **Stack below the caller's r1** (the owners' saved non-volatile registers, the original's local temporaries that no
-  callee receives) is not reproduced byte for byte. Callee-visible stack (frame position, back chain, LR word,
-  temporaries passed by address) is.
+- **Frames.** Each owner builds the original's frame: back chain, the caller's LR word, the caller's non-volatile
+  registers stored where the original's `stmw` / `stw` stores them (and f31 where the build / task exec save it), and
+  reloads them on return as `lmw` does. Not reproduced: the original's own working values in r14..r31 while it calls
+  (a callee that saves them stores the original's register allocation; the oracle therefore compares only the bytes a
+  callee reads behind a stack pointer - a holder or record's 0x10 bytes, a report's string), and the propagation of a
+  register a nested callee corrupted through its save area (guest_call restores the non-volatile registers). The latter
+  only happens when 0x80177868's 0x1C-byte name buffer overflows, i.e. for a current stage id longer than four decimal
+  characters, which the ctor never sets (ids come from the stage table); the oracle's id domain says so.
 - **Host-side modules** (manifest, plan, prefetch, Far World preload) are not observable by design: they touch no
   guest memory, task or read queue; pass counts of the original do not depend on read time (RE 06 2.4: pause, readiness
   and settle gates count passes).
