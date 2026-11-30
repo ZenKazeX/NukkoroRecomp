@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace stageload {
 class StageLoadSink;
@@ -60,6 +61,14 @@ struct Owners {
 /// Installs the owners as HLE handlers on c (an owner never declines a call). The game installs installed_owners();
 /// the oracle installs everything it proves.
 void install(Cpu& c, bool everything_proven = false);
+
+/// Every return site of every resumable owner and how often it was resumed (entered after its callee had left to the
+/// dispatcher). In the reference interpreter every call leaves, so a site never resumed is a site the oracle missed.
+struct SiteCoverage {
+    u32 owner, site;
+    std::uint64_t resumes;
+};
+std::vector<SiteCoverage> site_coverage();
 
 /// The host-side hook sink (Far World preload, far_preload.h): called at the end of the build, after the dat.one request,
 /// at the start of the teardown and when restart / continue create their init task. Host-only: a sink reads nothing
