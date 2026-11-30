@@ -29,6 +29,7 @@
 #include "gekko/flat_word_map.h"
 #include "gekko/hud_listener.h"
 #include "gekko/appear_fade.h"
+#include "gekko/native_fog.h"
 #include "far_objects.h"
 #include "far_world/far_render.h"
 #include "far_world/far_edge.h"
@@ -354,6 +355,9 @@ public:
         e5_on_ = e5;
         fog_e5_ = e5 || far_world;  // far_fog runs: E5's colour / end, and / or the haze
         set_far_edge(far_world);
+        haze_policy_ = ::far_world::haze_policy();
+        // E5's input when the native fog owner runs the exec (gekko/native_fog.h); the read-back path otherwise.
+        gekko::fog::set_run_observer(e5 ? &RwDriver::e5_run : nullptr, e5 ? this : nullptr);
     }
     bool far_world_on() const noexcept { return far_world_; }
     const ::far_world::FogErratum& fog_erratum() const noexcept { return e5_; }
@@ -673,6 +677,8 @@ private:
     // replaced by E5's colour / end and, with Far World, the haze's planes and cap; whether E5's state belongs to the
     // stage now running.
     void e5_step(Cpu& c);
+    static void e5_run(void* context, Cpu& c, const gekko::fog::Run& run);
+    void e5_observe(Cpu& c, u32 task, u32 data, const std::uint8_t* active, bool first);
     void far_fog(shadow::render::Recipe& r) const;
     void e5_refresh(Cpu& c);
     // Far World (frames.cpp): at the in-stage camera's bracket, the stage's extent, the horizon and the host view
@@ -788,6 +794,7 @@ private:
     bool e5_valid_ = false;
     float e5_fog_start_ = 0.0f;
     float haze_horizon_ = 0.0f;
+    ::far_world::HazePolicy haze_policy_;  // the haze look (far_world/haze.h), copied at set_far_world
     // Far World W-E (far_edge.cpp). edge_view_: the host view of the current in-stage bracket (valid while
     // edge_view_valid_); edge_world_: the land-layer world this bracket renders, its extra sectors still to draw while
     // edge_pending_ (drawn before the game's first draw of the pass, so the farther content comes first).

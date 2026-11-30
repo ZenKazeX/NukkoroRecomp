@@ -199,15 +199,23 @@ authored fog end, is never read. Fix: the renderer evaluates the active entries 
 0x8016A9B4 (once per TFogSet run past its gates, twice per frame in split screen), in floats with the guest's own
 0.98 / 0.02 rule; the guest's word, easing, planes, +0x1809 and clear-colour bytes stay bit for bit. Additive draws
 (destination factor One) fog toward black (the lamp squares, fog-colour-intel round 8). On with `--far-world`;
-`SHADOW_ERRATA_E5=0` / `SHADOW_ERRATA=0` off; `SHADOW_ERRATA_E5=1` on without Far World. Code:
+`SHADOW_ERRATA_E5=0` / `SHADOW_ERRATA=0` off; `SHADOW_ERRATA_E5=1` on without Far World. With the native fog owner
+(`SHADOW_NATIVE_FOG=1`) E5 steps from the owner's run observer (same point, the flags the owner computed, proven equal
+to the original's by `fog_contract_tests`) instead of the read-back. Code:
 `runtime/include/far_world/haze.h`, `runtime/scaffold/rw_driver/render_states.cpp`. Details:
 `docs/far-world/WC_NOTES.md`.
 
-## E6 - an event script's far plane is read byte-reversed (Far World, 2026-11-29; guest state, Far World only)
+## E6 - an event script's far plane is read byte-reversed (2026-11-29; guest state, on with --far-world)
 
 The `.scr` completion 0x8017438C swaps every used command field but +0x44, which EventScr_Tick 0x801740B8 reads
 big-endian (D4): event8001 sets far 1.3549568e9 instead of 50000, event8004 never applies 15000. Fix at the
 completion's entry: commands whose authored (little-endian) +0x44 is a far plane (>= 1000) get it stored in the order
-the tick reads; event1001's 1 / 48 / 516 / 0xDBDBCC are not far planes and stay as the original reads them. Installed
-with `--far-world` only (it changes the guest camera's far plane in those scenes); `SHADOW_ERRATA_E6=0` /
-`SHADOW_ERRATA=0` off. Code: `game_errata.h` / `game_errata.cpp`.
+the tick reads; event1001's 1 / 48 / 516 / 0xDBDBCC are not far planes and stay as the original reads them.
+
+Switch: on with `--far-world` (W-C's behaviour; ds-fog briefly made it off by default and restored it,
+2026-11-30), off otherwise. `SHADOW_ERRATA_E6=0` turns it off with Far World, `SHADOW_ERRATA_E6=1` turns it on without
+it, `SHADOW_ERRATA=0` keeps every erratum off. It changes guest state (the camera's far plane in those scenes: frustum
+and on-screen tests), so it is never on in the default, non-Far-World game. With the native fog owner (`SHADOW_NATIVE_FOG=1`, `gekko/native_fog.h`)
+the owner of 0x8017438C applies it before its swaps; otherwise the declining hook does. The tick's far rule as the
+original reads the word is `fog::event_far_of`, proven against EventScr_Tick 0x801740B8 (`fog_contract_tests`).
+Code: `game_errata.h` / `game_errata.cpp`, `native_fog.cpp`.

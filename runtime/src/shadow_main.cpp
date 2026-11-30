@@ -3495,8 +3495,10 @@ int run(Options options) {
     }
 #endif
     system.start();
-    if (options.far_world && system.install_far_world_errata())
-        std::cerr << "[far-world] erratum E6 installed (event script far planes)\n";
+    // Erratum E6 (D4, guest state): on with --far-world as W-C had it; SHADOW_ERRATA_E6=1 / =0 overrides
+    // (docs/GAME_ERRATA.md E6).
+    if (system.install_event_far_erratum(options.far_world))
+        std::cerr << "[errata] E6 on: event script far planes as authored\n";
     // The generated code has no original body for a native owner: every one
     // must be installed before recompiled code runs.
     if (options.recompiled && gekko::recomp::kFunctionCount != 0) {

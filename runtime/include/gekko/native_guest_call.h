@@ -78,6 +78,11 @@ private:
 // dispatcher resumes inside the function). The reference build runs the interpreter nested and stops the run on a yield.
 void guest_continue(Cpu& c, u32 entry, u32 return_pc, u32 return_sp);
 
+// `bl target` from native code, as the translated caller makes it: the argument registers and r1 are the caller's (no
+// frame is built, nothing is saved or restored - the callee keeps the non-volatile registers by the ABI), LR = `link`.
+// For an owner that must leave the stack exactly as the original (gekko/native_fog.h). Same LIMIT as guest_call.
+bool guest_bl(Cpu& c, u32 target, u32 link, u64 step_bound = kGuestCallStepBound);
+
 bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
                 u64 step_bound = kGuestCallStepBound);
 
