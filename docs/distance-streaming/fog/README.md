@@ -19,9 +19,9 @@ guest pointer arithmetic beyond the guest's own addresses.
 | `fog_path`, `event_path` | sprintf at 0x8016A5E4 / 0x80174528 | `stgNNNN/stgNNNN.fog`, `event/eventNNNN.scr` |
 | `GxFogDevice` | RW GC driver 0x80498990 / 0x80498A80 / 0x80498AF8 / 0x80498B64, Get 0x804984E4.., 0x804986B8 | the driver's fog state block (0x805E42D0 +0x10..+0x30), each handler's result, and the GXSetFog parameters it issues (`GxFogCall`: type, startz, endz, nearz, farz, colour) - the latching rule of RE 5.3 and the hardware-fog leak (FOGCOLOR / FOGTYPE arm GX fog while the RW flag is off) |
 
-**Guest owners** (`gekko::fog::install`, 13 entries, each the whole function): TFogSet ctor / exec / dtor, the
-selection, ClearOutputs, the fog manager (Get - with Init inside it: the generator inlines that leaf - BuildPath,
-Release, RequestLoad), the .fog completion, the event .scr completion, Event_Start, Event_End. They work on guest memory and call the game's own callees in the original
+**Guest owners** (`gekko::fog::install`, 12 hooked entries, each the whole function): TFogSet ctor / exec / dtor, the
+selection, ClearOutputs, the fog manager (BuildPath, Release, RequestLoad; Get and Init run natively inside the owners
+ and are not hooked: Init is an inlined leaf, Get's hook collided with PIXELTORGB's HLE slot), the .fog completion, the event .scr completion, Event_Start, Event_End. They work on guest memory and call the game's own callees in the original
 order, as `bl` / `bctrl` call them (r1 unchanged, the original return addresses): RwCameraSetNear/FarClipPlane, the RW render
 state Set / Get through RwGlobals +0x20 / +0x24 (so the lifted build's device-surface owners and the scaffold serve
 them as before), Task::Task / ~Task, operator delete, RwFree, the file system getter and the TBGRead request. The
@@ -69,7 +69,7 @@ original's word), E5 reaches the authored (0, 50, 150) and the +0x20 end 3500; t
 
 ## 3. What is installed
 
-`SHADOW_NATIVE_FOG=1` installs the 13 owners (system.cpp, after the shoe jets). **Default: not installed.** Installed, the
+`SHADOW_NATIVE_FOG=1` installs the 12 owners (system.cpp, after the shoe jets). **Default: not installed.** Installed, the
 tape gate passes 12/12; the A/B timing shows no cost in cycles but CPU seconds lean +0.5 %, so the default stays off
 (section 6). Nothing else changes with the switch off: the guest runs its own code,
 E5 steps from the read-back as in W-C.

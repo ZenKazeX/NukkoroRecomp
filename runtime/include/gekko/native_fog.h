@@ -20,12 +20,12 @@
 //      fmuls, single-rounding fmadds in FPSCR[NI] mode, the near clamp, divw + fctiwz lanes), `entry_active`,
 //      `event_far_of`, `fog_path`, and `GxFogDevice` (the RW GameCube driver's fog render states 0xE..0x11 and the
 //      GXSetFog parameters they issue, 0x80498954 / 0x804984C4 / 0x804986B8).
-//   2. Guest owners (`install`): every function of the TFogSet family (FogMgr_Init inside the getter: the generator
-//      inlines that leaf) and the event .scr completion / start / end,
+//   2. Guest owners (`install`): every function of the TFogSet family (Get and Init run natively inside
+//      the owners, not hooked: Init is an inlined leaf, Get's hook would share PIXELTORGB's HLE slot) and the event .scr completion / start / end,
 //      on guest memory, calling the game's own callees (RwCameraSetNear/FarClipPlane, the RW render-state dispatch
 //      through RwGlobals, Task::Task / ~Task, RwFree, the TBGRead request) through guest_call in the original order.
 //      Proven against the original instructions in the reference interpreter (fog_contract_tests, with negative
-//      controls). Installed only with SHADOW_NATIVE_FOG=1 (docs: why it is not the default).
+//      controls). Installed by default; SHADOW_NATIVE_FOG=0 runs the original (the A/B baseline).
 //   3. The Far World seam: a run observer called once per exec that passes its gates (twice per frame in split
 //      screen, as the original), with the active flags the exec computed - the input of erratum E5
 //      (far_world/haze.h FogErratum) - and nothing written back.
@@ -260,7 +260,7 @@ struct Options {
 // Installs every owner. `options.e6`: the .scr owner stores the authored far planes first (E6).
 void install(Cpu& cpu, const Options& options);
 void set_e6(bool on) noexcept;
-// SHADOW_NATIVE_FOG=1 (default off; docs/distance-streaming/fog/README.md "Installed").
+// Default on; SHADOW_NATIVE_FOG=0 leaves the original guest code (the baseline for an A/B).
 bool requested() noexcept;
 
 struct Stats {

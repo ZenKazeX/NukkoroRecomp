@@ -3043,8 +3043,8 @@ void System::start() {
     stream_ring_->install();
     attached_effects_->install();
     shoe_jets::install(cpu_);  // Shadow's fourth shoe jet (gekko/native_shoe_jets.h; SHADOW_RETAIL_SHOE_JETS=1: retail)
-    // The stage fog, native (gekko/native_fog.h; proven by fog_contract_tests): SHADOW_NATIVE_FOG=1 only, until the
-    // tape gate and the A/B timing accept it as the default (docs/distance-streaming/fog/README.md).
+    // The stage fog, native (gekko/native_fog.h; proven by fog_contract_tests, gate 12/12, A/B in
+    // docs/distance-streaming/fog/README.md): default on, SHADOW_NATIVE_FOG=0 runs the original.
     if (fog::requested()) {
         fog::install(cpu_, fog::Options{});  // E6 is switched on later (install_event_far_erratum) when it applies
         std::fprintf(stderr, "[fog] native stage fog owners installed (TFogSet, .fog, event far planes)\n");

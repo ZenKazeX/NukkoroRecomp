@@ -507,7 +507,7 @@ const Stats& stats() noexcept { return g_stats; }
 
 bool requested() noexcept {
     const char* v = std::getenv("SHADOW_NATIVE_FOG");
-    return v != nullptr && v[0] == '1';
+    return v == nullptr || v[0] != '0';  // default on; SHADOW_NATIVE_FOG=0: the original guest code
 }
 
 // ---- guest owners ------------------------------------------------------------------------------------------------
@@ -952,6 +952,10 @@ bool serve_event_end(Cpu& c) {
 
 // FogMgr_Init 0x8016A734 is not an owner: the generator inlines that leaf into its only caller, the getter
 // (ppcrecomp --inline-leaves), so a hook there would never run; the native getter carries its body.
+// FogMgr_Get 0x8016A8AC is not hooked either: every owner here runs it natively (manager_get, frame included), and its
+// other guest callers (0x801E5CD4) are served by the original, which is the same. Hooking it shared its HLE filter slot
+// with PIXELTORGB 0x80492F10 (Cpu::hle_slot_of), sending every call that hashes there to the slow lookup: the
+// +0.5 % CPU of the first A/B.
 const Owners::Address* Owners::addresses(std::size_t& count) noexcept {
     static constexpr Address kAddresses[] = {
         {kOnLoaded, "TFogSet .fog completion", &serve_on_loaded},
@@ -960,7 +964,6 @@ const Owners::Address* Owners::addresses(std::size_t& count) noexcept {
         {kRequestLoad, "fog manager RequestLoad", &serve_request_load},
         {kClearOutputs, "TFogSet ClearOutputs", &serve_clear_outputs},
         {kSelect, "TFogSet SelectEntries", &serve_select},
-        {kManagerGet, "fog manager Get", &serve_manager_get},
         {kExec, "TFogSet exec", &serve_exec},
         {kDestructor, "TFogSet dtor", &serve_destructor},
         {kConstructor, "TFogSet ctor", &serve_constructor},

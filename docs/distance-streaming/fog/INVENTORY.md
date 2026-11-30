@@ -19,7 +19,7 @@ Native code: `runtime/include/gekko/native_fog.h`, `runtime/src/gekko/native_fog
 | 0x8016A734 | FogMgr_Init | inside `manager_get_value` (the getter owner) | PROVEN through the getter (guard 0 cases); not hooked: the generator inlines this leaf into the getter, a hook would never run (found at the first gate: startup refuses it) |
 | 0x8016A740 | FogSet_ClearOutputs | `clear_outputs` (byte 3 = the caller's r31) | PROVEN |
 | 0x8016A788 | FogSet_SelectEntries | `select_body` / `select_entries` + `area_visible` | PROVEN (incl. NULL TBlockManage: flags untouched) |
-| 0x8016A8AC | FogMgr_Get | `manager_get` | PROVEN (cache / guard combinations) |
+| 0x8016A8AC | FogMgr_Get | `manager_get` inside every owner | PROVEN through the owners (cache / guard combinations); not hooked: its hook shared an HLE filter slot with PIXELTORGB 0x80492F10 (the +0.5 % CPU of the first A/B); its other guest caller 0x801E5CD4 runs the identical original |
 | 0x8016A904 | TFogSet::Exec | `serve_exec` + `ease` | PROVEN (2000 single runs, 80 sequences of 300 frames, gates, first frame, stall, NI on / off; controls: unfused ease, rounded lanes, no near clamp, ignored first frame, clear in lane order) |
 | 0x8016ACD0 | TFogSet::~TFogSet | `serve_destructor` | PROVEN (NULL this, delete flag signs) |
 | 0x8016AD3C | TFogSet::TFogSet | `serve_constructor` | PROVEN |
@@ -76,7 +76,7 @@ GXSetFog parameter); the scaffold's fog cases were reviewed equal to it (same te
 
 ## Counts
 
-Owned natively and installed with `SHADOW_NATIVE_FOG=1`: 13 guest entries (10 TFogSet family + 3 event; Init inside the getter).
+Owned natively and hooked: 12 guest entries (9 TFogSet family + 3 event); Get and Init run natively inside them.
 PROVEN: 11 TFogSet + 3 event owners + the tick's far rule + 8 driver fog cases (model) = 23.
 NATIVE-UNPROVEN: 1 (device-start fog defaults). REPLACED-BY-DESIGN: 3 (dispatcher epilogue, GXSetFog, GXSetFogRangeAdj).
 NOT DONE: 1 (EventScr_Tick body, other systems' actions). OTHER AREA: 14 (dispatchers, camera clear, raster render,
