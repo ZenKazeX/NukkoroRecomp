@@ -20,6 +20,9 @@ kept firing while the player was far away. Since branch `rewrite/ds-enemy-split`
   for measurement; the trace adds the global generator's digest per pass (`"mt"`) and registry observers in both modes;
   `tools/far_world/split_check.py` compares an ON trace with the OFF trace.
 
+Results of the split (gate 12/12, new ON references Westopolis `2b6cadb480f1`, Final Haunt `692c944dfe71`, the ON /
+OFF comparison, A/B): `ENEMY_SPLIT.md` section 5. The "Results" below are W-B's, for the record.
+
 ## How to enable
 
 `ShadowTheHedgehog.exe --far-world ...` (default off). Off installs nothing (see "Far World OFF"). Measurement aids:
