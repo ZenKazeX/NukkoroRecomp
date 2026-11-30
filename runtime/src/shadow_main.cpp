@@ -8452,8 +8452,8 @@ int run(Options options) {
                     }
                 }
                 {
-                    // Cpu::try_hle filter occupancy (1024 direct-mapped slots keyed by
-                    // address >> 2, cpu.h kHleSlotCount): a slot holding two hooks sends
+                    // Cpu::try_hle filter occupancy (cpu.h kHleSlotCount direct-mapped slots keyed by
+                    // Cpu::hle_slot_of): a slot holding two hooks sends
                     // EVERY call into that slot, hooked or not, through try_hle_slow.
                     std::map<gekko::u32, std::vector<gekko::u32>> slots;
                     for (const auto& entry : system.cpu().hle_entries()) {

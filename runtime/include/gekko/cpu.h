@@ -972,9 +972,15 @@ public:
     // benchmark (26.8 M of 138 M) took try_hle_slow + find_hle's shared scan. kHleSlotMul is the best constant of
     // a search over 100,000 odd multipliers on the benchmark's hook set (12 shared slots, 48 calls in 138 M). Exactness never depends on it: a shared slot still takes the exact path. In the generated
     // thunks the address is a literal, so the index is computed at compile time and costs nothing there.
-    static constexpr u32 kHleSlotBits = 13u;
+    // 2026-11-30 (ds-fix-hle, docs/distance-streaming/hle-filter): the distance/streaming pieces raised the hook set to
+    // 1094 (1112 with --far-world) and the shared slots from 22 to 42 (45). No 13-bit multiplier of 10^9 tried gets
+    // the 1112 below 28 shared slots, so the table is 16384 slots and kHleSlotMul is the best of 10^9 candidates on the
+    // union of the Westopolis / Final Haunt, Far World OFF / ON hook sets: 7 shared slots (6 with Far World OFF),
+    // hle_slot_search.cpp in that folder. Same instructions per call; the tables grow by 129 KiB, the occupancy bitmap
+    // to 2 KiB.
+    static constexpr u32 kHleSlotBits = 14u;
     static constexpr u32 kHleSlotCount = 1u << kHleSlotBits;
-    static constexpr u32 kHleSlotMul = 1214178991u;
+    static constexpr u32 kHleSlotMul = 85103295u;
     static constexpr u32 hle_slot_of(u32 address) noexcept { return (address * kHleSlotMul) >> (32u - kHleSlotBits); }
     bool try_hle(u32 address) {
         const u32 slot = hle_slots_[hle_slot_of(address)];
@@ -988,7 +994,7 @@ public:
     // the old `if (c.try_hle(A)) return; body(c, A);`. Both arms are tail calls, so the thunk needs no stack frame:
     // the old one saved a register and adjusted the stack on every call only because try_hle_slow was a call in the
     // middle of it (2026-11-04 line profile: the thunk line was 0.40 ms/frame, 18 % of translated code).
-    // cpu/opt2: the occupancy bit first (hle_occupied_, 1 KiB for all 8192 slots, so it stays in L1 where the 32 KiB
+    // cpu/opt2: the occupancy bit first (hle_occupied_, 2 KiB for all 16384 slots, so it stays in L1 where the 64 KiB
     // slot table does not: every translated call makes this test). A clear bit proves the slot is empty, which is
     // the answer "clear" for every address; a set bit takes the exact slot test as before. The slot test is the
     // unlikely block, so the compiler lays the usual answer out as the fall-through (written the other way round,
@@ -1782,11 +1788,14 @@ private:
     // one load instead of the hash lookup (2026-10-30: find_hle was 1.5 % of
     // the game thread, net). Shared slots and verification (kHleSlotAll) keep
     // the hash path. Declared last: no offset the generated code reaches moves.
-    u32 hle_slot_entry_[kHleSlotCount]{};
+    // 2026-11-30 (ds-fix-hle): this table and hle_slot_ptr_ live on the heap. Only a hooked call reads them (the
+    // filter itself reads hle_occupied_ and hle_slots_, still members), and with 16384 slots they would have made
+    // the Cpu 270 KiB, which overflows the 1 MiB stack of the tests that build a Cpu as a local.
+    std::vector<u32> hle_slot_entry_ = std::vector<u32>(kHleSlotCount);
     // The entry of the one hooked address a slot names (valid only when hle_slots_[i] is that address): the hot
     // dispatch paths take it from here directly - slot -> entry, two dependent loads - instead of index ->
     // hle_ data -> unique_ptr -> entry (RC-dispatch-1's added chain). Entries never move or die before the Cpu.
-    HleEntry* hle_slot_ptr_[kHleSlotCount]{};
+    std::vector<HleEntry*> hle_slot_ptr_ = std::vector<HleEntry*>(kHleSlotCount);
     // A shared slot's hooks (kHleSlotAll outside verification / a fault): hle_slot_entry_ holds
     // first << 8 | count into hle_shared_, the hle_ indices of the hooks mapping to it, so find_hle scans those few
     // instead of hashing. hle_slots_all_ marks the verify / fault fill, where no slot has such a list.
