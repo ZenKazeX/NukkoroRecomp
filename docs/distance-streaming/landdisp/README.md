@@ -195,7 +195,7 @@ Seams with other pieces (guest calls today, interfaces named in `guest_layout.h`
   what can run on the game's memory. Not duplicated: the frustum build itself (rwcore's).
 - **MatFX** (rw-merged `rw-matfx`): 0x804A3334 / 0x804A39F8 / 0x804A38D8 are guest calls.
 
-## 6. Results (2026-11-29, tests tree `.build	ests`, MSVC 19.52, Release, through the machine coordinator)
+## 6. Results (2026-11-29, tests tree `.build\tests`, MSVC 19.52, Release, through the machine coordinator)
 
 `landdisp_tests H:/ShadowTheHedgehogDiskGC_Extract/game/sys/main.dol`: **PASS**. All 11 suites without a mismatch (counts
 in section 2); host band over the 750 realistic cases: 1,587 listed sectors, 3,009 band sectors, 711 band atomics at
@@ -211,9 +211,8 @@ Not run: the tape gate and A/B timing (nothing is installed, section 3).
 
 ## 7. Timing of the owners (2026-11-30)
 
-Same image L2, owners off (A, `SHADOW_NATIVE_LANDDISP=0`) vs on (B, `=1`), `wt-fix-shoes	ools
-ativeb_tape.ps1`, 4
-interleaved rounds per tape under one exclusive reservation, headless (runs in `.buildb\west`, `.buildbh`):
+Same image L2, owners off (A, `SHADOW_NATIVE_LANDDISP=0`) vs on (B, `=1`), `wt-fix-shoes\tools\native\ab_tape.ps1`, 4
+interleaved rounds per tape under one exclusive reservation, headless (runs in `.build\ab\west`, `.build\ab\fh`):
 
 | tape | game thread CPU A median | B median | B vs A | game cycles B vs A | verdict |
 |---|---|---|---:|---:|---|
