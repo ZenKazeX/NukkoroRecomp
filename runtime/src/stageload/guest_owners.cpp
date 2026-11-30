@@ -5,6 +5,7 @@
 #include "stageload/guest_owners.h"
 
 #include "gekko/native_guest_call.h"
+#include "gekko/recomp.h"
 #include "stageload/far_preload.h"
 #include "stageload/stage_table.h"
 
@@ -12,6 +13,9 @@
 #include <atomic>
 #include <bit>
 #include <initializer_list>
+#include <iterator>
+#include <string>
+#include <vector>
 
 namespace stageload::guest {
 
@@ -301,28 +305,6 @@ void resource_remove(Cpu& c, u32 rm, u32 key) {
     f.call(kMapErase, 0x8001287Cu, {rm, f.at(8)});
 }
 
-// 0x80012A30(rm): the ResourceManagerTask pass. pending := 0; every resource whose state (vf +0x14) is not 3 (loaded)
-// is loaded now (vf +0xC: synchronous at stage start) in ascending key order and counted. A resource that failed
-// (state 4) is retried every pass and keeps the count above 0.
-void resource_update(Cpu& c, u32 rm) {
-    Frame f(c, 0x20u, 31u, 0x1Cu);
-    const ResourceMap map{c, rm};
-    c.mem_write32(rm + 0x10u, 0u);
-    for (u32 node = map.begin(); node != map.end(); node = map.next(node)) {
-        if (f.vcall(c.mem_read32(node + 0x10u), 0x14u, 0x80012A7Cu, {c.mem_read32(node + 0x10u)}) == 3u) continue;
-        f.vcall(c.mem_read32(node + 0x10u), 0xCu, 0x80012A9Cu, {c.mem_read32(node + 0x10u)});
-        map.count_pending();
-    }
-}
-
-// 0x800122A0(task, f1 dt): ResourceManagerTask exec.
-void resource_task_exec(Cpu& c) {
-    Frame f(c, 0x10u);
-    f.save_double(8u, 31u);
-    const u32 rm = f.call(kResourceSingleton, 0x800122B8u, {});
-    f.call(kResourceUpdate, 0x800122C0u, {rm});
-}
-
 // ---- TStageInitalizeTask (0x48 bytes) ----------------------------------------------------------------------------
 // +0x28 flags (1 start: create players, 2 restart / continue), +0x2C settle count, +0x30 read-pause countdown (30),
 // +0x34 start point (vec3), +0x40 point-set byte.
@@ -449,120 +431,6 @@ u32 retry_dat(Cpu& c, u32 manager) {
     return 1u;
 }
 
-// 0x801783D4(manager): the stage build (StageManager state 0). Every task creation, allocation and loose-file read of
-// a stage start, in the original's order (RE 06 section 2.1); the object archives are only queued here and load in
-// the next ResourceManagerTask pass.
-u32 build(Cpu& c, u32 manager) {
-    Frame f(c, 0x70u, 28u, 0x50u);
-    f.save_double(0x60u, 31u);
-    f.save_paired(0x68u, 31u);
-    u32 r = f.call(kStartData, 0x801783F4u, {});
-    f.call(kStartReset, 0x801783FCu, {r, 1u});
-    // Task groups and the stage's first tasks: SetManagerTask and TStageInitalizeTask under group 6 (Manager).
-    const u32 g6 = f.call(kTaskGroup, 0x80178408u, {f.call(kTaskRoot, 0x80178400u, {}), 6u});
-    if (const u32 m = f.call(kNew, 0x80178418u, {0x28u}); m != 0u) f.call(0x800CB820u, 0x80178428u, {m, g6});
-    if (const u32 m = f.call(kNew, 0x80178430u, {0x48u}); m != 0u) f.call(kInitCtor, 0x80178444u, {m, g6, 1u});
-    f.call(0x801D3188u, 0x8017844Cu, {0u});  // effect slot 0: CommonEffect (boot reference + 1)
-    f.call(0x801D3188u, 0x80178454u, {3u});  // effect slot 3: the stage's boss effects (queued)
-    mode_singleton(c);
-    if (low_byte(f.call(0x8025E114u, 0x8017845Cu, {}))) c.mem_write8(kGame + 0xC0u, 1u);
-    // ActStageController (BGM name) for a play-mode stage that is not a two-player row.
-    if (c.mem_read8(manager + 0x29u) == 0u && c.mem_read8(kGame + 0x126u) == 0u) {
-        record_singleton(c);
-        if ((row_flags(c, find_row(c, -1)) & kFlagTwoPlayers) == 0u)
-            f.call(0x801D3D20u, 0x801784C0u, {g6, c.mem_read32(kStageRecord)});
-    }
-    const u32 g8 = f.call(kTaskGroup, 0x801784CCu, {f.call(kTaskRoot, 0x801784C4u, {}), 8u});
-    f.call(0x801DA1ECu, 0x801784D8u, {f.call(0x80099B58u, 0x801784D4u, {})});
-    if (const u32 m = f.call(kNew, 0x801784E0u, {0x28u}); m != 0u) f.call(0x801DA140u, 0x801784F0u, {m, g8});
-    const u32 g9 = f.call(kTaskGroup, 0x801784FCu, {f.call(kTaskRoot, 0x801784F4u, {}), 9u});
-    if (const u32 m = f.call(kNew, 0x8017850Cu, {0x28u}); m != 0u) f.call(0x800C9518u, 0x8017851Cu, {m, g9});
-    // EffectManageTask: its manager takes the 1 MiB effect heap.
-    const u32 g16 = f.call(kTaskGroup, 0x80178528u, {f.call(kTaskRoot, 0x80178520u, {}), 0x10u});
-    if (const u32 m = f.call(kNew, 0x80178538u, {0x30u}); m != 0u) f.call(0x801D2498u, 0x8017854Cu, {m, g16, 0x100000u});
-    // Game modes 4 and 5: TStageKeyNoInput (input blocked for 60 passes).
-    if (const u32 mode = c.mem_read32(kGame + 0x38u); mode == 4u || mode == 5u) {
-        if (const u32 m = f.call(kNew, 0x80178570u, {0x38u}); m != 0u) {
-            const double delay = static_cast<double>(std::bit_cast<float>(c.mem_read32(kKeyNoInputDelay)));
-            c.fpr[1].bits[0] = c.fpr[1].bits[1] = std::bit_cast<u64>(delay);
-            f.call(0x801771ECu, 0x80178584u, {m, g6});
-        }
-    }
-    f.call(0x80206868u, 0x80178588u, {});  // common/ScoreData.bin
-    f.call(0x800460C0u, 0x80178598u, {f.call(kTaskGroup, 0x80178594u, {f.call(kTaskRoot, 0x8017858Cu, {}), 0xAu})});
-    // Land +0x180C and G+0x74 := the stage-data table's float for this stage index (copied as stored).
-    const u32 index = c.mem_read32(kStageRecord + 4u);
-    const u32 table = f.call(0x800CBE8Cu, 0x801785A8u, {});
-    const u32 value = c.mem_read32(table + index * 0xC0u + 0xB4u);
-    c.mem_write32(kGame + 0x74u, value);
-    const u32 land = f.call(0x8003A868u, 0x801785C4u, {});
-    c.mem_write32(land + 0x180Cu, value);
-    f.call(0x8003A868u, 0x801785CCu, {});
-    f.call(0x801D2204u, 0x801785DCu, {c.mem_read32(0x8051E328u + 0x14u)});  // FullScreenShimmerDraw
-    const u32 g15 = f.call(kTaskGroup, 0x801785E8u, {f.call(kTaskRoot, 0x801785E0u, {}), 0xFu});
-    f.call(0x801E79ACu, 0x801785F0u, {g15});  // TargetManager
-    f.call(0x80058B2Cu, 0x801785F8u, {g15});  // BulletManager
-    const u32 missions = f.call(0x8006D7D0u, 0x801785FCu, {});
-    f.call(0x8016E4ECu, 0x80178608u, {missions, g15, c.mem_read32(kStageRecord + 4u)});
-    f.call(0x80297B30u, 0x80178610u, {g15});  // PlayerPostManager
-    f.call(kTaskGroup, 0x8017861Cu, {f.call(kTaskRoot, 0x80178614u, {}), 3u});
-    c.mem_write8(manager + 0x14u, 0u);
-    // Sound: the stage's banks (7 .mlt whole-file reads through the heap to ARAM) and AudioDataStage.
-    const u32 id_at_audio = c.mem_read32(kStageRecord);
-    f.call(0x801D66E0u, 0x8017864Cu,
-           {f.call(0x8005328Cu, 0x80178634u, {}), c.mem_read32(kStageRecord + 4u), id_at_audio, c.mem_read8(kGame + 0x124u)});
-    if (c.mem_read8(manager + 0x29u) != 0u || c.mem_read8(kGame + 0x126u) != 0u)
-        f.call(0x801D5218u, 0x80178674u, {f.call(0x8005328Cu, 0x80178670u, {})});
-    // The stage font, handed to the two text managers.
-    f.call(kSprintf, 0x80178688u, {f.at(0x28), kStageFormat, c.mem_read32(kStageRecord)});
-    u32 font = f.call(kNew, 0x80178690u, {0x74u});
-    if (font != 0u) font = f.call(0x8004ABF8u, 0x801786A4u, {font, f.at(0x28), 1u});
-    f.call(0x80177EE0u, 0x801786B0u, {f.at(0x20), font});
-    f.call(0x80177EA0u, 0x801786BCu, {manager + 0x20u, f.at(0x20)});
-    f.call(0x800BA09Cu, 0x801786C8u, {f.at(0x20), 0xFFFFFFFFu});
-    f.call(0x80177E60u, 0x801786D4u, {f.at(0x18), manager + 0x20u});
-    f.call(0x801FB3CCu, 0x801786E0u, {f.call(0x8010A14Cu, 0x801786D8u, {}), f.at(0x18)});
-    f.call(0x8010A264u, 0x801786ECu, {f.at(0x18), 0xFFFFFFFFu});
-    f.call(0x80177E60u, 0x801786F8u, {f.at(0x10), manager + 0x20u});
-    f.call(0x802E5EF4u, 0x80178704u, {f.call(0x801178FCu, 0x801786FCu, {}), f.at(0x10)});
-    f.call(0x8010A264u, 0x80178710u, {f.at(0x10), 0xFFFFFFFFu});
-    // Set data (area 01): setid.bin, the layouts, and the preload pass that queues the object archives.
-    const u32 set = f.call(0x800C9F6Cu, 0x80178714u, {});
-    f.call(0x800CBC54u, 0x80178720u, {set, c.mem_read32(kStageRecord), c.mem_read32(kStageRecord + 4u)});
-    f.call(0x801A2CFCu, 0x80178728u, {f.call(0x80119560u, 0x80178724u, {})});
-    f.call(0x801D0CE0u, 0x80178730u, {f.call(0x800D55D4u, 0x8017872Cu, {})});  // camera pre / post tasks
-    f.call(0x801CEC6Cu, 0x8017873Cu, {f.call(0x80099D20u, 0x80178734u, {}), c.mem_read32(kStageRecord)});  // cam.dat
-    f.call(0x801727C4u, 0x80178740u, {});
-    f.call(0x80177798u, 0x80178748u, {manager});  // light.bin
-    f.call(0x8034C25Cu, 0x80178750u, {f.call(0x801782ECu, 0x8017874Cu, {})});
-    f.call(0x801747A0u, 0x80178758u, {f.call(0x801727C4u, 0x80178754u, {})});  // stage-action task
-    f.call(0x800C0794u, 0x8017875Cu, {});  // TGameInfomation (HUD)
-    record_singleton(c);
-    if (const u32 row = find_row(c, static_cast<s32>(c.mem_read32(kStageRecord))); row != 0u) {
-        if (const u32 hook = typed_row(row)->hooks.build; hook != 0u) f.call(hook, 0x80178784u, {row});
-    }
-    f.call(0x80345228u, 0x80178788u, {});  // per-stage colour words
-    // TFogSet: queues the .fog asynchronously (area 05).
-    u32 fog = f.call(kNew, 0x80178790u, {0x30u});
-    if (fog != 0u) {
-        const u32 land_disp = f.call(0x800461A0u, 0x8017879Cu, {});
-        fog = f.call(0x8016AD3Cu, 0x801787B0u, {fog, c.mem_read32(land_disp + 8u), 0u});
-    }
-    f.call(0x801788C4u, 0x801787C0u, {f.at(8), fog});
-    f.call(0x80178834u, 0x801787CCu, {manager + 0x18u, f.at(8)});
-    f.call(0x80178874u, 0x801787D8u, {f.at(8), 0xFFFFFFFFu});
-    // dat.one, asynchronously (it starts once the read pause lifts).
-    const bool requested = low_byte(f.call(kDatRequest, 0x801787E4u, {manager, 1u}));
-    if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) {
-        sink->on_build_end(current_id(c), static_cast<int>(c.mem_read32(kStageRecord + 4u)));
-        if (requested) sink->on_dat_requested(current_id(c));
-    }
-    if (!requested) return 0u;
-    clear_start_floats(c, kZeroF32, true);
-    f.call(0x80337DC0u, 0x8017880Cu, {kGame + 0x88u});
-    return 1u;
-}
-
 // 0x801781B8(manager): the teardown (StageManager state 3). Releases in the original's order; the boot-resident
 // CommonEffect / shadow.one / sound bank 0 keep their boot references.
 u32 teardown(Cpu& c, u32 manager) {
@@ -649,39 +517,8 @@ void request_end(Cpu& c, u32 manager) {
     c.mem_write8(manager + 0xCu, 1u);
 }
 
-// The "request InitAction" step after a successful build or retry (0x80178A48).
-void request_init_action(Frame& f, Cpu& c, u32 manager, u32 holder_link, u32 controller_link, u32 request_link) {
-    c.mem_write32(manager + 8u, 2u);
-    const u32 holder = f.call(0x800BB1D0u, holder_link, {});
-    c.mem_write32(holder + 0x30u, 1u);
-    f.call(kActionRequest, request_link, {f.call(kActionController, controller_link, {holder}), 2u, 0u});
-}
-
-// 0x80178A48(manager): StageManager update. 0 build, 1 retry dat.one, 2 run, 3 teardown (returns the exit code).
-u32 stage_update(Cpu& c, u32 manager) {
-    Frame f(c, 0x10u, 31u, 0xCu);
-    switch (static_cast<s32>(c.mem_read32(manager + 8u))) {
-    case 0:
-        if (low_byte(f.call(kBuild, 0x80178A8Cu, {manager})))
-            request_init_action(f, c, manager, 0x80178AA0u, 0x80178AACu, 0x80178AB8u);
-        else
-            c.mem_write32(manager + 8u, 1u);
-        return 1u;
-    case 1:
-        if (low_byte(f.call(kRetryDat, 0x80178ACCu, {manager})))
-            request_init_action(f, c, manager, 0x80178AE0u, 0x80178AECu, 0x80178AF8u);
-        return 1u;
-    case 2:
-        f.call(0x8017813Cu, 0x80178B00u, {manager});
-        return 1u;
-    case 3: {
-        const u32 done = f.call(kTeardown, 0x80178B08u, {manager});
-        return c.mem_read32(f.call(kActionController, 0x80178B0Cu, {done}) + 0x10u);
-    }
-    default:
-        return 1u;
-    }
-}
+// The owners whose callees can leave to the dispatcher (a file read yields): written over the register image.
+#include "stageload/guest_owners_continuable.h"
 
 // ---- RestartAction 0x802062AC / ContinueAction 0x802046BC ----------------------------------------------------------
 // action +4 state, +8 countdown. State 0 waits for 0x80044E38 == 1, resets the stage objects; state 1 (after the
@@ -856,11 +693,9 @@ struct Owner {
 #define STAGELOAD_V(expr) [](Cpu& c) { expr; }
 
 const Owner kOwners[] = {
-    {{kResourceTaskExec, "ResourceManagerTask::exec"}, STAGELOAD_V(resource_task_exec(c))},
     {{kResourceKeyRemove, "ResourceManager::remove"}, STAGELOAD_V(resource_remove(c, c.gpr[3], c.gpr[4]))},
     {{kResourceKeyDynamic, "ResourceManager::addDynamic"}, STAGELOAD_R(resource_add_dynamic(c, c.gpr[3], c.gpr[4]))},
     {{kResourceKeyAdd, "ResourceManager::add"}, STAGELOAD_R(resource_add(c, c.gpr[3], c.gpr[4], c.gpr[5]))},
-    {{kResourceUpdate, "ResourceManager::update"}, STAGELOAD_V(resource_update(c, c.gpr[3]))},
     {{kRecordSingleton, "StageRecord singleton"}, STAGELOAD_R(record_singleton(c))},
     {{kMarkUsedTypes, "SetData::markUsedTypes (setid.bin)"},
      STAGELOAD_R(mark_used_types(c, c.gpr[3], c.gpr[4], c.gpr[5]))},
@@ -874,9 +709,7 @@ const Owner kOwners[] = {
     {{kCurrentStageManager, "StageManager::current"}, STAGELOAD_R(c.mem_read32(kCurrentManager))},
     {{kTeardown, "StageManager::teardown"}, STAGELOAD_R(teardown(c, c.gpr[3]))},
     {{kRetryDat, "StageManager::retryDat"}, STAGELOAD_R(retry_dat(c, c.gpr[3]))},
-    {{kBuild, "StageManager::build"}, STAGELOAD_R(build(c, c.gpr[3]))},
     {{kModeSingleton, "StageManager mode singleton"}, STAGELOAD_R(mode_singleton(c))},
-    {{kStageUpdate, "StageManager::update"}, STAGELOAD_R(stage_update(c, c.gpr[3]))},
     {{kSetTeardown, "StageManager::setTeardown"}, STAGELOAD_V(c.mem_write32(c.gpr[3] + 8u, 3u))},
     {{kRequestEnd, "StageManager::requestEnd"}, STAGELOAD_V(request_end(c, c.gpr[3]))},
     {{kManagerCtor, "StageManager::ctor"}, STAGELOAD_R(manager_ctor(c, c.gpr[3], c.gpr[4], c.gpr[5]))},
@@ -889,14 +722,6 @@ const Owner kOwners[] = {
 #undef STAGELOAD_R
 #undef STAGELOAD_V
 
-constexpr std::size_t kOwnerCount = sizeof(kOwners) / sizeof(kOwners[0]);
-
-const std::array<OwnedFunction, kOwnerCount> kInfos = [] {
-    std::array<OwnedFunction, kOwnerCount> out{};
-    for (std::size_t i = 0; i < kOwnerCount; ++i) out[i] = kOwners[i].info;
-    return out;
-}();
-
 void install_owner(Cpu& c, const Owner& o) {
     const Body body = o.body;
     c.install_hle(o.info.address, [body](Cpu& cpu) {
@@ -906,27 +731,61 @@ void install_owner(Cpu& c, const Owner& o) {
             // guest_call already requested the stop.
         }
         return true;  // an owner never declines
-    }, o.info.name);
+    }, std::string("stageload: ") + o.info.name);
+}
+
+void install_resumable(Cpu& c, u32 address, const char* name, bool (*serve)(Cpu&, u32)) {
+    c.install_hle(address, [serve, address](Cpu& cpu) {
+        serve(cpu, address);
+        return true;  // an owner never declines
+    }, std::string("stageload: ") + name);
+}
+
+template <class F>
+void for_each_resumable_entry(F&& f) {
+    const auto sites = [&](const Resumable& owner, const u32* list, std::size_t n) {
+        f(owner.address, owner.name, owner.serve);
+        for (std::size_t i = 0; i < n; ++i) f(list[i], "entry: a call returned", owner.serve);
+    };
+    sites(kResumable[0], kBuildSites, std::size(kBuildSites));
+    sites(kResumable[1], kStageUpdateSites, std::size(kStageUpdateSites));
+    sites(kResumable[2], kResourceUpdateSites, std::size(kResourceUpdateSites));
+    sites(kResumable[3], kResourceTaskSites, std::size(kResourceTaskSites));
+}
+
+std::vector<OwnedFunction> make_proven() {
+    std::vector<OwnedFunction> out;
+    for (const Owner& o : kOwners) out.push_back(o.info);
+    for (const Resumable& r : kResumable) out.push_back({r.address, r.name});
+    return out;
+}
+std::vector<OwnedFunction> make_installed() {
+    std::vector<OwnedFunction> out;
+    for (const Owner& o : kOwners)
+        if (o.info.address != kMarkUsedTypes) out.push_back(o.info);
+    for_each_resumable_entry([&](u32 a, const char* name, bool (*)(Cpu&, u32)) { out.push_back({a, name}); });
+    return out;
+}
+const std::vector<OwnedFunction>& proven() {
+    static const std::vector<OwnedFunction> v = make_proven();
+    return v;
+}
+const std::vector<OwnedFunction>& installed() {
+    static const std::vector<OwnedFunction> v = make_installed();
+    return v;
 }
 
 }  // namespace
 
-std::span<const OwnedFunction> owned_functions() noexcept { return kInfos; }
+std::span<const OwnedFunction> owned_functions() noexcept { return proven(); }
+std::span<const OwnedFunction> installed_owners() noexcept { return installed(); }
 
 void set_sink(StageLoadSink* sink) noexcept { g_sink.store(sink, std::memory_order_release); }
 
-void install(Cpu& c) {
-    for (const Owner& o : kOwners) install_owner(c, o);
-}
-
-bool install_one(Cpu& c, u32 address) {
-    for (const Owner& o : kOwners) {
-        if (o.info.address == address) {
-            install_owner(c, o);
-            return true;
-        }
-    }
-    return false;
+void install(Cpu& c, bool with_setid_marks) {
+    for (const Owner& o : kOwners)
+        if (with_setid_marks || o.info.address != kMarkUsedTypes) install_owner(c, o);
+    for_each_resumable_entry([&](u32 a, const char* name, bool (*serve)(Cpu&, u32)) { install_resumable(c, a, name, serve); });
 }
 
 }  // namespace stageload::guest

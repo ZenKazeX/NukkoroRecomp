@@ -152,7 +152,7 @@ struct Machine {
         }
         cpu.reset();
         cpu.set_msr(cpu.msr() | kMsrDR | kMsrIR | kMsrFP);
-        if (native) sg::install(cpu);
+        if (native) sg::install(cpu, true);
     }
 
     void stub(u32 address, u32 arity, Ret kind) {

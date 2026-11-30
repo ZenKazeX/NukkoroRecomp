@@ -132,6 +132,7 @@ option(SHADOW_RENDER_LIFTED "Lower the RenderWare driver into the native rendere
 # build directory only.
 # ---------------------------------------------------------------------------
 set(SHADOW_RECOMP_DOL "" CACHE FILEPATH "main.dol to statically recompile (optional)")
+option(SHADOW_NATIVE_STAGELOAD "Own the stage-load flow natively (docs/distance-streaming/stageload); OFF = the A/B baseline with the guest bodies" ON)
 set(SHADOW_RECOMP_FUNCTIONS "${CMAKE_CURRENT_SOURCE_DIR}/extract/functions.csv"
     CACHE FILEPATH "Function address/size table driving the recompiler")
 # Code-mod variant (docs/mods/codemods/RECOMPILE.md): the retail PAL main.dol that SHADOW_RECOMP_DOL is an in-place
@@ -995,6 +996,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_motion_store.cpp
     # SubQ batch B003: the motion bank registry, native (docs/NATIVE_WINDOWS_MIGRATION.md section 8).
     runtime/src/gekko/native_motion_bank_store.cpp
+    # Distance + streaming piece stageload: the stage-load flow's native owners (docs/distance-streaming/stageload).
+    runtime/src/stageload/guest_owners.cpp
     runtime/src/gekko/native_sound_banks.cpp
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
@@ -1150,7 +1153,10 @@ if(SHADOW_RW_ALLOC)
     target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_RW_ALLOC_DEFAULT=1)
 endif()
 target_compile_features(shadow_runtime_common PUBLIC cxx_std_20)
-target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods)
+target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods shadow_stageload)
+if(NOT SHADOW_NATIVE_STAGELOAD)
+    target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_NATIVE_STAGELOAD=0)
+endif()
 # The development link (gekko/dev_link.h) connects to the comparison workstation over loopback TCP.
 if(WIN32 AND NOT SHADOW_SHIPPING)  # ES: the dev link is compiled out of the shipping exe
     target_link_libraries(shadow_runtime_common PUBLIC ws2_32)
@@ -1402,6 +1408,15 @@ else()
     # Guest functions a runtime handler always serves: the generator emits only
     # a thunk to the owner (Cpu::serve_native_owner); startup checks each one.
     set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_SOURCE_DIR}/extract/native-owners.txt")
+    if(NOT SHADOW_NATIVE_STAGELOAD)
+        # The A/B baseline: the stageload owners (runtime/src/stageload/guest_owners.cpp) left out, the guest bodies kept.
+        file(READ "${SHADOW_RECOMP_NATIVE_OWNERS}" _sl_owners)
+        string(REGEX REPLACE "
+0x[0-9A-Fa-f]+ stageload: [^
+]*" "" _sl_owners "${_sl_owners}")
+        set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_BINARY_DIR}/native-owners-no-stageload.txt")
+        file(CONFIGURE OUTPUT "${SHADOW_RECOMP_NATIVE_OWNERS}" CONTENT "${_sl_owners}" @ONLY NEWLINE_STYLE UNIX)
+    endif()
     list(APPEND SHADOW_RECOMP_ARGS --native-owners "${SHADOW_RECOMP_NATIVE_OWNERS}")
     # Side-effect-free polling loops: their taken back edge waits for an event,
     # so the generator emits the game clock's wait there (Cpu::idle_wait). The
@@ -2954,7 +2969,7 @@ if(SHADOW_BUILD_TESTS)
         foreach(stageload_control "" "--control-countdown" "--control-key-order" "--control-alloc-size" "--control-record" "--control-restart-group")
             set(stageload_name stageload_oracle_tests${stageload_control})
             if(stageload_control STREQUAL "")
-                add_executable(stageload_oracle_tests runtime/tests/stageload_oracle_tests.cpp runtime/src/stageload/guest_owners.cpp)
+                add_executable(stageload_oracle_tests runtime/tests/stageload_oracle_tests.cpp)
                 target_link_libraries(stageload_oracle_tests PRIVATE shadow_stageload shadow_runtime_reference)
                 if(MSVC)
                     target_compile_options(stageload_oracle_tests PRIVATE /W4 /permissive-)

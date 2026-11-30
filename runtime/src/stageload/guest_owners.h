@@ -22,6 +22,7 @@
 
 #include "gekko/cpu.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -41,11 +42,23 @@ struct OwnedFunction {
 
 /// Every guest function this piece owns (the INVENTORY's PROVEN rows).
 std::span<const OwnedFunction> owned_functions() noexcept;
+/// What the game image installs (extract/native-owners.txt, the stageload block): every owned function but the setid
+/// marks 0x800CA7F0 (the setobj piece may own it; the integrator keeps one), plus the return-site entries of the
+/// resumable owners (build, StageManager update, ResourceManager update, ResourceManagerTask exec).
+std::span<const OwnedFunction> installed_owners() noexcept;
 
-/// Installs every owner as an HLE handler on c (it never declines a call).
-void install(Cpu& c);
-/// Installs one owner; false when the address is not an owned function.
-bool install_one(Cpu& c, u32 address);
+/// The owner table native_file_api_tests compares with extract/native-owners.txt.
+struct Owners {
+    static const OwnedFunction* addresses(std::size_t& count) noexcept {
+        const auto list = installed_owners();
+        count = list.size();
+        return list.data();
+    }
+};
+
+/// Installs the owners as HLE handlers on c (an owner never declines a call). The game installs without the setid
+/// marks; the oracle installs everything it proves.
+void install(Cpu& c, bool with_setid_marks = false);
 
 /// The host-side hook sink (Far World preload, far_preload.h): called at the end of the build, after the dat.one request,
 /// at the start of the teardown and when restart / continue create their init task. Host-only: a sink reads nothing
