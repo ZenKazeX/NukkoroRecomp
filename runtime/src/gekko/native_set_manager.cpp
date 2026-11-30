@@ -1838,6 +1838,16 @@ bool NativeSetManager::installed_in_game(u32 address) noexcept {
         // Gadget::Update is the exec of 158 vtables: owning it puts two guest calls on every gadget's every frame for
         // no rule of this area (it only sequences the gate and the class update); it stays game code.
         case kGadgetUpdate:
+        // The per-object leave gate and its helpers: Gadget::IsFinished / IsOutOfRange / LeaveRequested, the slot's
+        // leave request and the link-switch getter run for every live gadget every frame (about 1.1 M calls on the
+        // Westopolis tape) and are a few loads each; an owner's dispatch costs more than their translated bodies
+        // (measured: +0.58 % game-thread cycles with them owned, ab\west-s5). They stay game code; they call the owned
+        // slot API and NativeObjectRange's leave test.
+        case kGadgetIsFinished:
+        case kGadgetIsOutOfRange:
+        case kGadgetLeaveRequested:
+        case kLeaveRequested:
+        case kSwitchGet:
         // The file-reading load path: 0x800450C4 yields the guest thread whenever another thread of its priority is
         // ready (NativeOne declines then and the RtGCNFS read yields), and guest_call cannot cross a yield. These four
         // stay game code; everything they call in this area (mark used, preload, factory indices, paths, swaps,

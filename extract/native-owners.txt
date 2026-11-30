@@ -832,7 +832,8 @@
 # runtime/src/gekko/native_set_manager.cpp (NativeSetManager::install): the layout-object manager - the slot API,
 # the per-frame spawn / leave pass and its gate, link groups, restart / leave operations, the base Gadget slot methods
 # (docs/distance-streaming/setobj). Must equal the addresses() for which NativeSetManager::installed_in_game() is true
-# (setobj_contract_tests checks it). Gadget::Update and the four file-reading load functions stay game code.
+# (setobj_contract_tests checks it). Gadget::Update, the per-object leave gate (Gadget::IsFinished / IsOutOfRange /
+# LeaveRequested, Slot_LeaveRequested, LinkSwitchTable_Get) and the four file-reading load functions stay game code.
 0x800C9A78 set manager: Slot_SetDataError
 0x800C9A8C set manager: GlobalLeave_Clear
 0x800C9AB4 set manager: GlobalLeave_Set
@@ -844,7 +845,6 @@
 0x800C9CD0 set manager: SetAdapterState::~SetAdapterState
 0x800C9D18 set manager: Slot_SetAux
 0x800C9DD4 set manager: Slot_Reset
-0x800C9E4C set manager: Slot_LeaveRequested
 0x800C9EBC set manager: Slot_RemoveRespawnable
 0x800C9EEC set manager: Slot_RemoveKilled
 0x800C9F1C set manager: Slot_Remove
@@ -903,7 +903,6 @@
 0x800CB948 set manager: Holder_LinkHead
 0x800CB97C set manager: SpawnGate
 0x800CBA3C set manager: Holder_RestartFromCheckpoint
-0x800CBA84 set manager: LinkSwitchTable_Get
 0x800CBAB8 set manager: LinkSwitchTable_Instance
 0x800CBB40 set manager: Holder_AllLeave_A
 0x800CBB80 set manager: Holder_FullReset
@@ -913,9 +912,6 @@
 0x8015AB78 set manager: Gadget::Remove
 0x8015ABA4 set manager: Gadget::RemoveRespawnable
 0x8015ABD0 set manager: Gadget::SetDataError
-0x8015ABFC set manager: Gadget::IsOutOfRange
-0x8015AC3C set manager: Gadget::LeaveRequested
-0x8015AC7C set manager: Gadget::IsFinished
 0x8015AD8C set manager: Gadget::~Gadget
 0x8015AE00 set manager: Gadget::Gadget
 0x80169FC8 set manager: OutsideAllCameras
