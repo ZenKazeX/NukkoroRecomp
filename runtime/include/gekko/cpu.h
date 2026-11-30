@@ -972,9 +972,14 @@ public:
     // benchmark (26.8 M of 138 M) took try_hle_slow + find_hle's shared scan. kHleSlotMul is the best constant of
     // a search over 100,000 odd multipliers on the benchmark's hook set (12 shared slots, 48 calls in 138 M). Exactness never depends on it: a shared slot still takes the exact path. In the generated
     // thunks the address is a literal, so the index is computed at compile time and costs nothing there.
+    // 2026-11-30 (ds-fix-hle, docs/distance-streaming/hle-filter): with the distance/streaming and stage-exit hooks
+    // (1290, 1308 with --far-world) the old constant put 2.0-2.3 % of all guest calls into shared slots.
+    // kHleSlotMul is now the best of 10^9 candidates by the calls that land in a shared slot, hooked or not, measured
+    // per function on the Westopolis / Final Haunt tapes, Far World OFF and ON (hle_slot_search.cpp): about 0.15 %.
+    // The table layout is unchanged; a 16384-slot table measured slower on Final Haunt and was dropped.
     static constexpr u32 kHleSlotBits = 13u;
     static constexpr u32 kHleSlotCount = 1u << kHleSlotBits;
-    static constexpr u32 kHleSlotMul = 1214178991u;
+    static constexpr u32 kHleSlotMul = 926965371u;
     static constexpr u32 hle_slot_of(u32 address) noexcept { return (address * kHleSlotMul) >> (32u - kHleSlotBits); }
     bool try_hle(u32 address) {
         const u32 slot = hle_slots_[hle_slot_of(address)];
