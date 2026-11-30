@@ -15,8 +15,10 @@
 //        |  path -> entry           AssetNamespace (immutable, indexed, 64-bit sizes; files/ plus mod overrides)
 //        |  entry -> guest token    AssetAddressSpace: the 32-bit HANDLE the guest keeps in its own records (RtFile
 //        |                          +0x70, gcCi handles); host-side it decodes to (asset, 64-bit offset)
-//        |  token -> bytes          one copy from a mapped host file (or a replacement) into guest memory
-//     host file system (memory-mapped files; prefetch: gekko/ds_asyncio.h Prefetcher)
+//        |  token -> bytes          one copy from a mapped host file (or a replacement) into guest memory, through
+//        |                          the storage backend: a nio::Vfs read by nio::Engine::shared() (nio/engine.h)
+//     nio (docs/io/NIO_API.md): IOCP / thread-pool engine, mapped files, block cache, prefetch, the VFS's layers (disc
+//     tree, extra files, mods, packs); asynchronous reads of game files for native callers: gekko/nio_assets.h
 //
 // The DVD SDK's 23 entry points and its callback-return entry stay listed in extract/native-owners.txt only so the
 // generator emits thunks instead of the SDK's bodies; install() makes each thunk a refusing owner. The emulation that

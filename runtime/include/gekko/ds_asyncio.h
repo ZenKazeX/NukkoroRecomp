@@ -37,6 +37,7 @@
 
 #include "gekko/asset_runtime.h"
 #include "gekko/types.h"
+#include "nio/engine.h"
 
 namespace gekko {
 
@@ -136,31 +137,33 @@ struct BgReadSizes {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Prefetcher: host page-in of opened files, off the game thread
+// Prefetcher: host page-in of opened files, off the game thread - on the nio engine since the I/O rewrite
 // ---------------------------------------------------------------------------------------------------------------------
 //
-// Contract (not observable; docs/distance-streaming/asyncio/README.md 5):
-//   * submit() is the only game-thread cost: a short mutex and a notify. It never waits for the worker.
-//   * The worker acquires the asset (a mapped view or a replacement's bytes; the resource manager is thread-safe),
-//     asks the OS to read the whole range ahead (PrefetchVirtualMemory / MADV_WILLNEED: large asynchronous reads instead
-//     of 4 KiB faults one by one) and touches one byte per page, so the pages are in this process's working set when
-//     the game thread copies them. It reads host memory only, never guest memory or game state.
+// Contract (not observable; docs/distance-streaming/asyncio/README.md 5, docs/io/io-core/README.md):
+//   * submit() is the only game-thread cost: a short mutex and one queue push on the nio engine at Priority::Prefetch.
+//     It never waits.
+//   * The job (on a nio worker) acquires the asset (a mapped view or a replacement's bytes; the resource manager is
+//     thread-safe), asks the OS to read the whole range ahead (nio::advise_willneed: PrefetchVirtualMemory /
+//     MADV_WILLNEED) and touches one byte per page, so the pages are in this process's working set when the game
+//     thread copies them. It reads host memory only, never guest memory or game state.
 //   * Ordering and timing of everything the guest sees are unchanged: the reads still copy at the points they always
-//     did (W2: the reaper of the next iteration; sync loads: inline). If the worker is behind, the copy takes the page
+//     did (W2: the reaper of the next iteration; sync loads: inline). If the engine is behind, the copy takes the page
 //     faults itself, as before - nothing waits.
-//   * Shutdown: the destructor stops and joins; queued work is dropped (it was only a hint).
+//   * Shutdown: the destructor cancels what is still queued (it was only a hint) and waits for a running job.
 class Prefetcher {
 public:
-    explicit Prefetcher(assets::AssetSystem& assets) noexcept : assets_(assets) {}
+    explicit Prefetcher(assets::AssetSystem& assets) noexcept;
+    Prefetcher(assets::AssetSystem& assets, nio::Engine& engine) noexcept;
     ~Prefetcher();
     Prefetcher(const Prefetcher&) = delete;
     Prefetcher& operator=(const Prefetcher&) = delete;
 
     void start();
-    bool running() const noexcept { return worker_.joinable(); }
+    bool running() const noexcept { return started_; }
     // Game thread. Queues `id` unless it is already queued.
     void submit(assets::AssetId id);
-    // Tests: waits until the queue is empty and the worker idle (never called by the game).
+    // Tests: waits until nothing submitted is queued or running (never called by the game).
     void drain_for_test();
 
     struct Stats {
@@ -170,16 +173,17 @@ public:
     Stats stats() const;
 
 private:
-    void work(std::stop_token stop);
+    void page_in(assets::AssetId id);
 
     assets::AssetSystem& assets_;
+    nio::Engine& engine_;
+    std::uint64_t group_;  // this prefetcher's cancel group on the engine
     mutable std::mutex mutex_;
-    std::condition_variable_any wake_;
     std::condition_variable idle_;
-    std::deque<assets::AssetId> queue_;
-    bool busy_ = false;
+    std::unordered_map<u32, bool> queued_;  // ids queued and not started
+    u64 outstanding_ = 0;                   // posted and not finished
+    bool started_ = false;
     Stats stats_;
-    std::jthread worker_;  // last: stopped and joined first
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

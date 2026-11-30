@@ -9,11 +9,13 @@
 
 #include "gekko/gx_texture_decode.h"
 #include "gekko/profiling.h"
+#include "nio/engine.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <span>
 #include <utility>
 
 namespace gekko {
@@ -527,36 +529,36 @@ void NativeAssetManager::parse_file(const std::string& guest_path) {
     // An enabled mod's replacement when there is one (gekko/mod_overlay.h): the same bytes the game reads.
     const std::filesystem::path* modded = mod_overlay::find(guest_path);
     const std::filesystem::path file = modded != nullptr ? *modded : root_ / "files" / guest_path;
-    // Blocking host I/O of the ENTIRE archive into a Domain::Streaming buffer,
-    // on the worker thread - a separate allocation and a separate read from the
-    // mapped view FileProvider hands the guest for the same file, so the same
-    // bytes can be paid for twice. `bytes` outlives the zone, so it is declared
-    // above the block and filled inside it; `input` is dead after the read and
-    // stays in.
+    // The file through nio (docs/io/io-core/README.md): one positional read of the whole file into a Domain::Streaming
+    // buffer on this worker thread (an unmapped source: one large sequential read instead of 4 KiB soft faults
+    // through a second mapping of the same file).
     shadow::memory::Vector<u8, shadow::memory::Domain::Streaming> bytes;
+    const nio::SourcePtr source = nio::open_host_file(file, nio::OpenOptions{false, true});
+    if (source == nullptr) {
+        GEKKO_PROFILE_MESSAGE_LITERAL("res/parse-file-missing");
+        return;
+    }
+    const u8* data = nullptr;
+    std::size_t size = 0;
     {
         GEKKO_PROFILE_ZONE("res/parse-read");
-        std::ifstream input(file, std::ios::binary | std::ios::ate);
-        if (!input) {
-            GEKKO_PROFILE_MESSAGE_LITERAL("res/parse-file-missing");
+        if (source->size() == 0u) return;
+        bytes.resize(static_cast<std::size_t>(source->size()));
+        std::uint64_t got = 0;
+        if (source->read(0, std::span<std::byte>(reinterpret_cast<std::byte*>(bytes.data()), bytes.size()), got) !=
+                nio::Status::Ok ||
+            got != bytes.size())
             return;
-        }
-        const auto file_size = input.tellg();
-        if (file_size <= 0) return;
-        GEKKO_PROFILE_VALUE(static_cast<std::streamoff>(file_size));
-        bytes.resize(static_cast<std::size_t>(file_size));
-        input.seekg(0);
-        if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return;
-        // The largest transient allocation in this subsystem, as a quantity
-        // over time rather than only as a zone value - this is the plot that
-        // makes the double payment above concrete.
-        GEKKO_PROFILE_PLOT("res/parse-bytes", static_cast<double>(bytes.size()));
+        data = bytes.data();
+        size = bytes.size();
+        GEKKO_PROFILE_VALUE(size);
+        GEKKO_PROFILE_PLOT("res/parse-bytes", static_cast<double>(size));
     }
-    GEKKO_PROFILE_VALUE(bytes.size());
+    GEKKO_PROFILE_VALUE(size);
 
     if (guest_path.compare(guest_path.size() - 4u, 4u, ".one") == 0) {
         OneArchive archive;
-        if (!OneArchive::parse(bytes.data(), bytes.size(), archive)) {
+        if (!OneArchive::parse(data, size, archive)) {
             GEKKO_PROFILE_MESSAGE_LITERAL("res/one-parse-failed");
             return;
         }
@@ -577,7 +579,7 @@ void NativeAssetManager::parse_file(const std::string& guest_path) {
                               member_bytes.size());
         }
     } else {
-        register_textures(guest_path, bytes.data(), bytes.size());
+        register_textures(guest_path, data, size);
     }
 }
 

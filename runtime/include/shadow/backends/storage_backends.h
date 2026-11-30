@@ -1,7 +1,7 @@
 // Storage backends of the runtime contract (shadow/runtime/v1/runtime.h) and their registry.
 //
 //   host-directory   the extracted disc tree (<game data>/files) on the host file system: every file a mapped view
-//                    (gekko::assets::FileProvider). What the PC build has always read.
+//                    (a nio::Vfs of lazily mapped files). What the PC build has always read.
 //   gamecube-disc    the console's own medium: a GameCube disc image (GCM; tools/platform/gcm.py rebuilds it from the
 //                    extracted sys/ and files/ at the offsets the original fst.bin gives). The tree is the image's
 //                    FST, read from the image (boot.bin 0x424 / 0x428), and each file is the extent its FST entry
@@ -25,6 +25,10 @@
 namespace gekko::assets {
 class AssetSystem;
 }
+namespace nio {
+class Vfs;
+class Engine;
+}  // namespace nio
 
 namespace shadow::backends {
 
@@ -40,6 +44,22 @@ struct StorageOptions {
     // as scanned (the default: no mod loaded).
     std::vector<std::pair<std::string, std::filesystem::path>> overlays;
 };
+
+// Both backends are nio VFSs read through nio::Engine::shared() (docs/io/io-core/README.md); their keys are the
+// VFS's FileIds. nio_backed() gives the VFS and engine behind a backend (null for a backend that is not on nio).
+class NioBacked {
+public:
+    virtual const nio::Vfs& vfs() const noexcept = 0;
+    virtual nio::Engine& engine() const noexcept = 0;
+    // Starts the background opens of every file (once; armed at enumeration unless GEKKO_ASSET_PREOPEN=0). The game
+    // calls it when the guest starts, after the renderer's start-up.
+    virtual void start_background_opens() const noexcept = 0;
+
+protected:
+    ~NioBacked() = default;
+};
+const NioBacked* nio_backed(const runtime::v1::Storage* storage) noexcept;
+void start_background_opens(const runtime::v1::Storage* storage) noexcept;
 
 // The names create_storage accepts, in registry order.
 std::vector<std::string_view> storage_backend_names();

@@ -32,6 +32,7 @@
 
 #include "gekko/asset_runtime.h"
 #include "gekko/types.h"
+#include "nio/source.h"
 
 namespace gekko::assets {
 
@@ -68,10 +69,10 @@ public:
     void prefault() const noexcept;
 
 private:
+    // nio::MappedFile since the I/O rewrite (docs/io/io-core/README.md): one mapping implementation in the port.
+    std::shared_ptr<const nio::MappedFile> file_;
     const u8* base_ = nullptr;
     u64 size_ = 0;
-    void* file_handle_ = nullptr;
-    void* mapping_handle_ = nullptr;
 };
 
 // Host files, mapped lazily. `key` is an index into the path table, so an

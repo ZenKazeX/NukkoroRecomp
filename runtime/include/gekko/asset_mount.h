@@ -25,6 +25,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,6 +37,10 @@
 #include "gekko/asset_runtime.h"
 #include "gekko/types.h"
 #include "shadow/runtime/v1/runtime.h"
+
+namespace nio {
+class Source;
+}
 
 namespace gekko::assets {
 
@@ -170,6 +175,7 @@ public:
     // offset of dest[0] and the bytes copied. It runs on the reading thread and must keep the size. Unset: none.
     using ReadPatch = std::function<void(AssetId id, u64 offset, u8* dest, u64 length)>;
     void set_read_patch(ReadPatch patch) { read_patch_ = std::move(patch); }
+    const ReadPatch& read_patch() const noexcept { return read_patch_; }
 
     // What the most recent read resolved to. Reporting only.
     const std::string& last_path() const noexcept { return last_path_; }
@@ -201,6 +207,9 @@ public:
     AssetRegistry& registry() noexcept { return registry_; }
     const AssetRegistry& registry() const noexcept { return registry_; }
     ResourceManager& resources() noexcept { return resources_; }
+    // The asset as a nio source with exactly the bytes read() copies (declared size, replacement, read patch); null for
+    // an invalid id. Built once per asset; any thread after the mount (gekko/nio_assets.h, nio_assets.cpp).
+    std::shared_ptr<nio::Source> nio_source(AssetId id);
     const AssetAddressSpace& space() const noexcept { return space_; }
 
 private:
@@ -248,6 +257,9 @@ private:
     std::string last_movie_path_;
     u64 last_offset_ = 0;
     std::vector<bool> seen_;  // index = AssetId::value
+    // gekko/nio_assets.h: one nio source per asset, built on first use (any thread).
+    std::mutex nio_mutex_;
+    std::vector<std::shared_ptr<nio::Source>> nio_sources_;
     std::vector<std::string> touched_;
     u32 touched_count_ = 0;
     bool track_touched_ = false;

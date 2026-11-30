@@ -31,126 +31,44 @@ namespace gekko::assets {
 
 MappedFile::~MappedFile() { close(); }
 
-MappedFile::MappedFile(MappedFile&& o) noexcept
-    : base_(o.base_), size_(o.size_), file_handle_(o.file_handle_),
-      mapping_handle_(o.mapping_handle_) {
+MappedFile::MappedFile(MappedFile&& o) noexcept : file_(std::move(o.file_)), base_(o.base_), size_(o.size_) {
     o.base_ = nullptr;
     o.size_ = 0;
-    o.file_handle_ = nullptr;
-    o.mapping_handle_ = nullptr;
 }
 
 MappedFile& MappedFile::operator=(MappedFile&& o) noexcept {
     if (this != &o) {
-        close();
+        file_ = std::move(o.file_);
         base_ = o.base_;
         size_ = o.size_;
-        file_handle_ = o.file_handle_;
-        mapping_handle_ = o.mapping_handle_;
         o.base_ = nullptr;
         o.size_ = 0;
-        o.file_handle_ = nullptr;
-        o.mapping_handle_ = nullptr;
     }
     return *this;
 }
 
 bool MappedFile::open(const std::filesystem::path& path) {
     close();
-#ifdef _WIN32
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER length{};
-    if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0) {
-        CloseHandle(file);
-        return false;  // an empty file has nothing to map, and that is not a mapping
-    }
-    const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (mapping == nullptr) {
-        CloseHandle(file);
-        return false;
-    }
-    const void* base = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    if (base == nullptr) {
-        CloseHandle(mapping);
-        CloseHandle(file);
-        return false;
-    }
-    base_ = static_cast<const u8*>(base);
-    size_ = static_cast<u64>(length.QuadPart);
-    // ES-M5 (2026-10-20, proposed by CH): the view is all this object needs. A mapped view keeps its own reference
-    // to the file-mapping object, and the mapping object keeps the file open, until UnmapViewOfFile (MapViewOfFile /
-    // CreateFileMapping documentation), so both handles can go now. Nothing else used them: the size is kept above,
-    // and close() only closes what is still held. With the mount's pre-open this was two kernel handles per asset
-    // file for the whole run (~6,960 of the ~7,600). The POSIX path already closes its descriptor after mmap.
-    CloseHandle(mapping);
-    CloseHandle(file);
-    file_handle_ = nullptr;
-    mapping_handle_ = nullptr;
+    // nio's mapping (nio/source.h): the view keeps the file; no handle stays open (ES-M5).
+    std::shared_ptr<const nio::MappedFile> file = nio::MappedFile::open(path);
+    // an empty file has nothing to map, and that is not a mapping (this class's contract since 2026-10)
+    if (file == nullptr || file->size() == 0u) return false;
+    base_ = file->data();
+    size_ = file->size();
+    file_ = std::move(file);
     return true;
-#else
-    const int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) return false;
-    struct stat st {};
-    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd);
-        return false;
-    }
-    void* base = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) return false;
-    base_ = static_cast<const u8*>(base);
-    size_ = static_cast<u64>(st.st_size);
-    mapping_handle_ = base;
-    return true;
-#endif
 }
 
 void MappedFile::prefault() const noexcept { prefault_range(base_, size_); }
 
-void prefault_range(const void* base, u64 size) noexcept {
-    if (base == nullptr || size == 0u) return;
-#ifdef _WIN32
-    // PrefetchVirtualMemory issues the reads asynchronously and never blocks
-    // on them. It is Windows 8+, so resolve it dynamically and simply do
-    // nothing on older systems: this is an optimisation, and failing to warm
-    // must never fail a load.
-    using PrefetchFn = BOOL(WINAPI*)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
-    static const PrefetchFn prefetch = []() -> PrefetchFn {
-        const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-        if (kernel == nullptr) return nullptr;
-        return reinterpret_cast<PrefetchFn>(
-            reinterpret_cast<void*>(GetProcAddress(kernel, "PrefetchVirtualMemory")));
-    }();
-    if (prefetch == nullptr) return;
-    WIN32_MEMORY_RANGE_ENTRY range{};
-    range.VirtualAddress = const_cast<void*>(base);
-    range.NumberOfBytes = static_cast<SIZE_T>(size);
-    prefetch(GetCurrentProcess(), 1, &range, 0);
-#else
-    // madvise wants a page-aligned start: widen the range down to its page.
-    const std::uintptr_t page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
-    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(base);
-    const std::uintptr_t start = at & ~(page - 1u);
-    ::madvise(reinterpret_cast<void*>(start), static_cast<std::size_t>(size + (at - start)), MADV_WILLNEED);
-#endif
-}
+void prefault_range(const void* base, u64 size) noexcept { nio::advise_willneed(base, size); }
 
 void MappedFile::close() noexcept {
-#ifdef _WIN32
-    if (base_ != nullptr) UnmapViewOfFile(base_);
-    if (mapping_handle_ != nullptr) CloseHandle(static_cast<HANDLE>(mapping_handle_));
-    if (file_handle_ != nullptr) CloseHandle(static_cast<HANDLE>(file_handle_));
-#else
-    if (mapping_handle_ != nullptr) ::munmap(mapping_handle_, static_cast<std::size_t>(size_));
-#endif
+    file_.reset();
     base_ = nullptr;
     size_ = 0;
-    file_handle_ = nullptr;
-    mapping_handle_ = nullptr;
 }
+
 
 namespace {
 
@@ -178,16 +96,7 @@ bool copy_with_zero_fill(const u8* base, u64 size, u64 offset, u64 length, u8* d
 
 }  // namespace
 
-void release_view_pages(const void* base, u64 size) noexcept {
-#ifdef _WIN32
-    if (base == nullptr || size == 0u) return;
-    // ERROR_NOT_LOCKED is the expected result: the call's effect on unlocked pages is the removal from the working set.
-    VirtualUnlock(const_cast<void*>(base), static_cast<SIZE_T>(size));
-#else
-    (void)base;
-    (void)size;
-#endif
-}
+void release_view_pages(const void* base, u64 size) noexcept { nio::release_resident(base, size); }
 
 // ---------------------------------------------------------------------------
 // FileProvider
