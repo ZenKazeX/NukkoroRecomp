@@ -59,6 +59,7 @@
 #include "gekko/native_cri_file_device.h"
 #include "gekko/native_rtgcnfs.h"
 #include "gekko/ds_asyncio.h"
+#include "gekko/io_callers.h"
 #include "gekko/native_jobs.h"
 #include "gekko/native_expand_jobs.h"
 #include "gekko/native_one.h"
@@ -214,6 +215,7 @@ public:
     const NativeOne* native_one() const noexcept { return native_one_.get(); }
     const NativeRtGcnFs* native_rtgcnfs() const noexcept { return rtgcnfs_.get(); }
     const ds_asyncio::AsyncIo* async_io() const noexcept { return async_io_.get(); }
+    const io_callers::IoCallers* io_callers() const noexcept { return io_callers_.get(); }
     // CRI's server threads as native calls at their events (docs/NATIVE_THREADS.md stage B).
     NativeCri& native_cri() noexcept { return *native_cri_; }
     NativeSvm& native_svm() noexcept { return *native_svm_; }
@@ -981,6 +983,9 @@ private:
     // The asyncio piece (ds_asyncio.h): the exists filter's C++ owner and the host prefetcher. After assets_: its worker
     // reads assets_ and is joined first.
     std::unique_ptr<ds_asyncio::AsyncIo> async_io_;
+    // io-callers (io_callers.h): the RW file API / TBGRead owners and the I/O port. After assets_ and rtgcnfs_: its
+    // workers read assets_ and are joined first.
+    std::unique_ptr<io_callers::IoCallers> io_callers_;
     std::unique_ptr<GameplayScheduler> gameplay_scheduler_;
     bool boundary_stop_pending_ = false;
     StopReason boundary_stop_reason_ = StopReason::HostRequest;

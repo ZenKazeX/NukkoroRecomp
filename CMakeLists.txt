@@ -1035,6 +1035,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_cri_file_device.cpp
     runtime/src/gekko/native_rtgcnfs.cpp
     runtime/src/gekko/ds_asyncio.cpp  # distance + streaming rewrite, piece asyncio (docs/distance-streaming/asyncio/)
+    runtime/src/gekko/io_callers.cpp  # I/O rewrite, piece io-callers (docs/io/io-callers/): RW file API / TBGRead owners
     runtime/src/gekko/native_jobs.cpp
     runtime/src/gekko/native_expand_jobs.cpp
     runtime/src/gekko/native_one.cpp
@@ -1076,6 +1077,13 @@ add_library(shadow_runtime_common OBJECT
     # native/hal-alloc: the RwMalloc / RwFree chain above the OS heap
     runtime/src/gekko/native_rw_alloc.cpp
 )
+# io-callers' I/O port (docs/io/io-callers/README.md section 6): on the nio engine once rewrite/io-core is in the tree
+# (the brief's one-file switch, automatic at the merge), else the adapter over the asset system.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/nio/engine.cpp")
+    target_sources(shadow_runtime_common PRIVATE runtime/src/gekko/io_port_nio.cpp)
+else()
+    target_sources(shadow_runtime_common PRIVATE runtime/src/gekko/io_port.cpp)
+endif()
 # The runtime sources the lifted (shipping) tree does not compile. One list: it removes them below, and the generator's
 # liveness roots for that tree (extract/liveness-roots-lifted.txt) are generated without their literals, so guest code
 # only they enter is not kept (tools/ppcrecomp/liveness_roots.py --without; the native_liveness_roots_lifted test
@@ -3700,6 +3708,17 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME ds_asyncio_tests COMMAND ds_asyncio_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(ds_asyncio_tests PROPERTIES TIMEOUT 600 LABELS "reference;native-runtime")
+        # The I/O rewrite, piece io-callers (docs/io/io-callers/): every owner of gekko/io_callers.h against the original
+        # words in the reference interpreter (three configurations, the DVD oracle fixture in one), negative controls;
+        # and the I/O port's host tests (concurrency, priority, cancellation, the wait rule).
+        add_executable(io_callers_tests runtime/tests/io_callers_tests.cpp runtime/tests/support/dvd_oracle_fixture.cpp)
+        target_link_libraries(io_callers_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(io_callers_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET io_callers_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME io_callers_tests COMMAND io_callers_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(io_callers_tests PROPERTIES TIMEOUT 600 LABELS "reference;native-runtime")
         # TExpandBG without a GameCube thread (docs/NATIVE_WORKERS.md W1): the native Thread constructor against the
         # original words in the reference interpreter.
         add_executable(native_expand_jobs_tests runtime/tests/native_expand_jobs_tests.cpp)

@@ -186,12 +186,9 @@ private:
 // The installer
 // ---------------------------------------------------------------------------------------------------------------------
 //
-// Switches (read once at install; default ON since the DVD removal, "0" turns one off - the A/B control and an escape
-// hatch):
-//   SHADOW_DS_NAME_GATE   the C++ owner of 0x801E2A28; its first call publishes NameListGate::shared()
-//   SHADOW_DS_PREFETCH    the host page-in of every RtGCNFS open
-// With SHADOW_DS_NAME_GATE=0 nothing is hooked at 0x801E2A28 and NameListGate::shared() stays null (Far World then
-// falls back to the mounted namespace).
+// io-callers (docs/io/io-callers/README.md): the C++ owner of 0x801E2A28 is installed unconditionally (its first call
+// publishes NameListGate::shared()); the former switches SHADOW_DS_NAME_GATE / SHADOW_DS_PREFETCH are gone. The host
+// page-in of every RtGCNFS open is done by the io-callers I/O port (gekko/io_port.h), not by the Prefetcher.
 class AsyncIo {
 public:
     AsyncIo(Cpu& cpu, assets::AssetSystem& assets) noexcept : cpu_(cpu), assets_(assets) {}

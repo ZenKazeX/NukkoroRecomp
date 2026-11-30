@@ -1910,11 +1910,13 @@ void System::enable_file_api() {
     cri_file_device_->install();
     rtgcnfs_ = std::make_unique<NativeRtGcnFs>(cpu_, assets_, *file_api_);
     rtgcnfs_->install();
-    // The asyncio piece (docs/distance-streaming/asyncio/README.md): the exists filter and the host page-in of opens.
+    // The asyncio piece (docs/distance-streaming/asyncio/README.md): the exists filter's C++ owner.
     async_io_ = std::make_unique<ds_asyncio::AsyncIo>(cpu_, assets_);
     async_io_->install();
-    if (async_io_->prefetching())
-        rtgcnfs_->set_open_observer([io = async_io_.get()](u32 entry) { io->on_open(entry); });
+    // io-callers (docs/io/io-callers/README.md): the RW file API, TBGRead's request / enqueue / completion Task as C++
+    // owners, and the real host I/O behind the publication rule (RtGCNFS's open / transfer / close observers).
+    io_callers_ = std::make_unique<io_callers::IoCallers>(cpu_, assets_, *rtgcnfs_);
+    io_callers_->install();
     native_jobs_ = std::make_unique<NativeJobs>(cpu_);
     native_jobs_->install();
     native_expand_jobs_ = std::make_unique<NativeExpandJobs>(cpu_);

@@ -23,12 +23,6 @@ constexpr u32 kBuffer = 0x8u;          // addi r4, r1, 8
 constexpr u32 kSave = 0x90u;           // stmw r28, 0x90(r1)
 constexpr u32 kNameLimit = 0x10000u;   // a guest name longer than this is not a name (the owner then declines)
 
-// Default on (since the DVD removal); "0" turns a switch off - the A/B control and the escape hatch.
-bool switch_on(const char* name) {
-    const char* v = std::getenv(name);
-    return v == nullptr || !(v[0] == '0' && v[1] == '\0');
-}
-
 // The copy loop's byte transform (0x801E2A48..0x801E2A90): signed compares, so bytes >= 0x80 pass unchanged.
 constexpr u8 transform(u8 b) noexcept {
     const s32 c = static_cast<s8>(b);
@@ -285,14 +279,11 @@ void Prefetcher::work(std::stop_token stop) {
 // ---- AsyncIo ----------------------------------------------------------------------------------------------------------
 
 void AsyncIo::install() {
-    own_name_gate_ = switch_on("SHADOW_DS_NAME_GATE");
-    if (switch_on("SHADOW_DS_PREFETCH")) {
-        prefetcher_ = std::make_unique<Prefetcher>(assets_);
-        prefetcher_->start();
-    }
-    // The exists filter, only with the switch: the C++ original, and its first call publishes the list for native callers.
-    // Without it nothing is installed (the default build runs exactly as before this piece).
-    if (!own_name_gate_) return;
+    // io-callers (docs/io/io-callers/README.md): the exists filter's C++ owner is unconditional - the original path is
+    // not kept behind a switch once proven (ds_asyncio_tests) - and the host page-in of opens is the io-callers I/O
+    // port's job now (gekko/io_port.h: ticketed requests with a wait at the first copy), so the fire-and-forget
+    // Prefetcher is no longer started here (it stays a tested library).
+    own_name_gate_ = true;
     cpu_.install_hle(
         kExists,
         [this](Cpu& c) {

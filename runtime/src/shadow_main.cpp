@@ -8939,14 +8939,20 @@ int run(Options options) {
         }
         if (const gekko::ds_asyncio::AsyncIo* io = system.async_io()) {
             const auto st = io->stats();
-            std::cout << "ds asyncio: exists filter "
-                      << (io->name_gate_owned() ? "C++ owner (default)" : "original (SHADOW_DS_NAME_GATE=0)") << " calls "
-                      << st.gate_calls << " (found " << st.gate_yes << ", declined " << st.gate_declined
-                      << "); prefetch " << (io->prefetching() ? "on (default)" : "off (SHADOW_DS_PREFETCH=0)") << " submitted "
-                      << st.prefetch.submitted << " (coalesced " << st.prefetch.coalesced << "), paged in "
-                      << st.prefetch.prefetched << " files / " << st.prefetch.bytes << " bytes / "
-                      << st.prefetch.pages << " pages (failed " << st.prefetch.failed << ") in "
-                      << st.prefetch.worker_ns / 1000000u << " ms of worker time\n";
+            std::cout << "ds asyncio: exists filter C++ owner, calls " << st.gate_calls << " (found " << st.gate_yes
+                      << ", declined " << st.gate_declined << ")\n";
+        }
+        if (const gekko::io_callers::IoCallers* io = system.io_callers()) {
+            const auto st = io->stats();
+            std::cout << "io-callers: host reads queued at opens " << st.opens_queued << ", first copies "
+                      << st.first_copies << " (ready already " << st.waited_ready << "), closed unread "
+                      << st.closed_unread << "; first copies settled ready " << st.port.settled_ready << " / in flight "
+                      << st.port.settled_in_flight << "; port submitted " << st.port.submitted << ", completed "
+                      << st.port.completed << ", failed " << st.port.failed << ", cancelled " << st.port.cancelled
+                      << ", waits " << st.port.waits << " (blocked " << st.port.waits_blocked << ", run on the game thread "
+                      << st.port.waits_stolen << ", " << st.port.wait_ns / 1000000u << " ms, max "
+                      << st.port.wait_ns_max / 1000u << " us), resident " << st.port.bytes << " bytes / "
+                      << st.port.pages << " pages in " << st.port.worker_ns / 1000000u << " ms of worker time\n";
         }
         {
             const auto& cri = system.native_cri().stats();
