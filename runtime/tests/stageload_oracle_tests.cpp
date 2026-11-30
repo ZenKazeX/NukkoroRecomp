@@ -96,6 +96,7 @@ struct Call {
     u32 args[6] = {};
     u64 stack_hash = 0;
     u64 f1 = 0;
+    u64 regs = 0;  // r14..r31 and f31 as the callee finds them (callees save them into their frames)
     bool operator==(const Call&) const = default;
 };
 
@@ -189,6 +190,9 @@ struct Machine {
                 }
             }
             if (address == 0x801771ECu || address == 0x80044670u) call.f1 = c.fpr[1].bits[0];
+            call.regs = 0xCBF29CE484222325ull;
+            for (u32 k = 14; k < 32u; ++k) call.regs = (call.regs ^ c.gpr[k]) * 0x100000001B3ull;
+            call.regs = (call.regs ^ c.fpr[31].bits[0]) * 0x100000001B3ull;
             stand.log.push_back(call);
             Rng& r = stand.rng;
             u32 result = 0;
@@ -323,6 +327,7 @@ struct Pair {
                 for (u32 k = 0; k < y.n && k < 6u; ++k) d += " " + hex(y.args[k]);
                 if (x.stack_hash != y.stack_hash) d += " (stack bytes differ)";
                 if (x.f1 != y.f1) d += " (f1 differs)";
+                if (x.regs != y.regs) d += " (r14..r31 / f31 differ)";
                 require(false, d);
             }
         }

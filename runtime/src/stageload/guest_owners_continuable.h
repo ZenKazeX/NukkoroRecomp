@@ -398,11 +398,15 @@ bool serve_resource_update(Cpu& c, u32 at) {
         c.mem_write32(frame + 0x1Cu, r[31]);
         r[31] = r[3];
         c.mem_write32(r[3] + 0x10u, 0u);
-        c.mem_write32(frame + 0xCu, ResourceMap{c, r[31]}.begin());
-        c.mem_write32(frame + 0x10u, c.mem_read32(frame + 0xCu));
+        r[4] = r[31];
+        r[3] = frame + 0xCu;
     }
+        STAGELOAD_CALL(0x80012A58u, kMapBegin)
+        c.mem_write32(r[1] + 0x10u, c.mem_read32(r[1] + 0xCu));  // 0x80012AE0: the iterator
         for (;;) {
-            c.mem_write32(r[1] + 8u, r[31] + 4u);
+            r[4] = r[31];
+            r[3] = r[1] + 8u;
+            STAGELOAD_CALL(0x80012ABCu, kMapEnd)
             if (c.mem_read32(r[1] + 0x10u) == c.mem_read32(r[1] + 8u)) break;
             r[3] = c.mem_read32(c.mem_read32(r[1] + 0x10u) + 0x10u);
             r[12] = c.mem_read32(c.mem_read32(r[3]) + 0x14u);
@@ -413,7 +417,7 @@ bool serve_resource_update(Cpu& c, u32 at) {
                 STAGELOAD_CALL(0x80012A9Cu, r[12])  // load (synchronous at stage start)
                 c.mem_write32(r[31] + 0x10u, c.mem_read32(r[31] + 0x10u) + 1u);
             }
-            c.mem_write32(r[1] + 0x10u, ResourceMap{c, r[31]}.next(c.mem_read32(r[1] + 0x10u)));
+            c.mem_write32(r[1] + 0x10u, ResourceMap{c, r[31]}.next(c.mem_read32(r[1] + 0x10u)));  // 0x80012E90 (a leaf)
         }
         {
             const u32 frame = r[1];
@@ -484,5 +488,5 @@ const u32 kBuildSites[] = {
     0x8017879Cu, 0x801787B0u, 0x801787C0u, 0x801787CCu, 0x801787D8u, 0x801787E4u, 0x8017880Cu};
 const u32 kStageUpdateSites[] = {0x80178A8Cu, 0x80178AA0u, 0x80178AACu, 0x80178AB8u, 0x80178ACCu, 0x80178AE0u,
                                  0x80178AECu, 0x80178AF8u, 0x80178B00u, 0x80178B08u, 0x80178B0Cu};
-const u32 kResourceUpdateSites[] = {0x80012A7Cu, 0x80012A9Cu};
+const u32 kResourceUpdateSites[] = {0x80012A58u, 0x80012ABCu, 0x80012A7Cu, 0x80012A9Cu};
 const u32 kResourceTaskSites[] = {0x800122B8u, 0x800122C0u};
