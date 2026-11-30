@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -402,6 +403,37 @@ void test_cancellation(nio::Backend backend) {
     check(cancelled_callbacks.load() == 6, std::string(name) + ": every cancelled request called back once");
     check(!tickets[0].cancel(), std::string(name) + ": a completed request cannot be cancelled");
     check(engine.stats().cancelled == 6u, std::string(name) + ": cancellations counted");
+
+    // cancel_or_wait (API 1.4): a queued job is cancelled and never runs; a running job is waited for; on return the
+    // engine no longer holds the job's captures (a weak_ptr to a captured object has expired).
+    {
+        Gate running;
+        auto held_running = std::make_shared<int>(1);
+        auto held_queued = std::make_shared<int>(2);
+        std::weak_ptr<int> weak_running = held_running, weak_queued = held_queued;
+        std::atomic<bool> queued_ran{false}, running_done{false};
+        nio::Ticket r = engine.post(nio::Priority::Critical, [&, h = std::move(held_running)] {
+            running.hold();
+            running_done.store(true);
+        });
+        running.wait_entered();  // the one worker is inside it
+        nio::Ticket q = engine.post(nio::Priority::Normal, [&, h = std::move(held_queued)] { queued_ran.store(true); });
+        const nio::Completion cq = q.cancel_or_wait();
+        check(cq.status == nio::Status::Cancelled && weak_queued.expired(),
+              std::string(name) + ": cancel_or_wait cancels a queued job and releases its captures");
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            running.release();
+        });
+        check(!r.cancel(), std::string(name) + ": a running job cannot be cancelled (negative control)");
+        const nio::Completion cr = r.cancel_or_wait();
+        releaser.join();
+        check(cr.status == nio::Status::Ok && running_done.load() && weak_running.expired(),
+              std::string(name) + ": cancel_or_wait waits for a running job and its captures are released on return");
+        check(!queued_ran.load(), std::string(name) + ": the cancelled job never ran");
+        check(nio::Ticket{}.cancel_or_wait().status == nio::Status::Refused,
+              std::string(name) + ": cancel_or_wait on an invalid ticket is Refused");
+    }
 
     // shutdown completes what is queued with ShuttingDown
     Gate g2;

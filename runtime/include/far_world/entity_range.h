@@ -57,6 +57,9 @@ struct Stats {
     u64 registry_made = 0;        // ... and made at orig_seen
     u64 start_deferred = 0;       // lock-on / damage registrations (0x801A9088) held until orig_seen
     u64 start_made = 0;
+    u64 start_left_to_startup = 0;  // rule R3: orig_seen while the start-up was still in state 3 (appear gate):
+                                    // only the cylinder hold released, its own 3 -> 4 registers
+    u64 start_repeats = 0;          // a second 0x801A9088 for the same far life, not run (R3 guard; must stay 0)
     u64 cylinder_blocked = 0;     // search-cylinder tests answered "outside" before orig_seen
     u64 fades_skipped = 0;        // spawn fade-ins not run (holder fade start, enemy alpha)
     u64 gated_events_before_orig = 0;  // death / group notifications of a far life before orig_seen (must stay 0)

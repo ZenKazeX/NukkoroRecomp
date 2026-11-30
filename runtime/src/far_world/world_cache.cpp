@@ -416,6 +416,18 @@ bool parse_texture_set(const ArchiveBytes& archive, TextureSet* out) {
     return false;
 }
 
+std::array<LayerClass, kLayerCount> classify_block(const BlockGeometry& geometry, const std::vector<Box>& region_boxes) {
+    std::array<bool, kLayerCount> present{};
+    for (int layer = 0; layer < kLayerCount; ++layer)
+        present[static_cast<std::size_t>(layer)] = geometry.layers[static_cast<std::size_t>(layer)] != nullptr;
+    return classify_block_layers(present, geometry.coli_member, [&](int layer) {
+        const LayerGeometry& lg = *geometry.layers[static_cast<std::size_t>(layer)];
+        const LayerTriangles triangles{lg.mesh.positions.data(), lg.mesh.positions.size() / 3u, lg.mesh.indices.data(),
+                                       lg.mesh.indices.size()};
+        return region_median_distance(triangles, region_boxes.data(), region_boxes.size());
+    });
+}
+
 bool sphere_in_view(const Camera& camera, const float centre[3], float radius, float margin, float* pixels) noexcept {
     const float d[3] = {centre[0] - camera.position[0], centre[1] - camera.position[1], centre[2] - camera.position[2]};
     const float x = d[0] * camera.right[0] + d[1] * camera.right[1] + d[2] * camera.right[2];
@@ -508,6 +520,8 @@ void WorldCache::worker_main() {
                 result->geometry = std::make_unique<BlockGeometry>();
                 result->ok = parse_block_geometry(bytes, job.block, result->geometry.get());
                 result->error = result->geometry->error;
+                if (result->ok)
+                    result->geometry->classes = classify_block(*result->geometry, job.boxes);
                 for (const auto& layer : result->geometry->layers)
                     if (layer)
                         result->staging_bytes += mesh_bytes(layer->mesh);
@@ -671,12 +685,23 @@ void WorldCache::integrate_geometry(Result& result) {
     Box bounds{{inf, inf, inf}, {-inf, -inf, -inf}};
     bool any = false;
     std::size_t bytes = 0;
-    bool skyline = false;
+    // The layer classes are decided once per stage, at the block's first load (the worker classified the geometry
+    // against the block's BDT boxes; a reload of the same disc data gives the same answer and is not taken).
+    if (!block->classified) {
+        block->layer_class = g.classes;
+        block->backdrop_only = true;
+        bool any_layer = false;
+        for (const LayerClass c : g.classes) {
+            any_layer = any_layer || c != LayerClass::Absent;
+            block->backdrop_only = block->backdrop_only && (c == LayerClass::Absent || c == LayerClass::Backdrop);
+        }
+        block->backdrop_only = block->backdrop_only && any_layer;
+        block->classified = true;
+    }
     for (int layer = 0; layer < kLayerCount; ++layer) {
         std::unique_ptr<LayerGeometry>& lg = g.layers[static_cast<std::size_t>(layer)];
         if (!lg)
             continue;
-        skyline = skyline || is_skyline_layer(layer);
         ResidentLayer& rl = block->layers[static_cast<std::size_t>(layer)];
         rl.world_format = lg->world_format;
         for (int k = 0; k < 3; ++k) {
@@ -712,7 +737,6 @@ void WorldCache::integrate_geometry(Result& result) {
         bytes += rl.bytes;
         lg.reset();
     }
-    block->backdrop_only = skyline && !g.coli_member;
     if (any) {
         block->bounds = bounds;
         block->has_bounds = true;
@@ -902,7 +926,7 @@ void WorldCache::schedule_loads(const FrameInput& input) {
                 }
         }
         best->state = BlockState::Queued;
-        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_});
+        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_, best->boxes});
     }
 }
 

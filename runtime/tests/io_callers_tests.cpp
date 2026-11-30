@@ -31,18 +31,23 @@
 #include "gekko/io_port.h"
 #include "gekko/native_file_api.h"
 #include "gekko/native_rtgcnfs.h"
+#include "gekko/nio_assets.h"
+#include "nio/engine.h"
 #include "shadow/backends/storage_backends.h"
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 #include "test_scratch.h"
 
@@ -733,6 +738,118 @@ void port_tests() {
     }
 }
 
+// The port's lifetime under load (fix-misc). A port job holds its asset source (which refers to the AssetSystem) while
+// it is queued or running, so "no job outlives the port" is visible as: right after the port's destructor every
+// source's use count is back to the asset system's own slot plus the test's copy.
+struct WorkerGate {
+    std::mutex m;
+    std::condition_variable cv;
+    unsigned entered = 0;
+    bool open = false;
+    void hold() {
+        std::unique_lock<std::mutex> l(m);
+        ++entered;
+        cv.notify_all();
+        cv.wait(l, [&] { return open; });
+    }
+    void wait_entered(unsigned n) {
+        std::unique_lock<std::mutex> l(m);
+        cv.wait(l, [&] { return entered >= n; });
+    }
+    void release() {
+        std::lock_guard<std::mutex> l(m);
+        open = true;
+        cv.notify_all();
+    }
+};
+
+struct PortFixture {
+    assets::AssetSystem assets;
+    std::vector<assets::AssetId> ids;
+    std::vector<nio::SourcePtr> sources;
+    PortFixture() {
+        std::string error;
+        std::vector<u8> identity(0x20u, 0u);
+        require(shadow::backends::mount_host_directory(assets, mount_root(), identity, error),
+                "port stress: the assets did not mount");
+        for (const char* name : {"small.dff", "big.txd", "exact.bin", "lines.txt"}) {
+            const s32 entry = assets.names().resolve(name);
+            require(entry >= 0, "port stress: a fixture file is missing");
+            ids.push_back(assets.asset_of(static_cast<u32>(entry)));
+            sources.push_back(nio_assets::source(assets, ids.back()));
+            require(sources.back() != nullptr, "port stress: no nio source");
+        }
+    }
+    // Every source is held only by the asset system and by `sources`: no job of a destroyed port holds one.
+    bool released() const {
+        for (const nio::SourcePtr& s : sources)
+            if (s.use_count() != 2) return false;
+        return true;
+    }
+};
+
+void port_lifetime_tests() {
+    // 1. Deterministic: every engine worker is held, so the port's jobs stay queued; the tickets settled (InFlight)
+    //    and the ones left pending are all still queued when the port goes away. The destructor must cancel them all:
+    //    before fix-misc a settled ticket was dropped by the port and its queued job kept the source (and later read
+    //    the asset system) after the port was gone.
+    {
+        PortFixture f;
+        nio::Engine& engine = nio_assets::engine();
+        WorkerGate gate;
+        const unsigned workers = engine.workers();
+        std::vector<nio::Ticket> blockers;
+        for (unsigned i = 0; i < workers; ++i) blockers.push_back(engine.post(nio::Priority::Critical, [&] { gate.hold(); }));
+        gate.wait_entered(workers);
+        {
+            std::unique_ptr<io::ReadPort> port = io::make_device_port(f.assets, 2u);
+            std::vector<io::Ticket> tickets;
+            for (u32 i = 0; i < 24u; ++i) tickets.push_back(port->submit(f.ids[i % f.ids.size()], io::Priority::Open));
+            u32 in_flight = 0u;
+            for (u32 i = 0; i < 24u; i += 2u) in_flight += port->settle(tickets[i]) == io::ReadPort::Settled::InFlight;
+            check(in_flight == 12u, "port lifetime: a queued ticket settles InFlight (its job runs on in the background)");
+            check(!f.released(), "port lifetime: the queued jobs hold their sources (negative control of the check)");
+        }
+        check(f.released(), "port lifetime: the destructor cancelled the settled and the pending queued jobs");
+        gate.release();
+        for (const nio::Ticket& b : blockers) (void)b.wait();
+    }
+    // 2. Stress: many create / destroy cycles with jobs queued, running, settled in flight, cancelled while running
+    //    and waited; each port is destroyed with the rest in flight, and its asset system right after it (a job that
+    //    outlived the port would read freed memory).
+    std::mt19937 random(20261130u);
+    u32 cycles = 0u, failures = 0u;
+    u64 submitted = 0u, settled = 0u, cancelled = 0u, waited = 0u;
+    for (; cycles < 400u; ++cycles) {
+        PortFixture f;
+        {
+            std::unique_ptr<io::ReadPort> port = io::make_device_port(f.assets, 2u);
+            const u32 n = 8u + static_cast<u32>(random() % 96u);
+            std::vector<io::Ticket> tickets;
+            for (u32 i = 0; i < n; ++i)
+                tickets.push_back(port->submit(f.ids[random() % f.ids.size()],
+                                               (random() & 1u) ? io::Priority::Publication : io::Priority::Open));
+            submitted += n;
+            for (const io::Ticket t : tickets) {
+                switch (random() % 6u) {
+                    case 0: port->settle(t); ++settled; break;
+                    case 1: port->cancel(t); ++cancelled; break;
+                    case 2: check(port->wait(t), "port stress: a wait failed"); ++waited; break;
+                    case 3: std::this_thread::yield(); break;  // let some jobs start before the next decision
+                    default: break;                             // left in flight for the destructor
+                }
+            }
+        }
+        if (!f.released()) ++failures;
+    }
+    check(failures == 0u, "port stress: a job outlived its port in " + std::to_string(failures) + " of " +
+                              std::to_string(cycles) + " cycles");
+    std::printf("I/O port lifetime: %u create/destroy cycles, %llu requests (%llu settled, %llu cancelled, %llu waited, "
+                "the rest in flight at destruction); jobs outliving their port: %u\n",
+                cycles, static_cast<unsigned long long>(submitted), static_cast<unsigned long long>(settled),
+                static_cast<unsigned long long>(cancelled), static_cast<unsigned long long>(waited), failures);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -769,6 +886,7 @@ int main(int argc, char** argv) {
             check(st.opens_queued > 0 && st.first_copies > 0, "the publication gate was not exercised");
         }
         port_tests();
+        port_lifetime_tests();
         // Negative controls.
         negative(dol, "a stack word (a skipped save)", [](Machine& m) { m.bus.write32(kStack - 0x90u + 0x74u, 0xDEADBEEFu); }, true);
         negative(dol, "a record byte", [](Machine& m) { m.bus.write8(kFiles + 0x0Fu, m.bus.read8(kFiles + 0x0Fu) ^ 1u); }, true);

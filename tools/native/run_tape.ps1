@@ -14,6 +14,23 @@
 
   Exit codes: 0 every run exited 0 without a failed stop; 1 a run failed; 2 cannot run; 3 reservation not granted.
 
+  -Env takes NAME=value pairs and every pair reaches the game. Called in-process (& run_tape.ps1 -Env $array) the array
+  arrives as it is; through 'powershell -File' PowerShell hands '-Env A=1,B=2' over as ONE string, so the script splits
+  it before every 'NAME=' that follows a comma ('X=a,b' stays one pair). -Extra is split at every comma.
+
+  -Workspace is the directory that holds .coord\, game\ and the tapes (H:\ShadowTheHedgehogDiskGC_Extract). Default:
+  $env:SHADOW_WORKSPACE, else the parent of this repository tree (right for a wt-* worktree inside the workspace). A
+  tree elsewhere (H:\NukkoroGit-*) must pass -Workspace or set SHADOW_WORKSPACE.
+
+  DELETION: every run first DELETES its run folder recursively and recreates it: -Out itself when -Repeat is 1,
+  otherwise <Out>\r1 .. <Out>\rN (-Out itself is then kept). Anything inside, screenshots written there included, is
+  lost on the next run into the same folder: keep what you want to keep outside -Out. So that a mistyped -Out cannot
+  delete something else, the script refuses (exit 2, before the reservation, nothing deleted) a run folder that
+    - is a drive root, or is or contains the workspace, this repository tree, game\, the tape directory, the
+      executable's directory or the user profile;
+    - is inside game\ or the tape directory;
+    - already exists, is not empty and holds none of a previous run's files (stdout.log, session.json, card.raw).
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\native\run_tape.ps1 -Exe <exe> -Out .build\audio\watch `
       -Tape westopolis -Extra '--watch-guest','ranges.txt','--watch-report','watch.csv','--stop-at-tick','2430000000'
@@ -40,9 +57,13 @@ $ErrorActionPreference = 'Stop'
 # 'powershell -File' hands an array argument over as ONE comma-joined string: split it back (no argument of the
 # runtime contains a comma).
 $Extra = @($Extra | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
+# -Env the same way, but only before a 'NAME=', so that a value may contain commas.
+$Env = @($Env | ForEach-Object { $_ -split ',(?=[A-Za-z_][A-Za-z0-9_]*=)' } | Where-Object { $_ -ne '' })
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $Tree = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+if (-not $Workspace) { $Workspace = $env:SHADOW_WORKSPACE }
 if (-not $Workspace) { $Workspace = Split-Path $Tree -Parent }
+$Workspace = [IO.Path]::GetFullPath($Workspace)
 $Coord = Join-Path $Workspace '.coord\coord.ps1'
 function Fail-Setup([string]$message) { Write-Host "[run-tape] cannot run: $message"; exit 2 }
 
@@ -58,6 +79,24 @@ foreach ($pair in $Env) { if ($pair -notmatch '^[A-Za-z_][A-Za-z0-9_]*=') { Fail
 $outFull = [IO.Path]::GetFullPath($Out)
 foreach ($protected in (Join-Path $Workspace 'game'), $tapeDir) {
     if ($outFull.StartsWith([IO.Path]::GetFullPath($protected), [StringComparison]::OrdinalIgnoreCase)) { Fail-Setup "-Out must not be inside $protected" }
+}
+# The folders a run deletes (help: DELETION). Checked for all of them before anything is reserved or deleted.
+$runDirs = if ($Repeat -le 1) { @($outFull) } else { @(1..$Repeat | ForEach-Object { Join-Path $outFull "r$_" }) }
+$keep = @($Workspace, $Tree, (Join-Path $Workspace 'game'), $tapeDir, (Split-Path $exePath -Parent), $env:USERPROFILE) |
+    Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') }
+foreach ($dir in $runDirs) {
+    $d = $dir.TrimEnd('\')
+    if ([IO.Path]::GetPathRoot($dir).TrimEnd('\') -eq $d) { Fail-Setup "run folder $dir is a drive root" }
+    foreach ($k in $keep) {
+        if ($k.Equals($d, [StringComparison]::OrdinalIgnoreCase) -or $k.StartsWith($d + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Fail-Setup "run folder $dir would be deleted, and it is or contains $k"
+        }
+    }
+    if ((Test-Path -LiteralPath $dir -PathType Container) -and @(Get-ChildItem -LiteralPath $dir -Force).Count -and
+        -not @('stdout.log', 'session.json', 'card.raw' | Where-Object { Test-Path -LiteralPath (Join-Path $dir $_) }).Count) {
+        Fail-Setup "run folder $dir would be deleted, but it is not empty and is not a previous run's folder (no stdout.log, session.json or card.raw)"
+    }
+    if (Test-Path -LiteralPath $dir -PathType Leaf) { Fail-Setup "run folder $dir is a file" }
 }
 
 $script:Reservation = $null

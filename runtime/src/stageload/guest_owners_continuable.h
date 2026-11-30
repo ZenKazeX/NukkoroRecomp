@@ -459,34 +459,3 @@ bool serve_resource_task_exec(Cpu& c, u32 at) {
         return false;
     }
 }
-
-#undef STAGELOAD_CALL
-
-// Every entry of the resumable owners: the function entry, then each return site.
-struct Resumable {
-    u32 address;
-    const char* name;
-    bool (*serve)(Cpu&, u32);
-};
-const Resumable kResumable[] = {
-    {kBuild, "StageManager::build", serve_build},
-    {kStageUpdate, "StageManager::update", serve_stage_update},
-    {kResourceUpdate, "ResourceManager::update", serve_resource_update},
-    {kResourceTaskExec, "ResourceManagerTask::exec", serve_resource_task_exec},
-};
-// The return sites (owner entries) of each resumable function, as its `case` labels list them.
-const u32 kBuildSites[] = {
-    0x801783F4u, 0x801783FCu, 0x80178400u, 0x80178408u, 0x80178418u, 0x80178428u, 0x80178430u, 0x80178444u, 0x8017844Cu,
-    0x80178454u, 0x8017845Cu, 0x801784C0u, 0x801784C4u, 0x801784CCu, 0x801784D4u, 0x801784D8u, 0x801784E0u, 0x801784F0u,
-    0x801784F4u, 0x801784FCu, 0x8017850Cu, 0x8017851Cu, 0x80178520u, 0x80178528u, 0x80178538u, 0x8017854Cu, 0x80178570u,
-    0x80178584u, 0x80178588u, 0x8017858Cu, 0x80178594u, 0x80178598u, 0x801785A8u, 0x801785C4u, 0x801785CCu, 0x801785DCu,
-    0x801785E0u, 0x801785E8u, 0x801785F0u, 0x801785F8u, 0x801785FCu, 0x80178608u, 0x80178610u, 0x80178614u, 0x8017861Cu,
-    0x80178634u, 0x8017864Cu, 0x80178670u, 0x80178674u, 0x80178688u, 0x80178690u, 0x801786A4u, 0x801786B0u, 0x801786BCu,
-    0x801786C8u, 0x801786D4u, 0x801786D8u, 0x801786E0u, 0x801786ECu, 0x801786F8u, 0x801786FCu, 0x80178704u, 0x80178710u,
-    0x80178714u, 0x80178720u, 0x80178724u, 0x80178728u, 0x8017872Cu, 0x80178730u, 0x80178734u, 0x8017873Cu, 0x80178740u,
-    0x80178748u, 0x8017874Cu, 0x80178750u, 0x80178754u, 0x80178758u, 0x8017875Cu, 0x80178784u, 0x80178788u, 0x80178790u,
-    0x8017879Cu, 0x801787B0u, 0x801787C0u, 0x801787CCu, 0x801787D8u, 0x801787E4u, 0x8017880Cu};
-const u32 kStageUpdateSites[] = {0x80178A8Cu, 0x80178AA0u, 0x80178AACu, 0x80178AB8u, 0x80178ACCu, 0x80178AE0u,
-                                 0x80178AECu, 0x80178AF8u, 0x80178B00u, 0x80178B08u, 0x80178B0Cu};
-const u32 kResourceUpdateSites[] = {0x80012A58u, 0x80012ABCu, 0x80012A7Cu, 0x80012A9Cu};
-const u32 kResourceTaskSites[] = {0x800122B8u, 0x800122C0u};

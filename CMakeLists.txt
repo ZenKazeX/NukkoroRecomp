@@ -566,6 +566,7 @@ endif()
 # memory, no gekko/ header; the lifted renderer's scaffolding (runtime/scaffold/rw_driver/far_world.cpp) feeds it the
 # guest's block mask and draws what it holds.
 add_library(shadow_far_world STATIC
+    runtime/src/far_world/backdrop_class.cpp
     runtime/src/far_world/memory_budget.cpp
     runtime/src/far_world/world_collision.cpp
     runtime/src/far_world/world_cache.cpp)
@@ -3231,6 +3232,15 @@ if(SHADOW_BUILD_TESTS)
             add_test(NAME setobj_contract_tests COMMAND setobj_contract_tests "${SHADOW_RECOMP_DOL}")
         endif()
         set_tests_properties(setobj_contract_tests PROPERTIES TIMEOUT 3600 LABELS "reference;native-contract")
+        # fix-misc: Far World rule R3 - one 0x801A9088 per far life across the orig_seen hand-over (far_world/entity_range).
+        add_executable(far_world_start_rule_tests runtime/tests/far_world_start_rule_tests.cpp)
+        target_link_libraries(far_world_start_rule_tests PRIVATE shadow_lift shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(far_world_start_rule_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_start_rule_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_start_rule_tests COMMAND far_world_start_rule_tests)
+        set_tests_properties(far_world_start_rule_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
         # s1/target
         add_executable(s1_target2_contract_tests runtime/tests/s1_target2_contract_tests.cpp)
         target_link_libraries(s1_target2_contract_tests PRIVATE shadow_lift shadow_runtime_reference)
@@ -4015,6 +4025,18 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME landdisp_tests COMMAND landdisp_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(landdisp_tests PROPERTIES TIMEOUT 1200 LABELS "reference;native-contract")
+        # Far World's backdrop rule by geometry (docs/distance-streaming/backdrop): every _N_ / _D_ world of every stage
+        # on the disc next to the DOL, classified by far_world/backdrop_class.h, against r2-06's census
+        # (test_data/far_world/backdrop_layers.tsv), plus the rule's unit cases.
+        add_executable(far_world_backdrop_tests runtime/tests/far_world_backdrop_tests.cpp)
+        target_link_libraries(far_world_backdrop_tests PRIVATE shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_backdrop_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_backdrop_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_backdrop_tests COMMAND far_world_backdrop_tests "${SHADOW_RECOMP_DOL}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/test_data/far_world/backdrop_layers.tsv")
+        set_tests_properties(far_world_backdrop_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

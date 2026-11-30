@@ -10,9 +10,12 @@
 //     the cached blocks take the same slot of the frame as the guest's own blocks of that layer (opaque before
 //     translucent, the glare layers inside the glare window).
 // Which blocks: every resident cached block the guest does not draw itself (resident AND in its current mask,
-// 0x800471BC's rule); a block's skyline layers (_N_ _D_) and every layer of a backdrop-only block only while the
-// block is in the guest's current mask - they are the designers' region skylines, which the original never shows
-// two of at once (distance-streaming-re/04 12(d)4; 03 15(d)). Nothing here writes guest memory.
+// 0x800471BC's rule); a block's region-backdrop layers (far_world/backdrop_class.h, by geometry, not by tag: every
+// layer of a backdrop block, the _N_ / _D_ worlds that stand away from their own BDT region, and their far glow) only
+// while the block is in the guest's current mask - they are the designers' region skylines, which the original never
+// shows two of at once (distance-streaming-re/04 12(d)4; 03 15(d); r2-06 1.4-1.5). Local _N_ / _D_ details (GUN
+// Fortress lamps and panels, Death Ruins ledges) are real scenery and draw like any other layer. Nothing here writes
+// guest memory.
 
 #include <algorithm>
 #include <cmath>
@@ -308,7 +311,11 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         const auto id = static_cast<std::size_t>(b.id);
         if (fw_.guest_drawn.test(id) && !g_far_world_all)
             continue;
-        if ((::far_world::is_skyline_layer(layer) || b.backdrop_only) && !fw_.current_mask.test(id))
+        // A region backdrop (far_world/backdrop_class.h: decided from the block's geometry, not its layer tag) only
+        // while its block is in the guest's current mask; a local _N_ / _D_ detail is real scenery and draws like any
+        // other layer (distance-streaming-re/r2-06 1.5).
+        if (b.layer_class[static_cast<std::size_t>(layer)] == ::far_world::LayerClass::Backdrop &&
+            !fw_.current_mask.test(id))
             continue;
         // W-C's host view of this viewport (far_world/far_render.h, published by this bracket's camera_begin): the
         // displayed frustum, the horizon (the stage's farthest corner: it never rejects a block of the stage) and a

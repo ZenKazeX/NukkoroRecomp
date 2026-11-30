@@ -38,6 +38,7 @@
 
 #include "assets/geometry_import.h"
 #include "assets/texture_dictionary.h"
+#include "far_world/backdrop_class.h"
 #include "far_world/memory_budget.h"
 #include "far_world/types.h"
 #include "far_world/world_collision.h"
@@ -46,13 +47,10 @@ namespace far_world {
 
 namespace assets = shadow::assets;
 
-inline constexpr int kLayerCount = 15;
 inline constexpr int kMaxBlocks = 168;  // TBlockManage's arrays (03 section 9)
-// The display layers in the order of the layer table 0x8051E328 (03 4.2, 04 4.2).
+// The display layers' member tags in the order of the layer table 0x8051E328 (03 4.2, 04 4.2). kLayerCount and the
+// layer indices are in far_world/backdrop_class.h, which also decides which layers are region backdrops.
 extern const char* const kLayerTags[kLayerCount];
-inline constexpr int kLayerN = 0, kLayerD = 1;
-// The far-scenery layers: the designers' region skylines (04 12(d)4).
-inline bool is_skyline_layer(int layer) noexcept { return layer == kLayerN || layer == kLayerD; }
 
 // ---- inputs ---------------------------------------------------------------------------------------------------------
 
@@ -115,6 +113,7 @@ struct BlockGeometry {
     int block = -1;
     std::array<std::unique_ptr<LayerGeometry>, kLayerCount> layers;
     bool coli_member = false;     // the archive has a "_COLI" member
+    std::array<LayerClass, kLayerCount> classes{};  // classify_block's answer (the cache's worker fills it)
     std::size_t member_bytes = 0; // expanded bytes of the members parsed
     std::string error;
 };
@@ -129,6 +128,8 @@ struct TextureSet {
 bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out);
 bool parse_block_collision(const ArchiveBytes& archive, int block, BlockCollision* out, std::string* error);
 bool parse_texture_set(const ArchiveBytes& archive, TextureSet* out);
+// A parsed block's layer classes (far_world/backdrop_class.h) against its own BDT region boxes.
+std::array<LayerClass, kLayerCount> classify_block(const BlockGeometry& geometry, const std::vector<Box>& region_boxes);
 std::string block_archive_path(const std::string& stage, int block);    // "stg0100/stg0100_05.one"
 std::string texcm_archive_path(const std::string& stage);               // "stg0100/stg0100_texCM.one"
 // Bytes the renderer holds for a mesh (its vertex streams and indices as stored).
@@ -164,7 +165,9 @@ struct BlockInfo {
     std::vector<Box> boxes;          // the BDT region boxes (where the guest shows the block)
     Box region;                      // their union
     BlockState state = BlockState::Absent;
-    bool backdrop_only = false;      // skyline layers and no collision member: a region-specific backdrop block
+    bool backdrop_only = false;      // every layer is a region backdrop (backdrop_class.h rule 1)
+    bool classified = false;         // layer_class is set (at the block's first load of the stage)
+    std::array<LayerClass, kLayerCount> layer_class{};  // backdrop_class.h: which layers are region backdrops
     bool stage_wide = false;         // its region spans the whole stage: always resident
     bool has_bounds = false;         // geometry bounds known (after the first load)
     Box bounds;                      // geometry bounds (all layers)
@@ -232,6 +235,7 @@ private:
         int block = -1;
         std::string path;
         std::uint64_t epoch = 0;
+        std::vector<Box> boxes;  // geometry: the block's BDT boxes, for its layer classes (backdrop_class.h)
     };
     struct Result {
         Job job;

@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "gekko/asset_mount.h"
 #include "gekko/nio_assets.h"
@@ -36,18 +37,27 @@ u64 now_ns() {
 class NioPort final : public ReadPort {
 public:
     explicit NioPort(assets::AssetSystem& assets) : assets_(assets), engine_(nio_assets::engine()) {}
-    // ds-integration: Ticket::cancel() does not stop a job that is already running, and the jobs update this port's
-    // counters. The jobs therefore share the counters' ownership (counters_), and the destructor waits for the jobs it
-    // still holds that could not be cancelled, so none outlives the port. Without this a running job could lock a
-    // destroyed mutex (io_callers_tests hung intermittently once the port ran on nio).
+    // No job outlives the port. Ticket::cancel() does not stop a job that is already running, and a job reads the
+    // asset system through its source (AssetSource holds AssetSystem&) and writes the job counters. So:
+    //  - the counters are shared with the jobs (counters_; ds-integration 17543ce: a running job locked a destroyed
+    //    mutex and io_callers_tests hung in 6 of 10 runs);
+    //  - a job that settle() or cancel() leaves running is kept in detached_ (fix-misc: before, nothing held it, so it
+    //    could still read the asset system after the port and its owner were gone);
+    //  - the destructor calls nio's teardown primitive Ticket::cancel_or_wait() (API 1.4) on every ticket it holds:
+    //    queued jobs are cancelled, running ones are waited for, and on return the engine has released each job's
+    //    captures (its source and counters).
+    // The engine itself is the process engine (nio::Engine::shared(), destroyed at exit after every port); if it has
+    // already shut down, every request is complete and cancel_or_wait returns at once.
     ~NioPort() override {
         std::unordered_map<Ticket, nio::Ticket> tickets;
+        std::vector<nio::Ticket> detached;
         {
             std::lock_guard lock(mutex_);
             tickets.swap(tickets_);
+            detached.swap(detached_);
         }
-        for (auto& [t, ticket] : tickets)
-            if (!ticket.cancel() && !ticket.ready()) (void)ticket.wait();
+        for (auto& [t, ticket] : tickets) (void)ticket.cancel_or_wait();
+        for (auto& ticket : detached) (void)ticket.cancel_or_wait();
     }
 
     Ticket submit(assets::AssetId id, Priority priority) override {
@@ -97,6 +107,7 @@ public:
         }
         t.raise(nio::Priority::Critical);  // the copy is happening now; the job finishes beside it, nobody waits
         ++stats_.settled_in_flight;
+        detach_locked(std::move(t));       // ...but the destructor does
         return Settled::InFlight;
     }
 
@@ -109,9 +120,10 @@ public:
     void cancel(Ticket ticket) override {
         nio::Ticket t = take(ticket);
         if (!t.valid()) return;
-        t.cancel();
+        const bool stopped = t.cancel();
         std::lock_guard lock(mutex_);
         ++stats_.cancelled;
+        if (!stopped) detach_locked(std::move(t));  // already running (or done): the destructor waits for it
     }
 
     void drain_for_test() override { engine_.drain(); }
@@ -139,6 +151,12 @@ private:
         tickets_.erase(it);
         return t;
     }
+    // Keeps a ticket the caller gave up on while its job may still run; completed ones are dropped as new ones come
+    // (the list stays as short as the jobs actually in flight).
+    void detach_locked(nio::Ticket&& ticket) {
+        std::erase_if(detached_, [](const nio::Ticket& d) { return d.ready(); });
+        if (!ticket.ready()) detached_.push_back(std::move(ticket));
+    }
     void count_wait(u64 ns, bool queued) {
         std::lock_guard lock(mutex_);
         ++stats_.waits;
@@ -151,6 +169,7 @@ private:
     nio::Engine& engine_;
     mutable std::mutex mutex_;
     std::unordered_map<Ticket, nio::Ticket> tickets_;
+    std::vector<nio::Ticket> detached_;  // settled / cancelled while running: no longer the caller's, still waited for
     Ticket next_ = 0u;
     Stats stats_;  // submitted / settled / cancelled / waits (under mutex_); the job counters live in counters_
     // What the jobs write (shared with them, so a job that finishes after the port is gone writes live memory).
