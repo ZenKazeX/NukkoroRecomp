@@ -1069,6 +1069,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/far_world/far_render.cpp  # Far World W-C: host render distance + culling API (docs/far-world/WC_NOTES.md)
     runtime/src/far_world/haze.cpp        # Far World W-C: erratum E5 fog evaluation + haze planes
     runtime/src/far_world/far_edge.cpp    # Far World W-E: frustum-test caller census + the seam to the driver (docs/far-world/WE_NOTES.md)
+    runtime/src/landdisp/install.cpp      # native land display / culling owners (docs/distance-streaming/landdisp)
+    runtime/src/landdisp/owners.cpp       # their bodies, faithful to the guest stack
     runtime/src/gekko/native_message_system.cpp
     runtime/src/gekko/native_dialogue_voice.cpp
     runtime/src/gekko/native_message_voice_owner.cpp
@@ -3894,6 +3896,21 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME fog_contract_tests COMMAND fog_contract_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(fog_contract_tests PROPERTIES TIMEOUT 900 LABELS "reference;native-contract;errata")
+        # Land display and culling, native on guest memory (docs/distance-streaming/landdisp): the original functions
+        # and the native ones on two copies of the game, every call and byte compared; negative controls; host band.
+        add_executable(landdisp_tests runtime/tests/landdisp_tests.cpp)
+        target_link_libraries(landdisp_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(landdisp_tests PRIVATE /W4 /permissive- /fp:precise)
+            if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+                target_compile_options(landdisp_tests PRIVATE /clang:-ffp-contract=off)
+            endif()
+            set_property(TARGET landdisp_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        else()
+            target_compile_options(landdisp_tests PRIVATE -ffp-contract=off)
+        endif()
+        add_test(NAME landdisp_tests COMMAND landdisp_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(landdisp_tests PROPERTIES TIMEOUT 1200 LABELS "reference;native-contract")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

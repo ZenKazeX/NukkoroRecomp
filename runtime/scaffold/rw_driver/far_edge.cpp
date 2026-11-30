@@ -30,6 +30,8 @@
 #include "gekko/cpu.h"
 #include "gekko/game_memory_end.h"
 #include "rw_driver.h"
+#include "landdisp/cpu_port.h"
+#include "landdisp/host_band.h"
 
 namespace gekko::scaffold {
 
@@ -58,6 +60,7 @@ constexpr u32 kPipelineOffsetWord =
 constexpr u32 kDefaultAtomicPipeline = 0x3C;       // ... + 0x3C: the default atomic pipeline (0x80456F24)
 constexpr u32 kDefaultSectorPipeline = 0x40;       // ... + 0x40: the default sector pipeline (0x80460BB4)
 constexpr u32 kExtSectors = 0x00, kExtCount = 0x08;
+constexpr float kEdgeRenderFar = 1.0e7f;   // unbounded: the layer object worlds' box is +-1e7 (0x805F2CD0)
 constexpr u32 kWorldRoot = 0x1C;
 constexpr u32 kWorldSectorRender = 0x68;
 constexpr u32 kWorldPipeline = 0x6C;
@@ -115,7 +118,6 @@ constexpr u32 kHolderFlags = 0x04, kHolderAlpha = 0x0C;
 constexpr u32 kHolderFading = 1u << 2, kHolderColour = 1u << 0, kHolderAlphaOnly = 1u << 1;
 constexpr u32 kLayerTable = 0x8051E328u, kLayerStride = 0x18u, kLayerObjectWorld = 0x10u, kLayers = 15u;
 
-constexpr u32 kMaxWalk = 1u << 16;       // BSP nodes per world (guard against a damaged tree)
 constexpr u32 kMaxGuestSectors = 1u << 16;
 constexpr u32 kMaxTies = 4096u;
 
@@ -149,7 +151,9 @@ void RwDriver::far_edge_begin(Cpu& c, u32 camera) {
     if (!edge_view_valid_ || bracket_camera_.parallel)
         return;
     const u32 world = c.mem_read32(c.mem_read32(layout::kRwGlobals) + layout::kGlobalsCurrentWorld);
-    if (!guest_pointer(world) || layer_of_caller(c) != render::EffectLayer::Landscape)
+    // A land pass: announced by the native land display (land_pass), else found on the guest call chain (0x800471BC).
+    const bool land = land_explicit_ ? land_pass_active_ : layer_of_caller(c) == render::EffectLayer::Landscape;
+    if (!guest_pointer(world) || !land)
         return;
     edge_world_ = world;
     edge_camera_ = camera;
@@ -198,46 +202,27 @@ void RwDriver::far_edge_flush(Cpu& c) {
     ::far_world::CullQuery unbounded = to_horizon;
     unbounded.use_horizon = false;
 
-    edge_extra_.clear();
-    edge_stack_.clear();
-    edge_stack_.push_back(c.mem_read32(world + kWorldRoot));
-    for (u32 visited = 0; !edge_stack_.empty() && visited < kMaxWalk; ++visited) {
-        const u32 s = edge_stack_.back();
-        edge_stack_.pop_back();
-        if (!guest_pointer(s))
-            continue;
-        const s32 type = static_cast<s32>(c.mem_read32(s + kSectorType));
-        if (type < 0) {
-            const ::far_world::Vec3 inf{read_f32(c, s + kSectorInf), read_f32(c, s + kSectorInf + 4u),
-                                        read_f32(c, s + kSectorInf + 8u)};
-            const ::far_world::Vec3 sup{read_f32(c, s + kSectorSup), read_f32(c, s + kSectorSup + 4u),
-                                        read_f32(c, s + kSectorSup + 8u)};
-            // Resident content is drawn wherever the view holds it: the horizon (the BDT boxes' extent) bounds the
-            // haze, not the geometry (a skyline reaches past its block's box). Counted when past it.
-            if (::far_world::classify_box(v, inf, sup, unbounded) != ::far_world::Visibility::Visible)
-                continue;
-            if (::far_world::classify_box(v, inf, sup, to_horizon) == ::far_world::Visibility::BeyondHorizon)
-                ++edge_.sectors_beyond_horizon;
-            ++edge_.walked_leaves;
-            if (std::binary_search(edge_guest_.begin(), edge_guest_.end(), s))
-                ++edge_.guest_listed;
-            else
-                edge_extra_.push_back(s);
-            continue;
-        }
-        if (type > 8 || (type & 3) != 0)
-            continue;
-        const int axis = type / 4;
-        // The guest's split rule (0x804626A8): the left subtree reaches up to leftValue, the right one down from
-        // rightValue; a box between both (neither overlaps) goes right as the guest's does.
-        const float a = lo[axis] - read_f32(c, s + kPlaneLeftValue);
-        const float b = read_f32(c, s + kPlaneRightValue) - hi[axis];
-        const bool left = std::signbit(a), right = std::signbit(b);
-        if (left)
-            edge_stack_.push_back(c.mem_read32(s + kPlaneLeft));
-        if (right || !left)
-            edge_stack_.push_back(c.mem_read32(s + kPlaneRight));
+    // The band of this pass (landdisp/host_band.h, proven by landdisp_tests): the guest's own planes (the displayed
+    // frustum under native visibility) with the far plane and box pushed out, walked read-only with the guest's
+    // traversal and leaf test, minus the sectors the guest listed; plus the atomics tied only to those sectors whose
+    // host-computed sphere that frustum keeps. Unbounded as before: the worlds' own box is +-1e7, the render far is
+    // that (the horizon bounds the haze, not the geometry).
+    landdisp::CpuPort reads(c, 0u);
+    landdisp::host::ReadOnly<landdisp::CpuPort> ro(reads);
+    const landdisp::host::Band band =
+        landdisp::host::band(ro, world, edge_camera_, landdisp::host::render_far(read_f32(c, edge_camera_ + 0x84u), kEdgeRenderFar));
+    edge_extra_ = band.sectors;
+    edge_.guest_listed += static_cast<u64>(edge_guest_.size());
+    for (const u32 s : edge_extra_) {
+        ++edge_.walked_leaves;
+        const ::far_world::Vec3 inf{read_f32(c, s + kSectorInf), read_f32(c, s + kSectorInf + 4u),
+                                    read_f32(c, s + kSectorInf + 8u)};
+        const ::far_world::Vec3 sup{read_f32(c, s + kSectorSup), read_f32(c, s + kSectorSup + 4u),
+                                    read_f32(c, s + kSectorSup + 8u)};
+        if (::far_world::classify_box(v, inf, sup, to_horizon) == ::far_world::Visibility::BeyondHorizon)
+            ++edge_.sectors_beyond_horizon;
     }
+    (void)unbounded;
     if (edge_extra_.empty())
         return;
 
@@ -251,43 +236,17 @@ void RwDriver::far_edge_flush(Cpu& c) {
         if (far_edge_sector(c, world, s, level, cutoff))
             ++edge_.extra_sectors;
     }
-    // The atomics tied to those sectors. One tied to a sector the guest listed too is the guest's to test (its
-    // rejection comes back through far_edge_rejected).
-    bool tied_built = false;
-    for (const u32 s : edge_extra_) {
-        const u32 head = s + kSectorTies;
-        u32 node = c.mem_read32(head);
-        for (u32 n = 0; node != head && guest_pointer(node) && n < kMaxTies; ++n, node = c.mem_read32(node)) {
-            const u32 atomic = c.mem_read32(node + kTieAtomic);
-            if (!guest_pointer(atomic) || (c.mem_read8(atomic + kAtomicFlags) & kAtomicRender) == 0u ||
-                edge_drawn_.contains(atomic))
-                continue;
-            if (!tied_built) {
-                tied_built = true;
-                for (const u32 g : edge_guest_) {
-                    if (!guest_pointer(g))
-                        continue;
-                    const u32 gh = g + kSectorTies;
-                    u32 t = c.mem_read32(gh);
-                    for (u32 m = 0; t != gh && guest_pointer(t) && m < kMaxTies; ++m, t = c.mem_read32(t))
-                        edge_tied_.insert(c.mem_read32(t + kTieAtomic));
-                }
-            }
-            if (edge_tied_.contains(atomic))
-                continue;
-            ::far_world::Vec3 centre;
-            float radius = 0.0f;
-            if (!far_edge_sphere(c, atomic, &centre, &radius)) {
-                ++edge_.atomics_skipped;
-                continue;
-            }
-            if (::far_world::classify_sphere(v, centre, radius, unbounded) != ::far_world::Visibility::Visible)
-                continue;
-            if (::far_world::classify_sphere(v, centre, radius, to_horizon) == ::far_world::Visibility::BeyondHorizon)
-                ++edge_.atomics_beyond_horizon;
-            if (far_edge_atomic(c, atomic))
-                ++edge_.atomics_from_extra_sectors;
-        }
+    // The atomics tied only to band sectors (host::band: one tied to a listed sector too is the guest's to test; its
+    // rejection comes back through far_edge_rejected), not drawn yet in this pass.
+    for (const u32 atomic : band.atomics) {
+        if (!guest_pointer(atomic) || edge_drawn_.contains(atomic))
+            continue;
+        const std::array<float, 4> s = landdisp::host::world_sphere(ro, atomic);
+        if (::far_world::classify_sphere(v, ::far_world::Vec3{s[0], s[1], s[2]}, s[3], to_horizon) ==
+            ::far_world::Visibility::BeyondHorizon)
+            ++edge_.atomics_beyond_horizon;
+        if (far_edge_atomic(c, atomic))
+            ++edge_.atomics_from_extra_sectors;
     }
 }
 
