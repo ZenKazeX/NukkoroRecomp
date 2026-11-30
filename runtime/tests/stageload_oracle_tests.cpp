@@ -699,6 +699,22 @@ int main(int argc, char** argv) {
         action_family(p, g, rounds);
         std::printf("+ restart / continue: %llu calls, %llu stand-in calls compared\n",
                     static_cast<unsigned long long>(p.compared_calls), static_cast<unsigned long long>(p.compared_log_entries));
+        // Every call of a resumable owner leaves to the dispatcher in the reference interpreter (there is no
+        // translated code to call): the owner returns at the call and the interpreter enters the return site's owner
+        // entry after the callee - the path a yield, the task walker of a Scene reset or a kill takes in the game. Every
+        // site must have been resumed (teardown's included: the Scene reset 0x801EB624 at 0x8017825C left the
+        // integrated build's nested guest_call stopped on a stage exit).
+        std::size_t sites = 0, resumed = 0;
+        for (const sg::SiteCoverage& s : sg::site_coverage()) {
+            ++sites;
+            if (s.resumes != 0u) {
+                ++resumed;
+                continue;
+            }
+            std::printf("  never resumed: owner %s site %s\n", hex(s.owner).c_str(), hex(s.site).c_str());
+        }
+        std::printf("resumable owners: %zu of %zu return sites resumed\n", resumed, sites);
+        require(resumed == sites, "a return site of a resumable owner was never resumed");
         std::printf("stageload_oracle_tests: PASS (%zu owned functions)\n", sg::owned_functions().size());
         return 0;
     } catch (const std::exception& e) {
