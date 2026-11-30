@@ -65,24 +65,55 @@ loader waits on the read N+17, while it waits on member jobs (which keep running
 
 ## What is installed
 
-Nothing. The piece is a proven library, not the running game's owner of these guest functions. What blocks
-installation:
+**The whole group-10 "Landscape" pass is owned natively and is the default** (`SHADOW_NATIVE_LANDSTREAM=ON`;
+`runtime/src/gekko/native_landstream.cpp`, `landstream_owner::install` from `System`). Owned entries, listed in
+`extract/native-owners.txt` so their translated bodies are no longer in the image:
 
-1. **Guest objects stay guest memory.** Ten other guest functions read TBlockManage's and the land manager's memory
-   directly (the six readiness readers read +0x40 / +0x978 / +0x979 inline, the layer draw 0x800471BC walks the 32
-   slots, the fog task and the collision facades call IsInMask / GetSlot, BkLarvaGenerator and five forBlockCheck users
-   call the API, WarpHole / the event teardown write +0x40). An owner must therefore keep the guest objects as they
-   are and run the native rules over them (a guest-layout adapter with `BlockManage::load_fields` / a write-back, or a
-   view type), or every reader must be owned at once. The adapter is not written.
-2. **The loader's seams are other pieces.** Owning the loader means calling the ONE layer, TOneFileAsync member jobs
-   and RenderWare from native code (archives piece) at the original passes; until the archives piece is installed,
-   an owned loader would have to call those guest functions through the guest-call layer.
-3. **No gain to pay for the boundary.** These functions are a few hundred instructions per frame (one 168-entry loop
-   and up to 32 short state machines); the repository's earlier measurement (memory `hal-alloc-branch-2026-11-23`:
-   "fast bodies behind hooks do not pay") says an owner boundary per call costs more than such bodies. The user's rule
-   is that nothing gets slower, so installation should come with the adapter that owns the whole group-10 pass at once
-   (one boundary per frame), not per function.
-4. **Gate and A/B timing** (12/12 tape gate, `ab_tape.ps1` exclusive) were therefore not run for an installation.
+| entry | original | how |
+|---|---|---|
+| 0x8003AAE8 | TBlockManage::Exec (BuildMask, Stream, grace) | guest-layout adapter: the guest object is loaded into `landstream::BlockManage`, the native exec runs, changed fields are written back; the slot pool is the guest land manager (Request + the loader ctor + UnloadSlot written over the guest layout) |
+| 0x800466B4 | LandALoadMananger::Exec (+ StartLayers) | the native state machine over the guest loader object |
+| 0x80046438 / 0x80046418 / 0x800463A8 | LayerLoaded / ColiLoaded / TexDictLoaded | over the guest objects |
+| 0x80046A60 | LandALoadMananger dtor | over the guest object |
+
+BuildMask, Stream, Request, the loader ctor and StartLayers are no longer reached. The guest objects stay exactly as
+the original leaves them (TBlockManage, land manager, `_TEX` table, loader tasks allocated with the game's own
+operator new), so the readiness readers, the layer draw, the fog task, the collision facades, WarpHole and the event
+code are untouched. Wait point 0x80046900 (the loader's member-scan loop) is retired; the owners' guest-call targets
+are liveness roots.
+
+**What still runs as guest code inside the pass, and why** (all called through `guest_call` at the original call
+site's stack depth and with its return address): the ONE layer and its member jobs (0x8004CFD8, 0x8004CC94,
+0x8004CB20, 0x8004CA50, 0x8004C878, 0x8004B318, 0x8004BF68, 0x8004CF90) - the archives piece, not installed, behind
+the `ArchiveApi` seam; RenderWare destroys and the current dictionary (0x80043A8C, 0x80043A68, 0x8048E114); the
+material-animation manager (0x80045AC0, 0x80013BC4, 0x8004F9F4, 0x8004FBD0) and the env-map scale 0x80038148; the
+busy registry (0x80014B90, 0x8025D580, 0x8025D4C8); the task tree (0x8004F014, 0x8004EF18, 0x8001C4F8, 0x801EB614);
+operator new / delete (0x803A1380 / 0x803A1334: the heap must stay the original's); player 0's position (0x80009548,
+0x80010244); and sprintf for the `_TEX` name only (the original's argument bug, called as it is). Outside the pass:
+SetBDT / LoadTexCM (dat.one callback, group 0, a synchronous read), Reset / UnloadAll (TBlockManage ctor / dtor, stage
+exit), the queries (IsInMask, GetSlot, IsLoading, IsResident, BlocksAtPoint, MakeBlockListAt, AnyLoading) - small
+functions called by other subsystems, where per-call owners do not pay.
+
+**Proof.** `landstream_owner_contract_tests` (reference build): the original instructions and the owners on two
+machines, 200 stages x 80 passes, 32,783 owned calls (requests, refusals, failed allocations, unloads, empty and
+COLI-less blocks, `_TEX` references, worlds 0, callbacks in random batches): every subsystem call in order,
+TBlockManage, the land manager, the `_TEX` table and the heap after every pass, all guest memory outside the stack
+after every stage - equal; a wrong Exec owner is detected. `native_file_api_tests` (owner list = runtime owners): PASS.
+
+**Gate** (wt-fix-shoes `tools/native/gate.ps1`, `SHADOW_RETAIL_SHOE_JETS=1`, release preset, MSVC 19.52): ON image
+`.build/release` **PASS 12/12** (`.build/gate/ls-on3`; owner hits Westopolis 18,888 Exec / 172 loader execs / 26
+layer + 10 COLI callbacks / 12 dtors); OFF baseline `.build/release-base` PASS 12/12 (`.build/gate/ls-off`).
+
+**A/B timing** (`ab_tape.ps1`, Westopolis, 5 interleaved rounds, exclusive; A = OFF, B = ON): game-thread CPU median
+20.094 -> 20.031 s (-0.31 %, B lower in 4/5), cycles 59.944 -> 59.985 G (+0.07 %); both inside the run-to-run spread:
+**not slower**. Every run's state hash is the reference's.
+
+`SHADOW_NATIVE_LANDSTREAM=OFF` builds the baseline with the guest bodies (filtered owner list and wait points in the
+build tree, the install compiled out).
+
+What a first gate run found: the owners' guest-call targets whose only callers were the pruned bodies (0x8004B318 ...)
+were pruned too ("guest_call: no translated code"); the reference-build contract cannot see this. Fixed by the
+liveness roots (`tools/ppcrecomp/liveness_roots.py` over the new sources).
 
 ## Contracts that differ on purpose (each unobservable or outside the shipped domain)
 
@@ -95,7 +126,7 @@ installation:
 | Allocation failures: `new(0xD8)` in Request (slot returned at state 0), `new ONE` in state 6 (slot stuck at 2), MakeBlockListAt's leak | cannot fail / no leak | Native allocations do not fail; the guest heap is not used. |
 | A member callback for a loader that was already deleted (stage teardown while a job is in flight) writes freed memory | the result is destroyed | Undefined behaviour in the original; r2-04 2b keeps group-0 jobs alive across teardown. |
 | Handles (HandleUser, 0x80572544, the shared_ptr block list) | native pointers / `std::shared_ptr` | Only the selection and the list contents are observable; proven through the facades and MakeBlockListAt / AnyLoading. |
-| Guest heap: per block a 0xD8 task, a 0x58 ONE, 0xC contexts, member-loader tasks | not allocated | RE 03 15(a)5: acceptable only if no guest logic depends on addresses (none found in this area); an installed owner would have to keep these allocations while other guest code still allocates (README "Installed" 1-2). |
+| Guest heap: per block a 0xD8 task, a 0x58 ONE, 0xC contexts, member-loader tasks | not allocated | RE 03 15(a)5: acceptable only if no guest logic depends on addresses (none found in this area); (library form). The installed owner keeps every one of them on the guest heap through the game's own operator new / delete, in the original order (proven by the owner contract). |
 
 Original bugs that reach gameplay are kept, with erratum switches (proposals; not registered in GAME_ERRATA.md, each
 needs the user's decision):
@@ -122,6 +153,7 @@ per-member vs per-layer TEX refcount, the TEX table not reset between stages.
   plus E's collision blocks the original form lacks, merged by ascending block id (a block the guest has keeps the
   guest world). The far-entity routing at 0x801A6264 / 0x801A6458 (r2-03 1.4) is the caller's; original queries keep
   `collision_select.h` unchanged.
+- **In the running game:** `gekko::landstream_owner::observe(Cpu&)` builds the same `GuestView` from the guest objects the owner keeps, so E reads the installed core through it.
 - **Compatibility with Far World as it is:** `GuestView` carries exactly W-A's `FrameInput` mask fields (current,
   either, guest-drawn, +0x979) so the world cache can be fed from `observe()` once the core is native; today W-A reads
   them from guest memory (`runtime/scaffold/rw_driver/far_world.cpp`) with the offsets `layout.h` repeats.
@@ -160,7 +192,8 @@ per-member vs per-layer TEX refcount, the TEX table not reset between stages.
 
 ## Open items
 
-- The guest-layout adapter and the group-10 owner (Installed 1-3), then the tape gate and A/B timing.
+- Owning the remaining guest calls of the pass as the archives / RenderWare pieces are installed (switch the guest calls behind `ArchiveApi` / `ContentApi`).
+- Final Haunt A/B timing (only Westopolis was timed; the gate ran both tapes).
 - `{0,0}` handle resolution between ClearHandles (0x80178CFC) and the next TBlockManage ctor (handle system,
   areas 07/08).
 - The second-BDT case (two live TBlockManage tasks) is not modelled.

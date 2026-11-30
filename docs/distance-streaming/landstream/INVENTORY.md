@@ -106,3 +106,11 @@ Native names are in `runtime/src/landstream/`. Section numbers refer to the area
 | NATIVE-UNPROVEN | 7 (TBlockManage Init / ctor / dtor, land ctor, LandStageInit, dat.one BDT part, BlockChange rule) |
 | REPLACED-BY-DESIGN | 27 (13 shared_ptr plumbing, 8 handle / thunk / static, getter, land dtor, 2 slot and 2 LayerRec ctor/dtor) |
 | NOT DONE | 4 (CreateLayerWorlds -> landdisp; BlockChange Update / ctor / dtor -> setobj); plus the second-BDT case (not a function) |
+
+## Installed (2026-11-30)
+
+Owned in the running game (`gekko/native_landstream.cpp`, `extract/native-owners.txt`): 0x8003AAE8 TBlockManage::Exec,
+0x800466B4 LandALoadMananger::Exec, 0x80046438 LayerLoaded, 0x80046418 ColiLoaded, 0x800463A8 TexDictLoaded,
+0x80046A60 the loader dtor; through them BuildMask, Stream, Request, the loader ctor, UnloadSlot (from Stream) and
+StartLayers run natively. Proven owner-vs-original by `landstream_owner_contract_tests`; tape gate 12/12; A/B not
+slower (README "What is installed").

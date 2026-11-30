@@ -591,7 +591,7 @@ endif()
 # ---- landstream: the native landscape block streamer (docs/distance-streaming/landstream/README.md) -------------------
 # TBlockManage, the land manager, LandALoadMananger, the BDT and file-table readers, collision block selection and Far
 # World's extended resident set, as a native library (no guest memory, no gekko/ header). Proven against the original
-# instructions by landstream_reference_tests; not installed into the running game (README "Installed").
+# instructions by landstream_reference_tests; installed as the owner of the group-10 pass by gekko/native_landstream.
 add_library(shadow_landstream STATIC
     runtime/src/landstream/bdt.cpp
     runtime/src/landstream/block_manage.cpp
