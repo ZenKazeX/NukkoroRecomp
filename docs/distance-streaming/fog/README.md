@@ -69,8 +69,9 @@ original's word), E5 reaches the authored (0, 50, 150) and the +0x20 end 3500; t
 
 ## 3. What is installed
 
-`SHADOW_NATIVE_FOG=1` installs the 13 owners (system.cpp, after the shoe jets). **Default: not installed.** Section 6
-gives the gate / timing state that decides it. Nothing else changes with the switch off: the guest runs its own code,
+`SHADOW_NATIVE_FOG=1` installs the 13 owners (system.cpp, after the shoe jets). **Default: not installed.** Installed, the
+tape gate passes 12/12; the A/B timing shows no cost in cycles but CPU seconds lean +0.5 %, so the default stays off
+(section 6). Nothing else changes with the switch off: the guest runs its own code,
 E5 steps from the read-back as in W-C.
 
 ## 4. Errata and switches
@@ -120,7 +121,23 @@ so a ps1 half that is not a single comes back rounded. The native owner leaves F
 value the game keeps in a non-volatile FPR (singles - paired-single results and `lfs` loads). Domain of the test:
 singles in both halves.
 
-**Gate / timing**: see the final report (release tree `.build\release`, `SHADOW_NATIVE_FOG=1`).
+**Tape gate** (release tree `.build\release`, lifted, cl 19.52; `wt-fix-shoes\tools\native\gate.ps1` - this
+repository's copy lacks `tools\behaviour_layout.txt` - with `-Env SHADOW_RETAIL_SHOE_JETS=1`):
+
+| run | result |
+|---|---|
+| owners off (default) | PASS 12/12 (`.build\gate\fog-off`) |
+| owners on, first build (Init hooked) | FAIL: startup refuses a hook on 0x8016A734, an inlined leaf -> Init carried by the getter |
+| owners on, `guest_call` version | 10/12: behaviour, audio, screenshots equal; both state digests differ in ONE word, 0x80F4E7F8 (the game thread's stack: no LR save word, guest_call's extra frame) -> every frame word reproduced |
+| owners on, frames reproduced, calls through s1 `call_guest` | FAIL: execution fault at 1.3 s (no production entry rearm) -> `guest_bl` |
+| **owners on, final (`eedd119`)** | **PASS 12/12** (`.build\gate\fog-on4`): Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd + exact diff, screenshots 5ff173d70e8e, Final Haunt state 46e94ea3142c, audio fa2abc800651039e |
+
+**A/B timing** (`ab_tape.ps1`, Westopolis, 5 rounds ABBA, exclusive; same exe, A `SHADOW_NATIVE_FOG=0`, B `=1`; shoe
+jets default): every run's state e0a60c4f3296 (ON = OFF). Medians: CPU 19.953 s (A) vs 20.063 s (B), +0.55 %, B
+higher in 5 of 5 rounds; cycles 59.85 G vs 59.83 G (-0.03 %, B lower in 2 of 5); wall 20.29 s vs 20.29 s. The exec
+runs once per frame, too little to measure, but the CPU-seconds lean is one-sided. **Decision: not installed by
+default** ("nothing gets slower" is not shown). `SHADOW_NATIVE_FOG=1` installs it and is gate-clean. To make it the
+default: a longer A/B or a game-thread profile showing no cost.
 
 Open:
 - The RW driver scaffold's fog cases are a transcription reviewed equal to `GxFogDevice`, not wired to it (R5 deletes
