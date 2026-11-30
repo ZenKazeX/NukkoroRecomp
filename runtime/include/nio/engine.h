@@ -91,13 +91,21 @@ public:
     bool ready() const noexcept;                     // completed (any status)
     Status status() const noexcept;                  // Pending until completed
     // Blocks until the request completes and returns its completion. A request still queued is raised to Critical
-    // first. Waiting on an invalid ticket returns status Refused.
+    // first. Waiting on an invalid ticket returns status Refused. Once a request is complete (wait returned, ready()
+    // true) the engine has released what it held for it: the source, the callback, a posted job and that job's
+    // captures (API 1.4; before, they were dropped just after the waiters woke).
     Completion wait() const;
     // As wait() with a time limit; nothing when it has not completed by then (no boost to Critical).
     std::optional<Completion> wait_for(std::chrono::nanoseconds timeout) const;
     // Cancels a request that has not started: it completes Cancelled at once (callback included) and its destination
     // is never touched; true then. A request already running (or done) is not interrupted: false.
     bool cancel() const;
+    // The teardown primitive (API 1.4): cancels the request if it has not started (it completes Cancelled, callback
+    // included, as cancel()), otherwise waits for it to complete (no boost). On return the request is complete and
+    // nothing of it runs or is held by the engine any more, so whatever the request, its callback or its job refers
+    // to may be destroyed. An owner that hands work to the engine calls this for every ticket it still holds before
+    // it goes away (cancel() alone leaves a running request running). Invalid ticket: status Refused.
+    Completion cancel_or_wait() const;
     // Raises a still-queued request's priority (never lowers it).
     void raise(Priority priority) const;
 

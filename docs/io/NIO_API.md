@@ -52,6 +52,7 @@ nio::Ticket t = io.submit(std::move(r));
 if (t.ready()) ...;                                // poll
 nio::Completion c = t.wait();                      // block (raises a queued request to Critical first)
 t.cancel();                                        // only before it started: dest untouched, status Cancelled
+t.cancel_or_wait();                                // teardown (1.4): cancel if queued, else wait; then nothing of it is held
 io.cancel_group(g);                                // every queued request with ReadRequest::group == g
 io.read(r);                                        // synchronous; inline when the bytes are in memory
 io.prefetch(src, off, len);                        // hint; never blocks
@@ -139,3 +140,10 @@ This makes the guest-visible trace a function of the game state alone; the tape 
 - 1.3 (2026-11-30, addition): `nio::warm_metadata(Source&)` and `Vfs::warm_metadata(Engine&)`: read host files'
   metadata ahead without opening them for data or mapping them (the storage backends run it from the mount; the full
   `preopen` is opt-in, `GEKKO_ASSET_PREOPEN=1`).
+- 1.4 (2026-11-30, addition, fix-misc): `Ticket::cancel_or_wait()`, the teardown primitive: cancels a request that has
+  not started, otherwise waits for it to complete; on return nothing of the request runs or is held by the engine.
+  `cancel()` alone leaves a running request (a posted job included) running, so an owner that goes away with tickets
+  in hand calls `cancel_or_wait()` on each (io-callers' `NioPort` destructor does). Also: the engine now releases a
+  request's source, callback, job and the job's captures BEFORE the request is seen complete (`wait`, `ready`,
+  `cancel_or_wait`), not just after the waiters woke, so a completed ticket guarantees the engine holds nothing that
+  refers to the caller's objects. Source-compatible; `kApiMinor` 4.

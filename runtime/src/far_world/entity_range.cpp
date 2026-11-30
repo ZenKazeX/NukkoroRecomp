@@ -93,6 +93,8 @@ constexpr u32 kCoreAlpha = 0xECu;
 constexpr u32 kStatusHidden = 0x6Du;          // byte, set while an appear gate hides the enemy
 constexpr u32 kSetTaskCore = 0x28u;           // -> holder -> core
 constexpr u32 kStartupTaskCore = 0x4u;        // -> holder -> core
+constexpr u32 kStartupTaskState = 0x8u;       // s32: the start-up state (0x801A729C: 1, 2, 3 appear gate, 4 running)
+constexpr u32 kStartupAppearGate = 3u;        // state 3: the appear gate (status vt+0x38) holds the enemy hidden
 constexpr u32 kSoldierAppearType = 0x24u;     // misc word 9 (BK_SOLDIER, GUN_SOLDIER)
 constexpr u32 kAppearOffsetPos = 4u, kAppearWarp = 5u;
 constexpr u32 kHeldRegistryId = 0xFFFFFFFFu;  // the id a held enemy carries until orig_seen (never a real id)
@@ -108,9 +110,11 @@ struct Life {
     bool in_far_list = false;
     bool reg_deferred = false;
     bool start_deferred = false;
+    bool start_made = false;  // this far life's one 0x801A9088 has run (made at orig_seen, or its own 3 -> 4 after it)
     bool fade_done = false;
     bool holder_logged = false;
     u32 enemy = 0, status = 0, registry = 0;
+    u32 startup = 0;          // the enemy's start-up task (0x801A7280's r3), once it has run
     u32 spawn_frame = 0, orig_frame = 0;
 };
 
@@ -310,6 +314,8 @@ public:
         cpu.install_hle(kEnemyStartup, [this](Cpu& c) {
             const u32 holder = c.mem_read32(c.gpr[3] + kStartupTaskCore);
             cur_startup_core_ = guest_pointer(holder) ? c.mem_read32(holder) : 0u;
+            if (Life* l = life_of_core(cur_startup_core_); l != nullptr && l->far && !l->orig_seen)
+                l->startup = c.gpr[3];  // rule R3 reads its state at orig_seen
             return false;
         }, "far world: enemy start-up / AI update (context)");
         cpu.install_hle(kHolderFadeIn, [this](Cpu& c) {
@@ -343,8 +349,8 @@ public:
     void print_summary() const {
         std::fprintf(stderr,
                      "far world: %llu far spawns, %llu near spawns, %llu reached orig_seen, %llu far leaves (%llu ungrounded); registry "
-                     "held %llu / made %llu; start held %llu / made %llu; cylinder blocked %llu; fades skipped %llu; "
-                     "gated events before orig_seen %llu; held-id lookups %llu\n",
+                     "held %llu / made %llu; start held %llu / made %llu / left to the start-up %llu / repeats %llu; "
+                     "cylinder blocked %llu; fades skipped %llu; gated events before orig_seen %llu; held-id lookups %llu\n",
                      static_cast<unsigned long long>(g_stats.far_spawns),
                      static_cast<unsigned long long>(g_stats.near_spawns),
                      static_cast<unsigned long long>(g_stats.orig_seen),
@@ -354,6 +360,8 @@ public:
                      static_cast<unsigned long long>(g_stats.registry_made),
                      static_cast<unsigned long long>(g_stats.start_deferred),
                      static_cast<unsigned long long>(g_stats.start_made),
+                     static_cast<unsigned long long>(g_stats.start_left_to_startup),
+                     static_cast<unsigned long long>(g_stats.start_repeats),
                      static_cast<unsigned long long>(g_stats.cylinder_blocked),
                      static_cast<unsigned long long>(g_stats.fades_skipped),
                      static_cast<unsigned long long>(g_stats.gated_events_before_orig),
@@ -462,8 +470,8 @@ private:
         l.live = true;
         l.far = far;
         l.orig_seen = !far;
-        l.reg_deferred = l.start_deferred = l.fade_done = l.holder_logged = false;
-        l.enemy = l.status = l.registry = 0;
+        l.reg_deferred = l.start_deferred = l.start_made = l.fade_done = l.holder_logged = false;
+        l.enemy = l.status = l.registry = l.startup = 0;
         l.spawn_frame = frame(c);
         l.orig_frame = far ? 0u : l.spawn_frame;
         cur_spawn_ = static_cast<int>(index);
@@ -557,7 +565,19 @@ private:
         ++g_stats.orig_seen;
         trace("{\"e\":\"orig\",\"f\":%u,\"slot\":%u,\"life\":%u,\"spawned\":%u}", l.orig_frame, index, l.life,
               l.spawn_frame);
-        if (!l.reg_deferred && !l.start_deferred) return;
+        // Rule R3 (distance-streaming-re r2-01 1.7): 0x801A9088 is made here only for a start-up whose own call was
+        // held (it reached state 4 while far: rule R2). A start-up still in state 3 - its appear gate holding the
+        // enemy hidden, because the cylinder answered "outside" - gets nothing here: orig_seen releases the cylinder
+        // hold, and the start-up's own 3 -> 4 then makes the single registration at the original's frame (the first
+        // frame the target is inside). Calling it here as well would register lock-on, body collision and damage
+        // twice. W-B extends no appear-gated entry today, so this is a guard for any extension.
+        const bool gated = l.startup != 0u && guest_pointer(l.startup) &&
+                           c.mem_read32(l.startup + kStartupTaskState) == kStartupAppearGate;
+        if (gated) {
+            ++g_stats.start_left_to_startup;
+            trace("{\"e\":\"start_gated\",\"f\":%u,\"slot\":%u}", l.orig_frame, index);
+        }
+        if (!l.reg_deferred && (!l.start_deferred || gated)) return;
         u32 saved[13];
         for (u32 r = 0; r < 13u; ++r) saved[r] = c.gpr[r];
         activating_ = true;
@@ -572,7 +592,7 @@ private:
             ++g_stats.registry_made;
             trace("{\"e\":\"reg\",\"f\":%u,\"slot\":%u,\"id\":%u,\"held\":1}", l.orig_frame, index, id);
         }
-        if (l.start_deferred && l.status != 0u) {
+        if (l.start_deferred && l.status != 0u && !gated) {
             u32 ignored = 0;
             if (!guest_call(c, kEnemyStart, kPassLink, {l.status}, ignored)) {
                 activating_ = false;
@@ -705,6 +725,17 @@ private:
             l->status = status;
             ++g_stats.start_deferred;
             return true;
+        }
+        if (!g_trace_only && l != nullptr && l->far) {
+            // R3 guard: one 0x801A9088 per life, as in the original (the start-up makes it once, at 3 -> 4). A second
+            // one for a far life means the orig_seen hand-over and the start-up both made it: a rule violation,
+            // counted and not run twice.
+            if (l->start_made) {
+                ++g_stats.start_repeats;
+                trace("{\"e\":\"start_repeat\",\"f\":%u,\"slot\":%d}", frame(c), index);
+                return true;
+            }
+            l->start_made = true;
         }
         if (!activating_) trace("{\"e\":\"start\",\"f\":%u,\"slot\":%d,\"held\":0}", frame(c), index);
         return false;
