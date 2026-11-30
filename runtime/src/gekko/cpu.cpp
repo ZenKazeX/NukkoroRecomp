@@ -582,6 +582,7 @@ void Cpu::rebuild_hle_slots() noexcept {
     const bool all = verifying_ || memory_fault_.latched;
     hle_slots_all_ = all;
     hle_shared_.clear();
+    hle_shared_groups_.clear();
     std::fill(std::begin(hle_slots_), std::end(hle_slots_), all ? kHleSlotAll : kHleSlotEmpty);
     // cpu/opt2: the occupancy bits hle_clear tests first. Every bit is set here and cleared below only for a slot
     // that is still kHleSlotEmpty when the table is complete, so a clear bit always means an empty slot.
@@ -597,9 +598,13 @@ void Cpu::rebuild_hle_slots() noexcept {
         const u32 index = hle_slot_of(entry.address);
         u32& slot = hle_slots_[index];
         const bool reserved_value = entry.address == kHleSlotEmpty || entry.address == kHleSlotAll;
-        slot = (slot == kHleSlotEmpty && !reserved_value) ? entry.address : kHleSlotAll;
-        hle_slot_entry_[index] = static_cast<u32>(i);  // read only while the slot names this address
-        hle_slot_ptr_[index] = hle_[i].get();          // likewise: the hot paths take the entry from here
+        // Only a hook with a hle_dense_ row can be named by its slot; one past it takes the exact (shared) path.
+        const bool dense = i < kHleDenseCount;
+        slot = (slot == kHleSlotEmpty && !reserved_value && dense) ? entry.address : kHleSlotAll;
+        if (dense) {
+            hle_slot_entry_[index] = static_cast<u16>(i);  // read only while the slot names this address
+            hle_dense_[i] = hle_[i].get();                 // likewise: the hot paths take the entry from here
+        }
     }
     if (bitmap) {
         for (u32 index = 0; index < kHleSlotCount; ++index) {
@@ -619,7 +624,8 @@ void Cpu::rebuild_hle_slots() noexcept {
     for (std::size_t k = 0; k < shared.size();) {
         const u32 index = shared[k].first, first = static_cast<u32>(hle_shared_.size());
         for (; k < shared.size() && shared[k].first == index; ++k) hle_shared_.push_back(shared[k].second);
-        hle_slot_entry_[index] = (first << 8) | (static_cast<u32>(hle_shared_.size()) - first);
+        hle_slot_entry_[index] = static_cast<u16>(hle_shared_groups_.size());
+        hle_shared_groups_.push_back((first << 8) | (static_cast<u32>(hle_shared_.size()) - first));
     }
 }
 
@@ -693,7 +699,7 @@ const Cpu::HleEntry* Cpu::find_hle(u32 address) const {
     const u32 named = hle_slots_[slot];
     // The sentinels (1, 3) are not word-aligned and never name an address: a pc equal to one goes to the map.
     if (named == address && named > kHleSlotAll) {
-        return hle_slot_ptr_[slot];
+        return hle_named_entry(slot);
     }
     // Any slot but kHleSlotAll is exact (rebuild_hle_slots): empty, or naming the one OTHER hooked address of this
     // slot, proves this address is not hooked. The dispatcher asks for every pc it enters, so the common unhooked
@@ -704,7 +710,7 @@ const Cpu::HleEntry* Cpu::find_hle(u32 address) const {
     }
     // A shared slot: its few hooks, exactly (rebuild_hle_slots); the verify / fault fill has no lists - the map.
     if (!hle_slots_all_) {
-        const u32 packed = hle_slot_entry_[slot];
+        const u32 packed = hle_shared_groups_[hle_slot_entry_[slot]];
         for (u32 k = packed >> 8, end = (packed >> 8) + (packed & 0xFFu); k < end; ++k)
             if (hle_[hle_shared_[k]]->address == address) return hle_[hle_shared_[k]].get();
         return nullptr;
@@ -791,7 +797,7 @@ bool Cpu::try_hle_slow(u32 address) {
         // `entry` stays valid across the handler whatever it installs: entries are heap objects that install_hle
         // never moves or frees (RC-dispatch-1).
         const HleEntry* entry = (hle_slots_[slot] == address && address > kHleSlotAll)
-                                    ? hle_slot_ptr_[slot]
+                                    ? hle_named_entry(slot)
                                     : find_hle(address);
 #if defined(SHADOW_CPU_REFERENCE_BUILD)
         // Fast verification serves unsampled owners here, inline: the guest calls the handler makes are part of its
@@ -881,7 +887,7 @@ void Cpu::serve_native_owner(u32 address) {
     // no second filter, no try_hle_slow frame. The accounting is try_hle_slow's, in the same order.
     const u32 slot = hle_slot_of(address);
     if (hle_slots_[slot] == address && address > kHleSlotAll && !hle_slots_all_) {
-        HleEntry& entry = *hle_slot_ptr_[slot];  // a heap object: valid across the handler (RC-dispatch-1)
+        HleEntry& entry = *hle_named_entry(slot);  // a heap object: valid across the handler (RC-dispatch-1)
         ++hle_slow_calls_;
 #if defined(SHADOW_CPU_REFERENCE_BUILD)
         ++handler_depth_;
