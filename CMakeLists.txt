@@ -132,6 +132,7 @@ option(SHADOW_RENDER_LIFTED "Lower the RenderWare driver into the native rendere
 # build directory only.
 # ---------------------------------------------------------------------------
 set(SHADOW_RECOMP_DOL "" CACHE FILEPATH "main.dol to statically recompile (optional)")
+option(SHADOW_NATIVE_LANDSTREAM "Own the landscape streamer's group-10 pass natively (docs/distance-streaming/landstream); OFF = the A/B baseline" ON)
 set(SHADOW_RECOMP_FUNCTIONS "${CMAKE_CURRENT_SOURCE_DIR}/extract/functions.csv"
     CACHE FILEPATH "Function address/size table driving the recompiler")
 # Code-mod variant (docs/mods/codemods/RECOMPILE.md): the retail PAL main.dol that SHADOW_RECOMP_DOL is an in-place
@@ -587,6 +588,27 @@ if(MSVC)
     set_property(TARGET far_world_probe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+# ---- landstream: the native landscape block streamer (docs/distance-streaming/landstream/README.md) -------------------
+# TBlockManage, the land manager, LandALoadMananger, the BDT and file-table readers, collision block selection and Far
+# World's extended resident set, as a native library (no guest memory, no gekko/ header). Proven against the original
+# instructions by landstream_reference_tests; installed as the owner of the group-10 pass by gekko/native_landstream.
+add_library(shadow_landstream STATIC
+    runtime/src/landstream/bdt.cpp
+    runtime/src/landstream/block_manage.cpp
+    runtime/src/landstream/land_manager.cpp
+    runtime/src/landstream/land_loader.cpp
+    runtime/src/landstream/collision_select.cpp
+    runtime/src/landstream/extended_set.cpp
+    runtime/src/landstream/streamer.cpp)
+target_include_directories(shadow_landstream PUBLIC runtime/src)
+target_compile_features(shadow_landstream PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(shadow_landstream PRIVATE /W4 /permissive-)
+    set_property(TARGET shadow_landstream PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    target_compile_options(shadow_landstream PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 # ---- mods: the mod loader's model, installer and plan (runtime/mods/include/shadow/mods/*.h), shared by the game and the
 # mod manager. Its own include root: it uses no gekko/ header (native_host_isa_consistency keys on runtime/include).
 # Pure C++20 plus Win32 process start for archive types the native zip reader does not take; no game code.
@@ -974,6 +996,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_motion_store.cpp
     # SubQ batch B003: the motion bank registry, native (docs/NATIVE_WINDOWS_MIGRATION.md section 8).
     runtime/src/gekko/native_motion_bank_store.cpp
+    runtime/src/gekko/native_landstream.cpp
     runtime/src/gekko/native_sound_banks.cpp
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
@@ -1139,7 +1162,10 @@ if(SHADOW_RW_ALLOC)
     target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_RW_ALLOC_DEFAULT=1)
 endif()
 target_compile_features(shadow_runtime_common PUBLIC cxx_std_20)
-target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods)
+target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods shadow_landstream)
+if(NOT SHADOW_NATIVE_LANDSTREAM)
+    target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_NATIVE_LANDSTREAM=0)
+endif()
 # The development link (gekko/dev_link.h) connects to the comparison workstation over loopback TCP.
 if(WIN32 AND NOT SHADOW_SHIPPING)  # ES: the dev link is compiled out of the shipping exe
     target_link_libraries(shadow_runtime_common PUBLIC ws2_32)
@@ -1391,6 +1417,13 @@ else()
     # Guest functions a runtime handler always serves: the generator emits only
     # a thunk to the owner (Cpu::serve_native_owner); startup checks each one.
     set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_SOURCE_DIR}/extract/native-owners.txt")
+    if(NOT SHADOW_NATIVE_LANDSTREAM)
+        # The A/B baseline: the landstream owners (runtime/src/gekko/native_landstream.cpp) left out, the guest bodies kept.
+        file(READ "${SHADOW_RECOMP_NATIVE_OWNERS}" _ls_owners)
+        string(REGEX REPLACE "\n0x(8003AAE8|800466B4|80046438|80046418|800463A8|80046A60) [^\n]*" "" _ls_owners "${_ls_owners}")
+        set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_BINARY_DIR}/native-owners-no-landstream.txt")
+        file(CONFIGURE OUTPUT "${SHADOW_RECOMP_NATIVE_OWNERS}" CONTENT "${_ls_owners}" @ONLY NEWLINE_STYLE UNIX)
+    endif()
     list(APPEND SHADOW_RECOMP_ARGS --native-owners "${SHADOW_RECOMP_NATIVE_OWNERS}")
     # Side-effect-free polling loops: their taken back edge waits for an event,
     # so the generator emits the game clock's wait there (Cpu::idle_wait). The
@@ -1428,6 +1461,13 @@ else()
         endif()
         set(SHADOW_RECOMP_WAIT_POINTS "${CMAKE_CURRENT_BINARY_DIR}/wait-points-lifted.txt")
         file(CONFIGURE OUTPUT "${SHADOW_RECOMP_WAIT_POINTS}" CONTENT "${_wp_text}" @ONLY NEWLINE_STYLE UNIX)
+    endif()
+    if(NOT SHADOW_NATIVE_LANDSTREAM)
+        # The A/B baseline keeps LandALoadMananger::Exec's guest body, so it keeps its wait point (wait-points-retired.txt).
+        file(READ "${SHADOW_RECOMP_WAIT_POINTS}" _ls_wp)
+        string(REPLACE "0x8004AA0C 0x8004A9E8 progress" "0x80046900 0x800467A8 progress\n0x8004AA0C 0x8004A9E8 progress" _ls_wp "${_ls_wp}")
+        set(SHADOW_RECOMP_WAIT_POINTS "${CMAKE_CURRENT_BINARY_DIR}/wait-points-landstream-base.txt")
+        file(CONFIGURE OUTPUT "${SHADOW_RECOMP_WAIT_POINTS}" CONTENT "${_ls_wp}" @ONLY NEWLINE_STYLE UNIX)
     endif()
     list(APPEND SHADOW_RECOMP_ARGS --wait-points "${SHADOW_RECOMP_WAIT_POINTS}")
     # Platform sites: the listed VI register accesses of non-VI code (OS fonts,
@@ -2125,6 +2165,14 @@ if(SHADOW_BUILD_TESTS)
     # with the D3D12 debug layer: device floor, bindless descriptors, upload
     # ring, copy-queue batches, frame graph, 4x resolve, determinism, swap chain.
     if(WIN32)
+        add_executable(landstream_native_tests runtime/tests/landstream_native_tests.cpp)
+        target_link_libraries(landstream_native_tests PRIVATE shadow_landstream)
+        if(MSVC)
+            target_compile_options(landstream_native_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET landstream_native_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME landstream_native_tests COMMAND landstream_native_tests)
+        set_tests_properties(landstream_native_tests PROPERTIES TIMEOUT 120 LABELS "native-contract")
         add_executable(packet_queue_tests runtime/tests/packet_queue_tests.cpp)
         target_include_directories(packet_queue_tests PRIVATE runtime/lift)
         target_compile_features(packet_queue_tests PRIVATE cxx_std_20)
@@ -3196,6 +3244,24 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME native_hermite_tests COMMAND native_hermite_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(native_hermite_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
+        # The native landscape block streamer against the original instructions (docs/distance-streaming/landstream).
+        add_executable(landstream_reference_tests runtime/tests/landstream_reference_tests.cpp)
+        target_link_libraries(landstream_reference_tests PRIVATE shadow_landstream shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(landstream_reference_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET landstream_reference_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME landstream_reference_tests COMMAND landstream_reference_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(landstream_reference_tests PROPERTIES TIMEOUT 900 LABELS "reference;native-contract")
+        # The landstream owners (the whole group-10 pass) against the original instructions on two machines.
+        add_executable(landstream_owner_contract_tests runtime/tests/landstream_owner_contract_tests.cpp)
+        target_link_libraries(landstream_owner_contract_tests PRIVATE shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(landstream_owner_contract_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET landstream_owner_contract_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME landstream_owner_contract_tests COMMAND landstream_owner_contract_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(landstream_owner_contract_tests PROPERTIES TIMEOUT 1800 LABELS "reference;native-contract")
         # The native RenderWare core against the original RenderWare instructions (rwcore/README.md).
         add_executable(rwcore_matrix_tests runtime/tests/rwcore_matrix_tests.cpp)
         target_link_libraries(rwcore_matrix_tests PRIVATE rwcore shadow_runtime_reference)

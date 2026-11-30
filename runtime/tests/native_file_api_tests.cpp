@@ -10,6 +10,7 @@
 // original SDK words is native_file_api_reference_tests.
 
 #include "gekko/native_file_api.h"
+#include "gekko/native_landstream.h"
 #include "shadow/backends/storage_backends.h"
 #include "gekko/asset_mount.h"
 #include "gekko/native_axfx_effects.h"
@@ -615,6 +616,7 @@ void owner_list_matches(const char* owners_path) {
     add_owner_addresses<NativeSvm>(installed, total);
     add_owner_addresses<rw_device_state::Owners>(installed, total);
     add_owner_addresses<rw_registry::Owners>(installed, total);
+    add_owner_addresses<landstream_owner::Owners>(installed, total);
     // The return stubs of the native workers: installed by NativeJobs / NativeCri, which keep no owner table.
     for (const u32 stub : {0x80376218u, 0x8037621Cu, 0x80376220u}) require(installed.insert(stub).second, "a return stub is also an owner");
     // Owners of the lifted build only live in the second list (the reference build keeps those guest bodies); most of its

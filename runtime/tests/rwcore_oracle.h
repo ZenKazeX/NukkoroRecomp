@@ -97,6 +97,10 @@ public:
 
     /// A host function standing in for the guest function at address (its return goes to LR).
     void stub(u32 address, std::function<void(Cpu&)> handler) { stubs_[address] = std::move(handler); }
+    /// Removes every stub a test added (the engine's memory stubs stay).
+    void clear_stubs() {
+        std::erase_if(stubs_, [](const auto& entry) { return entry.first < kMallocStub; });
+    }
 
     /// n bytes of the guest heap, 32-byte aligned (what the stubs hand out): first fit among freed ranges, else
     /// fresh space.
