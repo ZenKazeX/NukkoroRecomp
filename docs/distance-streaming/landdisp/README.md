@@ -94,31 +94,62 @@ as input distances).
 
 Results of the run: section 6.
 
-## 3. What is installed
+## 3. What is installed (second round, 2026-11-30)
 
-Nothing. The piece is a proven library. With Far World off the game is unchanged by this branch (no runtime source
-outside the new headers and the test was touched), so the tape gate's result is the base's (W-E: 12/12). Installing the
-native functions as owners of their guest entries is blocked, concretely:
+**Owners** (`runtime/src/landdisp/install.cpp`, installed by `LiftedRender::install_owners` in the lifted build;
+**opt-in: `SHADOW_NATIVE_LANDDISP=1`**, default off - reason below):
 
-1. **0x80486718 and 0x80485318 already have an owner**: `System::native_frustum_test` / `native_frustum_build`
-   (`runtime/src/gekko/system.cpp`, HLE at the entries, default on): the frustum of the displayed picture, ElecCoreWall
-   tested at the logic aspect, and W-E's forwarding of every Outside verdict (`far_world::edge_rejected`). The native
-   sector loop therefore takes its sphere test as a policy (`sector_render_atomics<M, P, Test>`): installed, it must call
-   that owner, not its own `frustum_test_sphere`. Whether `guest_call` dispatches an entry's HLE handler in production
-   was not verified.
-2. **The renderer identifies land passes from guest registers and the guest call chain**: `RwDriver::layer_of_caller`
-   walks the guest stack's back chain for a return address inside 0x800471BC (`scaffold/rw_driver/layers.cpp`), W-E's
-   `far_edge_begin` relies on it, and `note_land_class` reads r31 inside 0x80046D80 at each state dispatch. Native
-   0x800471BC / 0x80046D80 leave no guest frame and no r31, so land tagging and W-E's band would switch off. Fix before
-   installing: the driver takes the layer from landdisp (an explicit "land pass L begins / ends" notification from
-   `layer_world_pass`) instead of the call chain.
-3. **Speed**: every seam is a `guest_call` (0x800471BC alone makes up to 6 x 33 per layer per frame); translated code
-   calls directly. The user's rule requires an A/B tape timing that is not slower; it needs the release image build and
-   an exclusive reservation (the coordinator queue held 14 jobs when this was written).
-4. **Gate**: the 12/12 tape gate with the owners installed was not run (it depends on 1-3).
+| entry | owner | what runs natively |
+|---|---|---|
+| 0x8004620C | LandDispManager::Exec, whole layer | the 32 slots and the object world, each world pass: RpWorldAddCamera, the recipe, RpWorldRender with the sector loop, sphere cache and stamps, RpWorldRemoveCamera |
+| 0x80046D80 | the recipe for CameraRender_States | the recipe |
+| 0x80461BF4 | world camera sync hook | the hook and the BSP sector walk 0x804626A8 with its heap growth |
 
-What installation would gain: nothing observable (the proofs show the same bytes); the value of this piece today is the
-documented, proven contract and the host band library for Far World.
+Guest calls left (each another owner's work): RwCameraBeginUpdate / EndUpdate (RenderWare camera and frame sync, the
+driver's camera begin), the original camera sync 0x804862DC (rwcore; its frustum build is System's owner), the
+sector geometry callback 0x80460B60 and the atomic render callbacks (the driver's lowered pipelines), RwFrameGetLTM's
+hierarchy sync, RwMalloc / RwRealloc, the light manager, area 03's mask query 0x8003AA58 and getters 0x8003A868 /
+0x8000DCC0, the device hint. The recipe's render states, alpha compare and Z-compare location go to the same driver
+functions the lifted build's lowered sites call (`rw_render_state_set`, `rw_alpha_compare`, `rw_alpha_test_mode`).
+
+**Blocker 1 (frustum ownership) - cleared.** The sector loop asks the installed owner of 0x80486718
+(`System::native_frustum_test`) through `Cpu::serve_owner` with r3 = camera, r4 = sphere, lr = 0x80460454 (the loop's
+own return, which the owner and W-E classify as SectorAtomics) and r31 = the atomic (W-E's `edge_rejected` argument);
+the owner keeps ElecCoreWall's logic aspect and W-E's forwarding. When it declines (native visibility deferred), the
+native original test decides. Production `guest_call` also reaches HLE owners: it enters the translated table's entry
+thunk, which tests the HLE slots first (`Cpu::hle_clear` / `enter_slow`), so the camera sync's frustum build still
+reaches `native_frustum_build`.
+
+**Blocker 2 (land-pass detection) - cleared.** `landdisp::RenderSink`: landdisp announces `land_pass(begin/end,
+layer, world)` around every world pass and `land_class(flags)` for every recipe; `RwDriver::set_land_explicit` turns off
+the r31 read in `note_land_class`; `layer_of_caller` falls back to the announced pass when the call chain names no
+layer (an effect drawn inside a pass keeps its own, innermost layer); W-E's `far_edge_begin` uses the announced pass.
+With the owners off, the old detection runs (recipe size there corrected to 0x43C).
+
+**Blocker 4 (W-E band) - done.** `far_edge_flush` takes its extra sectors and their tied atomics from
+`host::band(world, camera, 1e7)` (the guest's own planes, the displayed frustum under native visibility, pushed to the
+worlds' +-1e7 box; read-only; proven equal to the guest walk at the guest far). Draws, recipe and haze unchanged.
+Not re-measured with Far World on (no ON screenshots or state-identity run was made in this round).
+
+**Blocker 3 (gate) - NOT cleared.** Image L1 (owners on by default, md5 a33b2baf): 10 of 12 checks equal - Westopolis
+behaviour (+ `behaviour_diff --exact` PASS), both audio dumps, the 10 screenshots - but both state digests differ:
+Westopolis b22d65c676f9 (expected 6d9d956eec70), Final Haunt c2da1359b373 (expected 46e94ea3142c). `state_diff.py`
+against the reference run: exactly 2 of 500 64 KiB blocks per tape, 0x805B0000 and 0x80600000. Peeking both blocks
+(`--report-peek`) in Final Haunt, owners off vs on: 161 bytes differ in 0x8060C238..0x8060C462, the main thread's stack
+BELOW its live r1, and the same 0x22A-byte window again at 0x805B3468..0x805B3692 (a copy of that stack window). The
+original's bytes there are dead frames of the last world sync (return addresses 0x804626E0 / 0x80488310 inside
+WorldSyncCamera / RwFrameGetLTM, its 0x170-byte frame); with the owners on those frames are never written (the walk
+runs on the host stack) and other calls' leftovers remain. No live guest byte differs (everything else, 498 blocks,
+is equal; behaviour and audio are equal). Making the dead stack equal would mean writing every replaced function's
+stack frame image (saved registers with the original's register values, LR slots, back chains, locals such as the
+walk's 76-entry traversal stack) at the original depths - emulating the PowerPC stack, the opposite of a native rewrite.
+This holds for any native owner that replaces non-leaf guest code whose frames are the deepest of a frame. Resolution
+needs a gate decision (coordinator / user): digest guest memory with each thread's dead stack (below its saved r1)
+excluded or zeroed, then this image gates as is. Until then the owners are opt-in; image L2 (this branch's default,
+owners off) passes the gate **12/12** (Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd
++ --exact PASS, 10 shots 5ff173d70e8e; Final Haunt state 46e94ea3142c, audio fa2abc800651039e).
+
+Timing (owners on vs off, same image L2, exclusive A/B): section 7.
 
 ## 4. Contracts that differ on purpose
 
@@ -177,6 +208,22 @@ default NaN where the Gekko stores 0x7FC00000 (near = far = 0 etc.), and 0x80039
 at a plane's fused distance were added; a third (`right > max`) turned out equivalent and was replaced.
 
 Not run: the tape gate and A/B timing (nothing is installed, section 3).
+
+## 7. Timing of the owners (2026-11-30)
+
+Same image L2, owners off (A, `SHADOW_NATIVE_LANDDISP=0`) vs on (B, `=1`), `wt-fix-shoes	ools
+ativeb_tape.ps1`, 4
+interleaved rounds per tape under one exclusive reservation, headless (runs in `.buildb\west`, `.buildbh`):
+
+| tape | game thread CPU A median | B median | B vs A | game cycles B vs A | verdict |
+|---|---|---|---:|---:|---|
+| Westopolis | 20.133 s | 19.867 s | -1.32 % (lower in 3/4) | -0.33 % | inside the run-to-run spread: not slower |
+| Final Haunt | 7.586 s | 7.562 s | -0.31 % (lower in 3/4) | -0.01 % | inside the run-to-run spread: not slower |
+
+The B runs list the three owners with their hits (Westopolis exec 283,050, recipe 169,875, sync 375,270 in the gate run).
+The state hashes of the arms differ (the dead-stack window of section 3). Note: `ab_tape.ps1` passes two `-Env` pairs to
+run_tape as one string (`A=1,B=1` becomes A = "1,B=1"): a first A/B with two variables per arm never turned the owners on;
+these runs use one variable per arm (the shoe-jet variable is unset in both, which does not change the comparison).
 
 ## 8. Corrections to the RE record
 
