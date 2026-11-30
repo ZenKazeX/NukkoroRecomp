@@ -129,7 +129,37 @@ synchronous, as before: a read completes inside its call.
 
 ## 6. Results
 
-(filled from the acceptance runs below)
+Image: `.build/release` with the base's configuration (lifted renderer, shipping; the release preset's values),
+commit 5a63f53, exe md5 a9b1134c. Baseline A: the base image (11abaf1, ds-asyncio's release build, md5 e81416bf). Gate
+and A/B ran with the workspace's tools (`wt-fix-shoes\tools\native\gate.ps1` / `ab_tape.ps1`, as ds-asyncio ran them;
+this tree has no `tools/behaviour_layout.txt`). nio is the DEFAULT: there is no switch back to the old storage path.
+
+- **Tests** (tests tree, ctest -j1): 13/13 pass - nio_tests (177 checks, 0 failures; IOCP and thread backends),
+  asset_runtime, asset_namespace, button_glyphs, ds_asyncio (72,647 checks), native_file_api_reference,
+  native_directory_scan, native_cri_file_device, native_rtgcnfs, native_bg_read, native_one, native_expand_jobs,
+  native_file_api. `runtime_storage_contract_tests` is not registered on this machine (no GCM image under
+  .build/platform); the GCM path is covered by nio_tests' synthetic image.
+- **Tape gate: 12/12 PASS** (Westopolis state 6d9d956eec70, audio, behaviour exact, 10 screenshots 5ff173d70e8e;
+  Final Haunt state 46e94ea3142c, audio). Also 12/12 on the first nio image (md5 7a6986a3, before the 5a63f53 tuning).
+- **Exclusive A/B, Westopolis x5 (ABBA):** game-thread CPU A 19.984 s vs B 20.031 s (+0.23 %), cycles 59.880 G vs
+  59.866 G (-0.02 %): inside the run-to-run spread (B lower in 2/5); deterministic counters equal in every run. Not
+  slower. First nio image: +0.31 % / +0.29 %, inside the spread.
+- **Stage load** (`GEKKO_PF_LOAD_STAMP=1`: process age at StageAction::PlayAction; stg0100, 0201, 0301, 0504, 0604 x 2
+  rounds, arms alternated; cold = the game data freshly copied with unbuffered I/O (robocopy /J) right before the run,
+  so none of it is in the OS cache; warm = the same exe again at once), medians of 10 runs per cell:
+
+  | | A (base) | B (nio) | B - A |
+  |---|---:|---:|---:|
+  | cold, boot to first gameplay frame | 990.7 ms [944.9 .. 1571.2] | 954.5 ms [923.7 .. 1244.4] | **-36.2 ms (-3.7 %)** |
+  | cold, mount done | 116.7 ms | 111.6 ms | -5.1 ms |
+  | warm, boot to first gameplay frame | 321.1 ms [314.7 .. 330.0] | 330.1 ms [324.4 .. 336.0] | +9.0 ms (+2.8 %) |
+  | warm, mount done | 79.2 ms | 83.9 ms | +4.7 ms |
+
+  Cold loads are faster (page-in and pre-open run on the engine ahead of the game's copies). Warm loads are 9 ms
+  slower, about half of it at the mount (the VFS build and its conversion to the contract's tree: per-file source
+  objects and hash indexes over ~3,600 files). Open item (section 9).
+- **Engine telemetry in the gate run** (exit line `[nio]`): backend iocp, 4 workers, 3,101 synchronous reads all served
+  inline from mapped views (62.9 MB), 97 jobs (pre-open + page-ins), 0 failed, 0 cancelled.
 
 ## 7. What still runs as guest code, and why
 
@@ -148,6 +178,12 @@ until those branches merge, and `device_read` is on nio from this branch on. See
 - Any test executable that compiles the storage layer from sources needs `${SHADOW_NIO_SOURCES}` (done here for the
   four existing ones).
 
-## 9. Changes to the API after 1.0
+## 9. Changes to the API after 1.0, and open items
 
-None.
+- 1.1 (addition): `Engine::Config::max_prefetch_running` (default 1).
+- Build note: the base's `extract/liveness-roots.txt` lacks the exists gate's four literals in ds_asyncio.h, so a
+  NON-lifted release configuration fails its liveness check; the game image (lifted renderer) checks
+  `liveness-roots-game.txt`, which is consistent. Left as in the base.
+- Open: the warm-mount overhead (build the contract tree straight from the scan, allocate sources in one block);
+  the io_uring backend (reserved, falls back to threads); the archives piece's MappedFile / ExtractPool at merge
+  (section 8).
