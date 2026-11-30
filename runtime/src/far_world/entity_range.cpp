@@ -20,6 +20,7 @@
 #include "gekko/game_memory_end.h"
 #include "gekko/native_guest_call.h"
 #include "gekko/native_object_range.h"
+#include "gekko/native_se_manager.h"
 #include "gekko/native_s1_core.h"
 #include "gekko/native_set_manager.h"
 
@@ -99,6 +100,14 @@ constexpr u32 kSoldierAppearType = 0x24u;     // misc word 9 (BK_SOLDIER, GUN_SO
 constexpr u32 kAppearOffsetPos = 4u, kAppearWarp = 5u;
 constexpr u32 kHeldRegistryId = 0xFFFFFFFFu;  // the id a held enemy carries until orig_seen (never a real id)
 constexpr u32 kArtObjectHolder = 0x38u;       // ART GADGET: its model holder; holder +0x3C bits, +0x44 alpha
+// A gadget object's layout slot (the gadget base, e.g. Gadget::IsOutOfRange 0x8015ABFC: lwz r3,0x28(r3)) and a
+// slot's live object (RE area 01, 4.3: slot +0x0C, written by Slot_Bind / Slot_Release).
+constexpr u32 kGadgetSlot = 0x28u;
+constexpr u32 kSlotObject = 0x0Cu;
+// The gadget base update (every gadget's update starts with it; gekko/native_attached_effects.h): its extent, values
+// only (a return address inside it identifies the caller).
+constexpr u32 kGadgetUpdate = 0x800E5280u;  // liveness-roots: value-only
+constexpr u32 kGadgetUpdateEnd = 0x800E56ACu;  // liveness-roots: value-only
 
 enum class Family : u8 { Unknown = 0, None, Prop, Enemy };
 
@@ -338,9 +347,11 @@ public:
             return true;
         }, "far world: model holder fade-in (starts opaque for far spawns)");
         rng::install(cpu, &EntityRange::classify_static);
+        se_manager::far_request_filter = &EntityRange::sound_held_static;
     }
 
     static rng::Source classify_static(Cpu& c) { return instance().classify(c); }
+    static bool sound_held_static(Cpu& c) { return instance().sound_held(c); }
     static EntityRange& instance() {
         static EntityRange range;
         return range;
@@ -366,6 +377,8 @@ public:
                      static_cast<unsigned long long>(g_stats.fades_skipped),
                      static_cast<unsigned long long>(g_stats.gated_events_before_orig),
                      static_cast<unsigned long long>(g_stats.unregistered_id_lookups));
+        std::fprintf(stderr, "far world sound: %llu requests of far lives before orig_seen held\n",
+                     static_cast<unsigned long long>(g_stats.sounds_held));
         const rng::Stats& r = rng::stats();
         std::fprintf(stderr,
                      "far world random: global %llu, effects %llu, shake %llu, rain %llu, entity far %llu, entity near "
@@ -676,6 +689,42 @@ private:
         }
     }
 
+    // A sound-effect request (PlaySimple / PlayFlags / Play3D, r6 = the owner word) of a far life before orig_seen:
+    // the original game has not spawned the entity, so the request does not exist (docs/distance-streaming/
+    // sound-fix/README.md). Most come from the per-frame flush 0x801D4650 of the looping emitters the objects
+    // register (0x801D3FD8 / 0x801D4168 / 0x801D41F8 / 0x801D4290, owner = the registering object), so the owner word
+    // decides first: a gadget object (bound to its slot) or an enemy core. A request without such an owner is
+    // attributed by the enemy extents of the call chain, as the randomness classifier does.
+    bool sound_held(Cpu& c) {
+        if (manager_ == 0u || far_live_.empty()) return false;
+        // The gadget base update's motion-event sounds (PlayFlags at 0x800E5504 / 0x800E5600, owner 0) are asked
+        // with the object in r31 (0x800E5298 mr r31,r3).
+        const bool base_update = c.lr >= kGadgetUpdate && c.lr < kGadgetUpdateEnd;
+        const u32 owner = c.gpr[6] != 0u ? c.gpr[6] : (base_update ? c.gpr[31] : 0u);
+        int index = -1;
+        if (guest_pointer(owner) && guest_pointer(owner + kGadgetSlot)) {
+            index = slot_of_core(owner);
+            if (index < 0) {
+                const u32 slot = c.mem_read32(owner + kGadgetSlot);
+                const int s = slot_index(c, slot);
+                if (s >= 0 && c.mem_read32(slot + kSlotObject) == owner) index = s;
+            }
+        }
+        if (index < 0) {
+            switch (entity_extent(c)) {
+                case 1: index = cur_spawn_; break;
+                case 2: index = slot_of_core(cur_startup_core_); break;
+                case 3: index = slot_of_core(cur_exec_core_); break;
+                default: break;
+            }
+        }
+        if (index < 0) return false;
+        const Life& l = lives_[index];
+        if (!l.live || !l.far || l.orig_seen) return false;
+        ++g_stats.sounds_held;
+        return true;
+    }
+
     int slot_of_core(u32 core) const {
         const auto it = enemy_slot_.find(core);
         return it == enemy_slot_.end() ? -1 : static_cast<int>(it->second);
@@ -813,6 +862,7 @@ const Stats& stats() noexcept { return g_stats; }
 void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     const char* trace_path = std::getenv("SHADOW_FAR_WORLD_TRACE");
     const bool want_trace = trace_path != nullptr && trace_path[0] != '\0';
+    se_manager::far_request_filter = nullptr;  // set again by the entity range when Far World is on
     if (!enabled() && !want_trace) return;  // off: nothing installed, the original game
     g_range = &range;
     g_trace_only = !enabled();

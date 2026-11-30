@@ -470,10 +470,21 @@ struct Context {
 
 Context context(Cpu& cpu, Services& services) noexcept { return Context{cpu, cpu.guest_memory(), services}; }
 
+// Far World's hold (native_se_manager.h, far_request_filter): a request of an entity the original game has not spawned
+// yet does not exist in the original; result 0 and nothing else. One load and compare while Far World is off.
+bool far_held(Cpu& cpu, Services& services) noexcept {
+    const RequestFilter filter = far_request_filter;
+    if (filter == nullptr || !filter(cpu)) return false;
+    ++services.report.far_held;
+    cpu.gpr[3] = 0u;
+    return true;
+}
+
 }  // namespace
 
 // PlaySimple 0x801D59AC(mgr, id, s8 volume, owner) -> 1/0.
 void serve_play_simple(Cpu& cpu, Services& services) noexcept {
+    if (far_held(cpu, services)) return;
     Context x = context(cpu, services);
     const u32 manager = cpu.gpr[3], id = cpu.gpr[4], volume = cpu.gpr[5], owner = cpu.gpr[6];
     u32 result = 0u;
@@ -491,6 +502,7 @@ void serve_play_simple(Cpu& cpu, Services& services) noexcept {
 
 // PlayFlags 0x801D5894(mgr, id, Vec3* position, owner, u16 flags) -> 1/0.
 void serve_play_flags(Cpu& cpu, Services& services) noexcept {
+    if (far_held(cpu, services)) return;
     Context x = context(cpu, services);
     const u32 manager = cpu.gpr[3], id = cpu.gpr[4], position = cpu.gpr[5], owner = cpu.gpr[6];
     u32 request = cpu.gpr[7] & 0xFFFFu;
@@ -520,6 +532,7 @@ void serve_play_flags(Cpu& cpu, Services& services) noexcept {
 
 // Play3D 0x801D5764(mgr, id, Vec3* position, owner, u16 flags, s8 volume, s16 duration) -> 1/0.
 void serve_play_3d(Cpu& cpu, Services& services) noexcept {
+    if (far_held(cpu, services)) return;
     Context x = context(cpu, services);
     const u32 manager = cpu.gpr[3], id = cpu.gpr[4], position = cpu.gpr[5], owner = cpu.gpr[6];
     const u32 request = cpu.gpr[7] & 0xFFFFu, volume = cpu.gpr[8];
