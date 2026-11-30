@@ -61,8 +61,8 @@ std::atomic<StageLoadSink*> g_sink{nullptr};
 s32 current_id(Cpu& c) { return static_cast<s32>(c.mem_read32(kStageRecord)); }
 
 // The original's stack frame and its calls. r1 moves to the frame, the caller's LR save word and the back chain are
-// written as stwu / stw do, and each callee runs with r1 at the frame (guest_call's own 16 bytes start 0x10 above it,
-// and its back chain word is put back), so callee frames land where the original's callees put theirs.
+// written as stwu / stw do, and each callee runs with r1 at the frame (guest_call_in_frame: no frame of its own, so
+// at any 8-byte alignment the callee frames land where the original's callees put theirs).
 class Frame {
 public:
     // `first_saved` / `save_offset`: the original's stmw rN, off(r1) (or stw r31): the caller's non-volatile registers
@@ -99,12 +99,9 @@ public:
     u32 at(u32 offset) const { return sp_ + offset; }
 
     u32 call(u32 target, u32 link, std::initializer_list<u32> args) {
-        c_.gpr[1] = sp_ + 0x10u;
-        u32 result = 0;
-        const bool ok = gekko::guest_call(c_, target, link, args, result);
         c_.gpr[1] = sp_;
-        c_.mem_write32(sp_, sp0_);
-        if (!ok) throw Stopped{};
+        u32 result = 0;
+        if (!gekko::guest_call_in_frame(c_, target, link, args, result)) throw Stopped{};
         return result;
     }
     // A virtual call: r12 / ctr = the function read from the object's vtable at `slot`.

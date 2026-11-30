@@ -250,8 +250,8 @@ struct Machine {
         }, "stageload stand-in");
     }
 
-    u32 call(u32 entry, std::initializer_list<u32> args, const u32* nonvolatile) {
-        cpu.gpr[1] = kStack;
+    u32 call(u32 entry, std::initializer_list<u32> args, const u32* nonvolatile, u32 sp = kStack) {
+        cpu.gpr[1] = sp;
         cpu.gpr[2] = kR2;
         cpu.gpr[13] = kR13;
         for (u32 k = 14; k < 32u; ++k) cpu.gpr[k] = nonvolatile[k - 14u];
@@ -310,8 +310,10 @@ struct Pair {
             o.memory.write32(a, 0x5A5A0000u | (a & 0xFFFFu));
             n.memory.write32(a, 0x5A5A0000u | (a & 0xFFFFu));
         }
-        const u32 ro = o.call(entry, args, nonvolatile);
-        const u32 rn = n.call(entry, args, nonvolatile);
+        // the game's stacks are 8-byte aligned: every other call starts 8 bytes off a 16-byte boundary
+        const u32 sp = kStack - ((seed & 1u) != 0u ? 8u : 0u);
+        const u32 ro = o.call(entry, args, nonvolatile, sp);
+        const u32 rn = n.call(entry, args, nonvolatile, sp);
         const std::string at = what + " (" + hex(entry) + ", seed " + std::to_string(seed) + ")";
         require(o.stand.log.size() == n.stand.log.size(),
                 at + ": call count differs (O " + std::to_string(o.stand.log.size()) + ", N " +
@@ -332,11 +334,11 @@ struct Pair {
             }
         }
         if (has_result) require(ro == rn, at + ": r3 differs (O " + hex(ro) + ", N " + hex(rn) + ")");
-        require(o.cpu.gpr[1] == kStack && n.cpu.gpr[1] == kStack, at + ": r1 not restored");
+        require(o.cpu.gpr[1] == sp && n.cpu.gpr[1] == sp, at + ": r1 not restored");
         require(o.cpu.gpr[2] == n.cpu.gpr[2] && o.cpu.gpr[13] == n.cpu.gpr[13], at + ": r2 / r13 differ");
         for (u32 k = 14; k < 32u; ++k)
             require(o.cpu.gpr[k] == n.cpu.gpr[k], at + ": r" + std::to_string(k) + " differs");
-        require(o.memory.read32(kStack + 4u) == n.memory.read32(kStack + 4u), at + ": the caller's link word differs");
+        require(o.memory.read32(sp + 4u) == n.memory.read32(sp + 4u), at + ": the caller's link word differs");
         compare_memory(kDataBegin, kDataEnd, at);
         compare_memory(kScratch, kScratchEnd, at);
         ++compared_calls;
