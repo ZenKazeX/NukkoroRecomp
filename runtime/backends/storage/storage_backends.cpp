@@ -50,14 +50,18 @@ Status to_storage(const nio::Vfs& vfs, const nio::Vfs::Node& node, StorageNode& 
     }
     out.children.reserve(node.children.size());
     for (const nio::Vfs::Node& c : node.children) {
-        const std::string path = where.empty() ? c.name : where + "/" + c.name;
         if (!name_ok(c.name)) {
-            message = "a name outside the contract's name rule (printable ASCII): " + path;
+            message = "a name outside the contract's name rule (printable ASCII): " + (where.empty() ? c.name : where + "/" + c.name);
             return Status::InvalidArgument;
         }
-        StorageNode child;
-        if (const Status s = to_storage(vfs, c, child, message, path); s != Status::Ok) return s;
-        out.children.push_back(std::move(child));
+        StorageNode& child = out.children.emplace_back();
+        if (c.directory) {
+            if (const Status s = to_storage(vfs, c, child, message, where.empty() ? c.name : where + "/" + c.name);
+                s != Status::Ok)
+                return s;
+        } else if (const Status s = to_storage(vfs, c, child, message, where); s != Status::Ok) {
+            return s;
+        }
     }
     return Status::Ok;
 }
@@ -100,27 +104,26 @@ public:
 protected:
     // Seals the VFS, converts the tree (once) and starts the background opens.
     Status publish(StorageNode& root, std::string& message) {
+        // The contract's tree is produced straight into the caller's node (one pass, the cost the copy of the cached tree
+        // had before nio); the VFS keeps the only lasting tree.
+        root = StorageNode{};
+        if (const Status s = to_storage(vfs_, vfs_.root(), root, message, std::string()); s != Status::Ok) return s;
+        root.name.clear();
+        root.directory = true;
         if (!converted_) {
             vfs_.seal();
-            tree_ = StorageNode{};
-            if (const Status s = to_storage(vfs_, vfs_.root(), tree_, message, std::string()); s != Status::Ok)
-                return s;
-            tree_.name.clear();
-            tree_.directory = true;
             converted_ = true;
             // the host's file opens move off the game thread's reads (GEKKO_ASSET_PREOPEN=0 is the control, as for
             // the mapped provider before nio) - host timing only
             const char* setting = std::getenv("GEKKO_ASSET_PREOPEN");
             if (setting == nullptr || setting[0] != '0') (void)vfs_.preopen(*engine_);
         }
-        root = tree_;
         return Status::Ok;
     }
 
     nio::Vfs vfs_;
     nio::Engine* engine_ = &nio::Engine::shared();
     std::mutex enumerate_lock_;
-    StorageNode tree_;
     bool converted_ = false;
 };
 

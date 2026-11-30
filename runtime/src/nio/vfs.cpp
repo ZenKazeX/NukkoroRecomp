@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
@@ -117,6 +118,7 @@ struct Vfs::Impl {
             if (error) *error = "no source for " + std::string(game_path);
             return false;
         }
+        ensure_index();
         const std::vector<std::string> parts = split(game_path);
         if (parts.empty()) {
             if (error) *error = "an empty path";
@@ -151,6 +153,74 @@ struct Vfs::Impl {
             e.layer = layer;
             e.source = std::move(source);
             ++stats.replaced;
+        }
+        return true;
+    }
+
+    // The lookup maps (folded path -> file, directory, index in the parent) are built on first need: a lookup, or a
+    // replacement during the build. A mount that only enumerates (the game's storage) never pays for them.
+    std::once_flag index_once;
+    void ensure_index() {
+        std::call_once(index_once, [this] { index_node(root, std::string()); });
+    }
+    void index_node(const Node& node, const std::string& folded_prefix) {
+        for (std::size_t i = 0; i < node.children.size(); ++i) {
+            const Node& c = node.children[i];
+            std::string folded = folded_prefix;
+            if (!folded.empty()) folded.push_back('/');
+            for (const char ch : c.name) folded.push_back(lower(ch));
+            child_index.emplace(folded, i);
+            if (c.directory) {
+                directories[folded] = true;
+                index_node(c, folded);
+            } else {
+                files[folded] = c.file;
+            }
+        }
+    }
+
+    // A directory tree scanned straight into a NEW node: no path splitting, no lookups, one Node and one Entry per
+    // file (the boot path of the game's storage).
+    bool scan_fast(const std::filesystem::path& dir, Node& node, const std::string& prefix, Layer layer,
+                   const OpenOptions& options, unsigned depth, std::string* error) {
+        if (depth > 64u) {
+            if (error) *error = "directory nesting deeper than 64: " + utf8(dir);
+            return false;
+        }
+        std::error_code ec;
+        for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
+            std::string name = utf8(item.path().filename());
+            std::string path = prefix.empty() ? name : prefix + "/" + name;
+            if (item.is_directory(ec)) {
+                Node made;
+                made.name = std::move(name);
+                made.directory = true;
+                node.children.push_back(std::move(made));
+                ++stats.directories;
+                if (!scan_fast(item.path(), node.children.back(), path, layer, options, depth + 1u, error)) return false;
+            } else if (item.is_regular_file(ec)) {
+                const std::uint64_t size = item.file_size(ec);
+                if (ec) {
+                    if (error) *error = "cannot read the size of " + utf8(item.path());
+                    return false;
+                }
+                Entry e;
+                e.id = FileId{static_cast<std::uint32_t>(entries.size())};
+                e.size = size;
+                e.layer = layer;
+                e.source = lazy_host_file(item.path(), size, options);
+                e.path = std::move(path);
+                Node made;
+                made.name = std::move(name);
+                made.file = e.id;
+                node.children.push_back(std::move(made));
+                entries.push_back(std::move(e));
+                stats.bytes += size;
+            }
+        }
+        if (ec) {
+            if (error) *error = "cannot list " + utf8(dir) + ": " + ec.message();
+            return false;
         }
         return true;
     }
@@ -208,6 +278,10 @@ bool Vfs::add_directory(const std::filesystem::path& root, Layer layer, std::str
         if (error) *error = "not a directory: " + utf8(root);
         return false;
     }
+    // the first tree of an empty VFS (the game's case) is scanned straight into it; a tree over existing entries
+    // goes through the replacement rule file by file
+    if (impl_->root.children.empty() && impl_->entries.empty())
+        return impl_->scan_fast(root, impl_->root, std::string(), layer, options, 0u, error);
     return impl_->scan(root, std::string(), layer, options, 0u, error);
 }
 
@@ -271,6 +345,7 @@ bool Vfs::sealed() const noexcept { return impl_->sealed; }
 
 FileId Vfs::find(std::string_view path) const noexcept {
     try {
+        impl_->ensure_index();
         const auto it = impl_->files.find(fold(path));
         return it == impl_->files.end() ? FileId{} : it->second;
     } catch (...) {
@@ -280,6 +355,7 @@ FileId Vfs::find(std::string_view path) const noexcept {
 
 bool Vfs::is_directory(std::string_view path) const noexcept {
     try {
+        impl_->ensure_index();
         const std::string f = fold(path);
         return f.empty() || impl_->directories.count(f) != 0u;
     } catch (...) {
