@@ -75,13 +75,17 @@ Default ON (`SHADOW_NATIVE_STAGELOAD`, CMake; OFF builds the A/B baseline with t
 installs `stageload::guest::install`; `extract/native-owners.txt` lists the owners (the "stageload:" block, which the
 OFF build filters out); `native_file_api_tests` checks the list against `stageload::guest::installed_owners()`.
 
-Installed (26 functions): the stage table and record (0x80176FE8, 0x80177020, 0x80176FC8, 0x80203BC4, 0x80203C80),
-the singletons (0x800B789C, 0x80178A2C, 0x801780C8), the ResourceManager (add 0x8001299C, addDynamic 0x800128D8,
-remove 0x800127F8, update 0x80012A30, ResourceManagerTask exec 0x800122A0), TStageInitalizeTask (ctor 0x80177684,
-exec 0x80177510, blocksReady 0x801773CC), StageManager (ctor 0x80178C2C, update 0x80178A48, build 0x801783D4,
-teardown 0x801781B8, retry 0x8017837C, dat.one request 0x80177868, setTeardown 0x80178B2C, requestEnd 0x80178B38),
-RestartAction 0x802062AC and ContinueAction 0x802046BC. Not installed: the setid marks 0x800CA7F0 (proven; the setobj
-piece may own it and the integrator keeps one owner).
+Installed (18 functions + 105 return-site entries): the record setter 0x80203BC4, the ResourceManager (add
+0x8001299C, addDynamic 0x800128D8, remove 0x800127F8, update 0x80012A30, ResourceManagerTask exec 0x800122A0),
+TStageInitalizeTask (ctor 0x80177684, exec 0x80177510, blocksReady 0x801773CC), StageManager (ctor 0x80178C2C, update
+0x80178A48, build 0x801783D4, teardown 0x801781B8, retry 0x8017837C, dat.one request 0x80177868, requestEnd
+0x80178B38), RestartAction 0x802062AC and ContinueAction 0x802046BC.
+
+Proven but left to the game (`installed_in_game` in guest_owners.cpp): the setid marks 0x800CA7F0 (the setobj piece
+may own it; the integrator keeps one owner) and the stage-table / record leaves and singletons (0x80176FE8,
+0x80177020, 0x80176FC8, 0x80203C80, 0x800B789C, 0x80178A2C, 0x801780C8, 0x80178B2C). Those are a few instructions
+each, called from dozens of sites every frame; through an owner entry they cost more than their bodies (first A/B with
+them installed: game-thread CPU +1.7 %, cycles +0.8 %). The installed owners compute them inline.
 
 **Resumable owners.** Four of them reach synchronous file reads, which yield (RtGCNFS reads per chunk; the ONE sync
 open; the stage font, sound banks, ScoreData, setid / layouts, cam.dat, light.bin and HUD files of the build; every
@@ -97,7 +101,7 @@ call leaves, so the oracle runs every resume point.
 later copies stack leftovers into heap records - the tape gate's memory digest showed it), and calls its callees with
 `guest_call_in_frame` (`gekko/native_guest_call.h`, added here): the callee runs at exactly the owner's frame. The
 game's stacks are only 8-byte aligned and plain `guest_call` rounds the callee frame to 16 bytes, which moved every
-nested frame by 8 bytes on half the calls (the second gate's digest difference). The MSL map's framed helpers (end,
+nested frame by 8 bytes whenever r1 was 8 off a 16-byte boundary (what the first two gates' digests showed). The MSL map's framed helpers (end,
 find, begin) are called, not computed, for the same reason. Return sites are written as owner + offset in the source,
 so `liveness_roots.py` roots no fragment of an owned body (the generator refuses those: `--strict-owner-extents`).
 
@@ -167,25 +171,26 @@ mask, readiness and collision are gameplay, RE 06 11(d)).
 
 ## 9. Results and open items
 
-Runs (tests tree `.build/tests`, Release, through the machine coordinator, 2026-11-30):
+Tests (tests tree, Release, coordinator): CTest `stageload|native_file_api_tests` 8/8 - the oracle (every owned
+function against the original instructions, call logs with r14..r31 / f31 at every stand-in, all guest memory outside
+the stack, half the calls on an 8-byte-aligned stack, every resume point of the resumable owners), the 5 negative
+controls (WILL_FAIL), the native tests, and the owner list against extract/native-owners.txt.
 
-- `stageload_oracle_tests` (default 400 rounds): PASS, about 30 s. Every family compared call by call: stage table /
-  record / singletons (1,267 calls), setid marks (+120), resource manager (+1,187, including dynamic-key exhaustion
-  and failed-load retries), TStageInitalizeTask ctor / exec / readiness (+1,413), StageManager ctor / build / teardown
-  / update / retry / dat.one / requestEnd / setTeardown (+120 at 60 rounds, +800 at 400), Restart / Continue (+358 at 60
-  rounds); about 10,000 stand-in calls compared at 60 rounds.
-- The five negative controls fail at the changed behaviour: countdown -> init ctor, task +0x30 = 0x1D vs 0x1E;
-  key-order -> resource update, call count 2 vs 1; alloc-size -> build call 5, `new(0x4C)` vs `new(0x48)`;
-  restart-group -> RestartAction call 2, group 6 vs 3; record -> record set, G+0xB4 (event byte) 0 vs 1. CTest: 7/7 (the 5 controls as WILL_FAIL), oracle 27 s.
-- `stageload_native_tests`: PASS (59 rows equal the DOL; 302 setid records, Westopolis marks 78 types; manifest
-  2,075 rows, Westopolis plan 37 files, resource pass 2,534,172 bytes; prefetch of the 37 disc files equals the files;
-  Far World preload: 59 stage rows, every block archive found, bytes equal the budget table).
+Game (release preset, lifted renderer, MSVC 19.52; `SHADOW_RETAIL_SHOE_JETS=1`):
+
+| Run | Result |
+|---|---|
+| gate, owners ON, first image (guest_call frames) | 10/12: both state digests differed (heap records the game fills from stack leftovers) |
+| gate, ON, register image + framed map helpers | 10/12, same digests |
+| gate, ON, `guest_call_in_frame` (callee frames at the exact owner frame on 8-byte-aligned stacks) | **12/12** (`.build/gate/sl-on3`) |
+| gate, OFF baseline (`SHADOW_NATIVE_STAGELOAD=OFF`) | 12/12 (`.build/gate/sl-off`) |
+| A/B Westopolis x5 exclusive, A = OFF, B = ON with the leaves installed | CPU median 20.469 / 20.813 s (+1.7 %): not accepted |
+| A/B Westopolis x5 exclusive, final installed set | CPU median A 20.891 s / B 20.922 s (+0.15 %), cycles 62.59 / 62.70 G (+0.18 %); A spread 20.53..20.95 s, B 20.41..21.08 s: inside the spread (`.build/ab/west5b`) |
+| gate, final image (the installed set above) | **12/12** (`.build/gate/sl-on4`) |
 
 Open:
-1. Installation (section 4): a non-yielding native file layer (asyncio) or `guest_continue` forms of the build /
-   resource pass; then the tape gate 12/12 and A/B timing with the owners installed.
-2. The register-propagation limit of nested owners (section 5) - harmless for table ids; a `guest_call` variant that
-   hands back the callee's non-volatile registers would close it.
-3. The in-stage event-scene loader (TPjsEventActionScene) and the loose-file loaders stay the game's (INVENTORY).
-4. The manifest comes from the RE record's generated table (stage_files.tsv), not from the DOL at run time: a mod that
-   changes setid.bin or the object types changes what the game reads but not the plan (costs cache misses only).
+1. The register-propagation limit of nested non-resumable owners (section 5): harmless for table ids.
+2. The in-stage event-scene loader (TPjsEventActionScene) and the loose-file loaders stay the game's (INVENTORY).
+3. The manifest comes from the RE record's generated table, not from the DOL at run time (cache misses only).
+4. The host-side modules (prefetch cache, Far World preload sink) are not wired into the runtime: they wait for the
+   asyncio piece's native file layer and Far World W-A's `Sources` (section 7).
