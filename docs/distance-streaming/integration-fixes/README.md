@@ -35,7 +35,14 @@ on every ticket it holds, so a caller cannot repeat the "cancel() and forget" mi
   random), each port destroyed with jobs in flight and its asset system right after it; after every destructor no job
   may hold a source.
 
-RESULTS_ISSUE1
+**Results** (tests tree, MSVC 19.52, `.build/fix-scratch/loops2.log` / `loops3.log`):
+- `io_callers_tests` **50 of 50** runs pass (slowest 0.28 s; lifetime: 400 cycles, 22,355 requests - 3,785 settled,
+  3,696 cancelled, 3,750 waited, the rest in flight at destruction - jobs outliving their port: 0);
+- `nio_tests` **50 of 50** (188 checks, 0 failures; the new `cancel_or_wait` checks: a queued job is cancelled and
+  never runs, a running job is waited for, both jobs' captures are released when it returns, an invalid ticket is
+  Refused, and `cancel()` on the running job is false as the negative control);
+- negative proof: the same test against the 17543ce port (`io_port_nio.cpp` swapped in, then restored) fails both
+  checks - the deterministic one, and the stress in 13 of 400 cycles (`ioc_old.log`).
 
 ### 2. `native_wait_points_retired_reach`: 0x80046900 stays retired, the tool sees switch tables
 
@@ -61,7 +68,12 @@ is a data object of its own). Verdicts can only move from CAN RUN to cannot; eve
 Negative control (`.build/fix-scratch/neg_reach.py`): with Exec removed from the owner set, the row is still
 reported CAN RUN (through Exec).
 
-RESULTS_ISSUE2
+**Results.** `native_wait_points_retired_reach` passes on this tree (`ctest2.log`, 14.5 s; reference tests tree
+`recomp_pruned.csv`), together with `native_wait_points` and `native_wait_points_classifier`. Every other retired row
+gives the same verdict as before (`cannot run (owned/pruned)`); 0x80046900 now reads `cannot run (no live entry)`.
+Landstream's own tree (`H:\NukkoroGit-ds-landstream`, read only, no build; its tests tree has no generated
+`recomp_pruned.csv`, so its lifted release csv stood in - 0x8004679C is in neither): its tool reports the same CAN RUN,
+the patched tool run over its `closure_proof` / `extract` files passes (`.build/fix-scratch/ls_reach.py`).
 
 ### 3. `tools/native/ab_tape.ps1`: `-Workspace` and real `-Env` arrays; `run_tape.ps1`'s deletion guarded
 
@@ -90,7 +102,12 @@ user profile; and a non-empty folder that holds none of a previous run's files (
 parent, user profile and its parent, a foreign non-empty folder: refused; a previous run, an empty folder, a new
 folder: accepted).
 
-RESULTS_ISSUE3
+**Proof** (`.build/ab/envproof`, from this `H:\NukkoroGit-*` tree with `-Workspace`): a 1-round A/B of the
+426a8657 exe against itself, arm A `-Env SHADOW_RETAIL_SHOE_JETS=1`, arm B
+`-EnvB 'SHADOW_RETAIL_SHOE_JETS=1,NIO_WORKERS=3,NIO_CACHE_MB=32'` (given through `powershell -File`, so also the
+comma split). The game's own exit report shows all of arm B's variables arrived: A `[nio] backend iocp workers 4 ...
+resident 0/67108864`, B `[nio] backend iocp workers 3 ... resident 0/33554432`; both runs state 6d9d956eec70;
+`ab.json` records `env_b` as a three-element array. The x10 A/B below also ran through the fixed script.
 
 ### 4. Far World rule R3: one 0x801A9088 per far life across the orig_seen hand-over
 
@@ -125,12 +142,36 @@ spawned far: 3 frames held, the hand-over makes nothing, the start-up's own 3 ->
 three more frames; (B) R2: a non-gated entry reaching state 4 while far: held, made at orig_seen, total 1; (C) a
 second 0x801A9088 for the same far life is counted and not run; (D) Far World off installs no hook.
 
-RESULTS_ISSUE4
+**Results.** `far_world_start_rule_tests` passes (ctest). Far World ON: Westopolis summary `start held 16 / made
+14 / left to the start-up 0 / repeats 0`, Final Haunt `start held 3 / made 1 / left to the start-up 0 / repeats 0` -
+no gated entry is extended today, so nothing changed (hashes below).
 
 ### Acceptance (issues 1 and 4 change the exe)
 
-RESULTS_ACCEPT
+Exe `.build/fix1/ShadowTheHedgehog.exe` md5 **de3c33ac** (de3c33acdaa377d6eb4e9acd683f4bc8), release preset,
+MSVC 19.52, built from the sources of commits d9ccb51 + 1a1964c.
+
+- **Gate** (wt-fix-shoes `gate.ps1`, `SHADOW_RETAIL_SHOE_JETS=1`): **PASS 12/12** (`.build/gate/fix1`): Westopolis
+  state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd (behaviour_diff --exact PASS), screenshots
+  5ff173d70e8e; Final Haunt state 46e94ea3142c, audio fa2abc800651039e.
+- **A/B** (this tree's fixed `ab_tape.ps1`, Westopolis x10, exclusive, A = 426a8657, B = de3c33ac,
+  `.build/ab/fix1-x10`): game-thread CPU median 20.836 -> 20.867 s (+0.15 %, B lower in 4/10), cycles 62.293 ->
+  62.569 G (+0.44 %, 5/10): **inside the run-to-run spread, not slower**. Deterministic counters equal in every run.
+- **Far World ON** (`--far-world`): Westopolis state **81e84c534c31**, Final Haunt state **7ff58c2bb33f** - both the
+  references; the 10 Westopolis screenshots (`.build/farworld/png-fix1`) are byte-identical to `png-int6`.
+- **Tests:** the integration's ctest set plus the new tests: all pass (`ctest1.log`, `ctest2.log`; the one failure in
+  `ctest1.log` was `native_wait_points_retired_reach` before the tests tree's generator had run - no
+  `recomp_pruned.csv` yet - and it passes in `ctest2.log`).
 
 ### For the other fix branches
 
-NOTES_OTHERS
+- nio is now API **1.4** (`kApiMinor` 4). A branch that adds its own nio change should take 1.5.
+- `nio::Engine` `finish()` releases a request's holdings before the waiters wake: a callback or job capture whose
+  destructor waits on its OWN ticket would now deadlock (none does in this tree: io-callers, io-cri `post`,
+  ds_asyncio's `Done` guard checked).
+- `ab_tape.ps1` / `run_tape.ps1` in this branch take several `-Env` variables per arm and need no `-Workspace` from a
+  `wt-*` tree; from `H:\NukkoroGit-*` pass `-Workspace` or set `SHADOW_WORKSPACE`. run_tape now refuses an `-Out`
+  that is not empty and not a previous run's folder.
+- `far_world::Stats` gained `start_left_to_startup` / `start_repeats`, and the exit summary line has two more fields
+  (`left to the start-up N / repeats N`).
+- CMakeLists.txt: one new test block right after `setobj_contract_tests` (`far_world_start_rule_tests`).
