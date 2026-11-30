@@ -13,7 +13,9 @@
 // range (props_scale x the authored range), and it leaves at the far range plus a margin. The original range test keeps
 // running for each such object, every frame, in the layout manager's pass: the first frame it would have spawned the
 // entry sets `orig_seen`. Until then its sound-effect requests are held (the original has no such object), its spawn
-// fade-in starts at full alpha, and any random draw of its constructor comes from its own keyed stream.
+// fade-in starts at full alpha, and any random draw of its constructor comes from its own keyed stream. Its requests are
+// held as well whenever the original's out-of-range test would have released it (alive behind the player: no player
+// within 100 x range + 50; docs/distance-streaming/sound-fix/README.md, part 2).
 //
 // Eligible (from the evidence in ENEMY_SPLIT.md; every other class keeps its authored range, as in the original):
 //  * (a) world content, render and collision only: ART WORK, ART WORK ZONE;
@@ -71,6 +73,7 @@ struct Stats {
     u64 far_leaves = 0;           // leave tests answered "out" by the far range
     u64 fades_skipped = 0;        // spawn fade-ins started at full alpha (far ART GADGET holders)
     u64 sounds_held = 0;          // sound-effect requests of a far life before orig_seen, held (sound fix, B13)
+    u64 sounds_held_beyond = 0;   // ... of a far-class life the original would have released (out of range)
 };
 const Stats& stats() noexcept;
 
