@@ -19,8 +19,9 @@
 // apply (RenderSink), and receives the recipe's render states through the same functions its lowered sites call.
 // Without a sink (the legacy renderer) the recipe calls the guest's own setters, as the original.
 //
-// Switch: SHADOW_NATIVE_LANDDISP=1 installs the owners; unset or anything else leaves the guest functions translated
-// (default off: see enabled_by_environment).
+// The owners leave the guest stack as the originals do (runtime/src/landdisp/owners.cpp): every frame they replace is
+// written word for word at the original depth, and the game's callees are entered with guest_bl and the original's
+// registers. Switch: SHADOW_NATIVE_LANDDISP=0 leaves the guest functions translated (default: on).
 
 #include "gekko/types.h"
 
@@ -48,12 +49,21 @@ struct InstallStats {
     gekko::u64 layer_passes = 0, recipe_calls = 0, syncs = 0, sphere_owner = 0, sphere_native = 0;
 };
 
-/// Whether SHADOW_NATIVE_LANDDISP=1 asks for the owners (default: off).
+/// Whether SHADOW_NATIVE_LANDDISP leaves the owners on (default: on; 0 turns them off).
 bool enabled_by_environment();
 
 /// Installs the owners (no-op when disabled); `sink` may be null. Returns whether they were installed.
 bool install(gekko::Cpu& cpu, const RenderSink* sink);
 
 const InstallStats& stats();
+
+/// The owners' bodies, as the HLE handlers run them (registers of the `bl` that reached the entry; r1, LR and the
+/// non-volatile registers left as the original's epilogue leaves them). Exposed for runtime/tests/landdisp_tests.cpp.
+namespace owner {
+void set_sink(const RenderSink* sink);
+bool exec(gekko::Cpu& c);           // 0x8004620C
+bool recipe_entry(gekko::Cpu& c);   // 0x80046D80
+bool sync(gekko::Cpu& c);           // 0x80461BF4
+}  // namespace owner
 
 }  // namespace landdisp

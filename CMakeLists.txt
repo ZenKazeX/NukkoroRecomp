@@ -1043,6 +1043,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/far_world/haze.cpp        # Far World W-C: erratum E5 fog evaluation + haze planes
     runtime/src/far_world/far_edge.cpp    # Far World W-E: frustum-test caller census + the seam to the driver (docs/far-world/WE_NOTES.md)
     runtime/src/landdisp/install.cpp      # native land display / culling owners (docs/distance-streaming/landdisp)
+    runtime/src/landdisp/owners.cpp       # their bodies, faithful to the guest stack
     runtime/src/gekko/native_message_system.cpp
     runtime/src/gekko/native_dialogue_voice.cpp
     runtime/src/gekko/native_message_voice_owner.cpp

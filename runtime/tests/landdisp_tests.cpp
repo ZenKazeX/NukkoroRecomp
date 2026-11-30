@@ -27,6 +27,7 @@
 #include "landdisp/cpu_port.h"
 #include "landdisp/culling.h"
 #include "landdisp/host_band.h"
+#include "landdisp/install.h"
 #include "landdisp/land_display.h"
 #include "landdisp/land_material.h"
 #include "rwcore_oracle.h"
@@ -1116,6 +1117,301 @@ Compare suite_host_band(const char* dol, bool verbose) {
     reinterpret_cast<const void*>(&ld::camera_set_far<Mutation::None, ld::CpuPort>),
 };
 
+// ---- the installed owners, faithful to the guest stack (landdisp/install.h owner::) --------------------------------------
+// The owners' bodies against the originals with everything a call leaves behind: the recorded calls, every byte of the
+// case's objects, engine, heap and globals, AND the stack below the caller's r1 (pre-filled with the same random bytes
+// on both sides, so a word one side does not write shows), r1, LR and r13..r31 after the return. Every outside function
+// is an HLE stub here (installed on both copies), so that the native side's guest_bl and the original's own calls reach
+// the same stubs; the caller's non-volatile registers r14..r31 are random and the same on both sides.
+
+constexpr u32 kStackCompare = 0x3000u;
+
+struct Regs {
+    std::array<u32, 32> gpr{};
+};
+
+Regs random_regs(Pair& p) {
+    Regs r;
+    for (u32 i = 14; i < 32; ++i) r.gpr[i] = p.rng.next();
+    return r;
+}
+
+void prepare_cpu(Side& s, const Regs& r, u32 entry) {
+    Cpu& c = s.g.cpu();
+    c.reset();
+    c.set_msr(c.msr() | kMsrFP);
+    for (unsigned i = 0; i < 8; ++i) c.spr[SPR_GQR0 + i] = 0;
+    for (u32 i = 0; i < 32; ++i) c.gpr[i] = r.gpr[i];
+    c.gpr[1] = kStack;
+    c.gpr[2] = kR2;
+    c.gpr[13] = kR13;
+    c.lr = kReturn;
+    c.pc = entry;
+    c.npc = entry + 4u;
+}
+
+void run_original_at(Side& s, const Regs& r, u32 entry) {
+    prepare_cpu(s, r, entry);
+    Cpu& c = s.g.cpu();
+    u64 steps = 0;
+    while (c.pc != kReturn && !c.stopped() && steps < 50'000'000u) {
+        c.run_steps(1);
+        ++steps;
+    }
+    require(!c.stopped() && c.pc == kReturn && c.gpr[1] == kStack, "original did not return cleanly");
+}
+
+template <class F>
+void run_owner_at(Side& s, const Regs& r, u32 entry, F&& body) {
+    prepare_cpu(s, r, entry);
+    Cpu& c = s.g.cpu();
+    require(body(c), "owner declined");
+    require(!c.stopped(), "owner stopped the machine");
+    c.pc = c.lr;
+}
+
+void hle_stub(Side& S, u32 fn, unsigned n, Answer answer = {}, bool with_f1 = false) {
+    S.g.cpu().install_hle(
+        fn,
+        [&S, fn, n, answer, with_f1](Cpu& c) {
+            Rec r;
+            r.fn = fn;
+            r.n = n;
+            for (unsigned i = 0; i < n; ++i) r.a[i] = c.gpr[3 + i];
+            if (with_f1) r.f = std::bit_cast<u32>(static_cast<float>(std::bit_cast<double>(c.fpr[1].bits[0])));
+            const u32 result = answer ? answer(S, c, r) : 0u;
+            S.log.push_back(r);
+            c.gpr[3] = result;
+            return true;
+        },
+        "landdisp test stub");
+}
+
+void install_faithful_stubs(Pair& p) {
+    for (Side* s : {&p.A, &p.B}) {
+        Side& S = *s;
+        hle_stub(S, L::fn::kFrameSyncHierarchyLTM, 1);
+        hle_stub(S, L::fn::kRwError, 2, [](Side& x, Cpu&, const Rec& r) { return static_cast<u32>(key(x, r)) | 0x80000000u; });
+        S.g.cpu().install_hle(
+            L::fn::kRwErrorSet,
+            [&S](Cpu& c) {
+                Rec r;
+                r.fn = L::fn::kRwErrorSet;
+                r.n = 2;
+                r.a[0] = S.m().read32(c.gpr[3]);
+                r.a[1] = S.m().read32(c.gpr[3] + 4u);
+                S.log.push_back(r);
+                c.gpr[3] = 1u;
+                return true;
+            },
+            "landdisp test RwErrorSet");
+        hle_stub(S, fake(kOrigBegin), 1, [](Side& x, Cpu&, const Rec& r) { return key(x, r) % 5 ? r.a[0] : 0u; });
+        hle_stub(S, fake(kOrigEnd), 1, [](Side& x, Cpu&, const Rec& r) { return key(x, r) % 5 ? r.a[0] : 0u; });
+        hle_stub(S, fake(kOrigSync), 1, [](Side& x, Cpu&, const Rec& r) { return key(x, r) % 6 ? r.a[0] : 0u; });
+        hle_stub(S, fake(kDeviceHint), 3);
+        hle_stub(S, fake(kSectorCB), 2, [](Side& x, Cpu&, const Rec& r) { return key(x, r) % 7 ? r.a[0] : 0u; });
+        for (unsigned k : {kRenderCB0, kRenderCB1, kRenderCB2})
+            hle_stub(S, fake(k), 1, [](Side&, Cpu&, const Rec& r) { return r.a[0]; });
+        hle_stub(S, fake(kStateSet), 2, [](Side&, Cpu&, const Rec&) { return 1u; });
+        // RwMalloc / RwRealloc as the harness's stubs answer them (failures scripted per case)
+        Guest& g = S.g;
+        S.g.cpu().install_hle(
+            kMallocStub,
+            [&g](Cpu& c) {
+                const u32 size = c.gpr[3], hint = c.gpr[4];
+                g.mallocs.push_back({size, hint});
+                c.gpr[3] = static_cast<int>(g.mallocs.size()) - 1 != g.fail_call ? g.heap_alloc(size) : 0u;
+                return true;
+            },
+            "landdisp test malloc");
+        S.g.cpu().install_hle(
+            kReallocStub,
+            [&g](Cpu& c) {
+                const u32 old = c.gpr[3], size = c.gpr[4], hint = c.gpr[5];
+                g.reallocs.push_back({size, hint});
+                if (static_cast<int>(g.reallocs.size()) - 1 == g.fail_realloc) {
+                    c.gpr[3] = 0;
+                    return true;
+                }
+                const u32 fresh = g.heap_alloc(size);
+                // the harness copies min(old block, size) bytes and frees the old block; its sizes are its own: copy
+                // `size` bytes as far as the old block reaches by reading both (same on both sides)
+                std::vector<u8> bytes(size);
+                g.memory().peek_block(old, bytes.data(), bytes.size());
+                g.memory().write_block(fresh, bytes.data(), bytes.size());
+                g.heap_free(old);
+                c.gpr[3] = fresh;
+                return true;
+            },
+            "landdisp test realloc");
+        // display / land stubs
+        hle_stub(S, L::fn::kLightManagerAttachWorld, 2);
+        hle_stub(S, L::fn::kGcnSetAlphaCompare, 5);
+        hle_stub(S, L::fn::kGcnSetZCompLoc, 1);
+        hle_stub(S, L::fn::kBlockInMask, 3, [](Side& x, Cpu&, const Rec& r) {
+            const u64 h = key(x, r);
+            return h % 3 == 0 ? 0u : (h % 3 == 1 ? 1u : static_cast<u32>(h & 0xFFFFFF00u));
+        });
+        hle_stub(S, L::fn::kRwCameraBeginUpdate, 1, [](Side&, Cpu&, const Rec& r) { return r.a[0]; });
+        hle_stub(S, L::fn::kRwCameraEndUpdate, 1, [](Side&, Cpu&, const Rec& r) { return r.a[0]; });
+    }
+}
+
+// The getters' answers for the current case (HLE stubs are installed once per copy; a second install would add a
+// second entry, not replace the first).
+u32 g_case_land = 0, g_case_cameras = 0, g_case_lights = 0;
+
+void install_faithful_getters(Pair& p) {
+    for (Side* s : {&p.A, &p.B}) {
+        hle_stub(*s, L::fn::kLightManagerGet, 0, [](Side&, Cpu&, const Rec&) { return g_case_lights; });
+        hle_stub(*s, L::fn::kLandManagerGet, 0, [](Side&, Cpu&, const Rec&) { return g_case_land; });
+        hle_stub(*s, L::fn::kCameraManagerGet, 0, [](Side&, Cpu&, const Rec&) { return g_case_cameras; });
+    }
+}
+
+void set_case_getters(u32 land, u32 camera_manager, u32 light_manager) {
+    g_case_land = land;
+    g_case_cameras = camera_manager;
+    g_case_lights = light_manager;
+}
+
+void fill_stack(Pair& p) {
+    std::vector<u8> bytes(kStackCompare + 0x40u);
+    for (u8& b : bytes) b = static_cast<u8>(p.rng.next());
+    p.A.m().write_block(kStack - kStackCompare, bytes.data(), bytes.size());
+    p.B.m().write_block(kStack - kStackCompare, bytes.data(), bytes.size());
+}
+
+void compare_faithful(Compare& c, Pair& p, const char* what) {
+    compare_all(c, p.A, p.B, p.bump, what);
+    compare_range(c, p.A, p.B, kStack - kStackCompare, kStack + 0x40u, (std::string(what) + " [stack]").c_str());
+    Cpu& a = p.A.g.cpu();
+    Cpu& b = p.B.g.cpu();
+    if (a.lr != b.lr) c.fail(std::string(what) + ": LR " + hex(a.lr) + " vs " + hex(b.lr));
+    for (u32 i : {1u, 2u})
+        if (a.gpr[i] != b.gpr[i]) c.fail(std::string(what) + ": r" + std::to_string(i));
+    for (u32 i = 13; i < 32; ++i)
+        if (a.gpr[i] != b.gpr[i]) c.fail(std::string(what) + ": r" + std::to_string(i) + " " + hex(a.gpr[i]) + " vs " + hex(b.gpr[i]));
+}
+
+Compare suite_owner_sync(const char* dol, bool verbose) {
+    Compare c{verbose};
+    Pair p(dol);
+    install_faithful_stubs(p);
+    for (unsigned k = 0; k < 1500; ++k) {
+        p.begin_case(20000000 + k);
+        const WorldShape w = make_world(p, 2 + static_cast<int>(p.pick(9)));
+        const u32 cam = make_camera(p, true);
+        p.both.w32(cam + kExtOffset + L::camext::kWorld, p.pick(8) == 0 ? 0u : w.world);
+        const int fail_kind = static_cast<int>(p.pick(8));
+        for (Side* s : {&p.A, &p.B}) {
+            s->g.fail_call = fail_kind == 0 ? 0 : -1;
+            s->g.fail_realloc = fail_kind == 1 ? 0 : (fail_kind == 2 ? 1 : -1);
+        }
+        fill_stack(p);
+        Regs r = random_regs(p);
+        r.gpr[3] = cam;
+        run_original_at(p.A, r, 0x80461BF4u);
+        run_owner_at(p.B, r, 0x80461BF4u, [](Cpu& cpu) { return ld::owner::sync(cpu); });
+        if (p.A.g.cpu().gpr[3] != p.B.g.cpu().gpr[3]) c.fail("owner sync result case " + std::to_string(k));
+        compare_faithful(c, p, ("owner sync case " + std::to_string(k)).c_str());
+    }
+    return c;
+}
+
+Compare suite_owner_recipe(const char* dol, bool verbose) {
+    Compare c{verbose};
+    Pair p(dol);
+    install_faithful_stubs(p);
+    install_faithful_getters(p);
+    ld::owner::set_sink(nullptr);
+    for (unsigned k = 0; k < 2000; ++k) {
+        p.begin_case(21000000 + k);
+        const u32 land = p.bump.take(0x1810), mgr = p.bump.take(0x460);
+        set_case_getters(land, 0, mgr);
+        p.both.w8(land + L::land::kFogActive, static_cast<u8>(p.pick(3) == 0 ? p.pick(256) : p.pick(2)));
+        p.both.w8(L::kGcnDriverState + 0x4Du, static_cast<u8>(p.pick(256)));
+        const u32 world = p.pick(3) == 0 ? 0u : p.bump.take(0x80);
+        if (world) p.both.w32(world + L::world::kFlags, p.rng.next());
+        u32 flags = p.pick(2) ? ld::kLayers[p.pick(ld::kLayerCount)].flags : (p.rng.next() & 0xFFFu);
+        fill_stack(p);
+        Regs r = random_regs(p);
+        r.gpr[3] = land, r.gpr[4] = flags, r.gpr[5] = world;
+        run_original_at(p.A, r, 0x80046D80u);
+        run_owner_at(p.B, r, 0x80046D80u, [](Cpu& cpu) { return ld::owner::recipe_entry(cpu); });
+        compare_faithful(c, p, ("owner recipe case " + std::to_string(k)).c_str());
+    }
+    return c;
+}
+
+Compare suite_owner_exec(const char* dol, bool verbose) {
+    Compare c{verbose};
+    Pair p(dol);
+    install_faithful_stubs(p);
+    install_faithful_getters(p);
+    ld::owner::set_sink(nullptr);
+    for (unsigned k = 0; k < 1500; ++k) {
+        p.begin_case(22000000 + k);
+        const u32 land = p.bump.take(0x1810), cm = p.bump.take(0x70), mgr = p.bump.take(0x460);
+        set_case_getters(land, cm, mgr);
+        // a world with ties; the camera's sector list (BeginUpdate is a stub here: no walk) a subset of its leaves
+        const WorldShape w = make_world(p, 2 + static_cast<int>(p.pick(6)));
+        tie_atomics(p, w);
+        const u32 cam = make_camera(p, true);
+        p.both.w32(cm, cam);
+        {
+            const u32 ext = cam + kExtOffset;
+            const u32 n = static_cast<u32>(std::min<std::size_t>(w.leaves.size(), 40u));
+            const u32 a = p.A.g.heap_alloc(4u * 40u), b = p.B.g.heap_alloc(4u * 40u);
+            require(a == b, "heaps in step");
+            u32 count = 0;
+            for (u32 i = 0; i < n; ++i)
+                if (p.pick(3)) p.both.w32(a + 4u * count++, w.leaves[i]);
+            p.both.w32(ext + L::camext::kSectors, a);
+            p.both.w32(ext + L::camext::kCapacity, 40u);
+            p.both.w32(ext + L::camext::kCount, count);
+        }
+        p.both.w32(kEngine + L::globals::kCurCamera, cam);
+        p.both.w32(kEngine + L::globals::kCurWorld, w.world);
+        p.both.w16(kEngine + L::globals::kRenderFrame, static_cast<u16>(p.rng.next()));
+        // a few world structures sharing the sector callback; slots point at them
+        u32 worlds[3];
+        for (u32& wd : worlds) {
+            wd = p.bump.take(0x80);
+            p.both.w32(wd + L::world::kSectorRenderCallBack, fake(kSectorCB));
+            p.both.w32(wd + L::world::kFlags, p.rng.next());
+            p.both.w32(wd + L::world::kNumClumps, p.pick(3) ? 1u + p.pick(5) : 0u);
+        }
+        p.both.w32(L::kLandBlockManage, p.pick(12) == 0 ? 0u : p.bump.take(0x10));
+        p.both.w8(land + L::land::kDrawColi, static_cast<u8>(p.pick(12) == 0 ? 1 : 0));
+        p.both.w8(land + L::land::kFogActive, static_cast<u8>(p.pick(2)));
+        for (u32 i = 0; i < 32u; ++i) {
+            const u32 slot = land + i * L::land::kSlotStride;
+            p.both.w32(slot + L::land::kSlotState, p.pick(4) == 0 ? 5u : p.pick(9));
+            for (u32 l = 0; l < 15u; ++l)
+                p.both.w32(slot + L::land::kSlotLayers + l * L::land::kSlotLayerStride, p.pick(3) ? worlds[p.pick(3)] : 0u);
+            p.both.w32(slot + L::land::kSlotColiWorld, p.pick(4) ? worlds[p.pick(3)] : 0u);
+            p.both.w32(slot + L::land::kSlotBlock, p.pick(80));
+        }
+        for (u32 l = 0; l < 15u; ++l) {
+            const u32 rec = L::kLayerTable + l * L::layer_record::kStride;
+            p.both.w32(rec + L::layer_record::kObjectWorld, p.pick(3) ? worlds[p.pick(3)] : 0u);
+            p.both.w32(rec + L::layer_record::kFlags, p.pick(3) ? ld::kLayers[l].flags : (p.rng.next() & 0xFFFu));
+        }
+        const u32 task = p.bump.take(0x38);
+        u32 layer = p.pick(15);
+        if (p.pick(10) == 0) layer |= 0x200u;
+        p.both.w32(task + L::task::kLayer, layer);
+        fill_stack(p);
+        Regs r = random_regs(p);
+        r.gpr[3] = task;
+        run_original_at(p.A, r, 0x8004620Cu);
+        run_owner_at(p.B, r, 0x8004620Cu, [](Cpu& cpu) { return ld::owner::exec(cpu); });
+        compare_faithful(c, p, ("owner exec case " + std::to_string(k)).c_str());
+    }
+    return c;
+}
+
 // ---- driver -----------------------------------------------------------------------------------------------------------------
 
 struct Suite {
@@ -1167,6 +1463,15 @@ int main(int argc, char** argv) {
         {
             const Compare c = suite_host_band(dol, true);
             std::printf("%-6s %s\n", c.mismatches ? "FAIL" : "ok", "host band (read-only walk, spheres, far band)");
+            if (c.mismatches) std::printf("    first: %s\n", c.first.c_str());
+            ok = ok && c.mismatches == 0;
+        }
+        for (const auto& [name, suite] : std::initializer_list<std::pair<const char*, Compare (*)(const char*, bool)>>{
+                 {"owner 0x80461BF4 sync + walk (stack, registers)", suite_owner_sync},
+                 {"owner 0x80046D80 recipe (stack, registers)", suite_owner_recipe},
+                 {"owner 0x8004620C exec, whole layer (stack, registers)", suite_owner_exec}}) {
+            const Compare c = suite(dol, true);
+            std::printf("%-6s %s\n", c.mismatches ? "FAIL" : "ok", name);
             if (c.mismatches) std::printf("    first: %s\n", c.first.c_str());
             ok = ok && c.mismatches == 0;
         }

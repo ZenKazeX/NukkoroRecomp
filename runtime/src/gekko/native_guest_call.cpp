@@ -96,6 +96,58 @@ bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u
     return true;
 }
 
+// from rewrite/ds-fog eedd119 (the integrator keeps one copy)
+bool guest_bl(Cpu& c, u32 target, u32 link, u64 step_bound) {
+    const u32 saved_pc = c.pc, saved_npc = c.npc;
+    c.lr = link;
+    bool returned = false;
+#if defined(SHADOW_CPU_REFERENCE_BUILD)
+    c.pc = target;
+    c.npc = target + 4u;
+    u64 steps = 0;
+    while (c.pc != link && !c.exiting()) {
+        if (steps++ >= step_bound) {
+            c.request_stop(StopReason::ExecutionFault, "guest_bl: the nested call to " + std::to_string(target) +
+                                                           " did not return within the step bound");
+            return false;
+        }
+        c.run_steps(1);
+    }
+    returned = c.pc == link && !c.exiting();
+#else
+    (void)step_bound;
+    const RecompiledCode* table = c.recompiled();
+    const RecompiledCode::Fn native = table != nullptr ? table->lookup(target) : nullptr;
+    if (native == nullptr) {
+        c.request_stop(StopReason::ExecutionFault, "guest_bl: no translated code for the nested call target");
+        return false;
+    }
+    c.pc = target;
+    c.npc = target + 4u;
+    c.rearm_native_entry();
+    c.enter_guest_call();
+    native(c);
+    if (c.exiting()) c.finish_transfers();
+    while (!c.exiting() && c.pc != link) {
+        const RecompiledCode::Fn next = table->lookup(c.pc);
+        if (next == nullptr) break;
+        c.rearm_native_entry();
+        next(c);
+        if (c.exiting()) c.finish_transfers();
+    }
+    c.leave_guest_call();
+    returned = !c.exiting() && c.pc == link;
+#endif
+    if (!returned) {
+        if (!c.stopped())
+            c.request_stop(StopReason::ExecutionFault, "guest_bl: a nested guest call did not return to its link");
+        return false;
+    }
+    c.pc = saved_pc;
+    c.npc = saved_npc;
+    return true;
+}
+
 void guest_continue(Cpu& c, u32 entry, u32 return_pc, u32 return_sp) {
 #if defined(SHADOW_CPU_REFERENCE_BUILD)
     c.pc = entry;
