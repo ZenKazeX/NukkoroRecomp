@@ -267,7 +267,7 @@ u32 resource_add(Cpu& c, u32 rm, u32 key, u32 resource) {
     if (map.find(key) != map.end()) return 0u;
     c.mem_write32(f.at(0x18), key);
     c.mem_write32(f.at(0x1C), resource);
-    f.call(kMapInsert, 0x80012A0Cu, {f.at(0x20), rm, f.at(0x18)});
+    f.call(kMapInsert, kResourceKeyAdd + 0x70u, {f.at(0x20), rm, f.at(0x18)});
     map.count_pending();
     return 1u;
 }
@@ -285,7 +285,7 @@ u32 resource_add_dynamic(Cpu& c, u32 rm, u32 resource) {
         c.mem_write32(f.at(0xC), key);
         c.mem_write32(f.at(0x1C), key);
         c.mem_write32(f.at(0x20), resource);
-        f.call(kMapInsert, 0x80012950u, {f.at(0x24), rm, f.at(0x1C)});
+        f.call(kMapInsert, kResourceKeyDynamic + 0x78u, {f.at(0x24), rm, f.at(0x1C)});
         map.count_pending();
         return key;
     }
@@ -299,10 +299,10 @@ void resource_remove(Cpu& c, u32 rm, u32 key) {
     c.mem_write32(f.at(8), key);
     const u32 node = map.find(key);
     if (node == map.end()) return;
-    f.vcall(c.mem_read32(node + 0x10u), 0x10u, 0x80012850u, {c.mem_read32(node + 0x10u)});
+    f.vcall(c.mem_read32(node + 0x10u), 0x10u, kResourceKeyRemove + 0x58u, {c.mem_read32(node + 0x10u)});
     if (const u32 resource = c.mem_read32(node + 0x10u); resource != 0u)
-        f.vcall(resource, 0x8u, 0x80012870u, {resource, 1u});
-    f.call(kMapErase, 0x8001287Cu, {rm, f.at(8)});
+        f.vcall(resource, 0x8u, kResourceKeyRemove + 0x78u, {resource, 1u});
+    f.call(kMapErase, kResourceKeyRemove + 0x84u, {rm, f.at(8)});
 }
 
 // ---- TStageInitalizeTask (0x48 bytes) ----------------------------------------------------------------------------
@@ -315,7 +315,7 @@ constexpr s32 kSettleUpdates = 3;      // updates with nothing left to wait for 
 // 0x80177684(task, group, flags).
 u32 init_ctor(Cpu& c, u32 task, u32 group, u32 flags) {
     Frame f(c, 0x10u, 30u, 8u);
-    f.call(kTaskBaseCtor, 0x801776A0u, {task, group});
+    f.call(kTaskBaseCtor, kInitCtor + 0x1Cu, {task, group});
     c.mem_write32(task + 0x18u, kInitTaskVtable);
     c.mem_write32(task, c.mem_read32(kTaskDefaultName));
     c.mem_write32(task + kInitFlags, flags);
@@ -339,20 +339,20 @@ u32 init_blocks_ready(Cpu& c, u32 start) {
     if ((start & 0xFFu) == 1u) {
         record_singleton(c);
         if ((row_flags(c, find_row(c, static_cast<s32>(c.mem_read32(kStageRecord)))) & kFlagTwoPlayers) == 0u) {
-            f.call(kCreatePlayer, 0x80177454u, {0xEu, 0u, 0u});
+            f.call(kCreatePlayer, kInitBlocksReady + 0x88u, {0xEu, 0u, 0u});
         } else {
             s32 a = static_cast<s32>(c.mem_read32(kGame + 0x13Cu)), b = static_cast<s32>(c.mem_read32(kGame + 0x140u));
             if (a > 0x13 || a < 0xE) a = 0xE;
             if (b > 0x13 || b < 0xE) b = 0xE;
-            f.call(kCreatePlayer, 0x8017749Cu, {static_cast<u32>(a), 0u, 0u});
-            f.call(kCreatePlayer, 0x801774ACu, {static_cast<u32>(b), 1u, 1u});
+            f.call(kCreatePlayer, kInitBlocksReady + 0xD0u, {static_cast<u32>(a), 0u, 0u});
+            f.call(kCreatePlayer, kInitBlocksReady + 0xE0u, {static_cast<u32>(b), 1u, 1u});
         }
-        f.call(kPlacePlayers, 0x801774B4u, {start});
+        f.call(kPlacePlayers, kInitBlocksReady + 0xE8u, {start});
     }
     record_singleton(c);
     if (const u32 row = find_row(c, -1); row != 0u && (row_flags(c, row) & kFlagFinalBoss) != 0u)
-        f.call(kFinalBossAttach, 0x801774DCu, {c.mem_read32(kFinalBossArg)});
-    f.call(kBlockSetPoint, 0x801774F0u, {c.mem_read32(kBlockManage), 0u});
+        f.call(kFinalBossAttach, kInitBlocksReady + 0x110u, {c.mem_read32(kFinalBossArg)});
+    f.call(kBlockSetPoint, kInitBlocksReady + 0x124u, {c.mem_read32(kBlockManage), 0u});
     return 1u;
 }
 
@@ -361,29 +361,29 @@ void init_update(Cpu& c, u32 task) {
     Frame f(c, 0x10u, 31u, 0xCu);
     // The read pause (set by StageManager's ctor) lifts in the 30th update: the countdown is decremented first.
     c.mem_write32(task + kInitCountdown, c.mem_read32(task + kInitCountdown) - 1u);
-    if (c.mem_read32(task + kInitCountdown) == 0u) f.call(kReadPause, 0x80177544u, {0u});
+    if (c.mem_read32(task + kInitCountdown) == 0u) f.call(kReadPause, kInitUpdate + 0x34u, {0u});
     // Aim the landscape at the start point once TBlockManage exists (the dat.one callback creates it).
     if (c.mem_read8(task + kInitPointSet) == 0u && (c.mem_read32(task + kInitFlags) & 3u) != 0u) {
         if (c.mem_read32(kBlockManage) == 0u) return;
-        const u32 start = f.call(kStartData, 0x80177570u, {});
-        const u32 point = f.call(kStartPoint, 0x80177578u, {start, 0u});
+        const u32 start = f.call(kStartData, kInitUpdate + 0x60u, {});
+        const u32 point = f.call(kStartPoint, kInitUpdate + 0x68u, {start, 0u});
         for (u32 k = 0; k < 12u; k += 4u) c.mem_write32(task + kInitPoint + k, c.mem_read32(point + k));
-        f.call(kBlockSetPoint, 0x80177598u, {c.mem_read32(kBlockManage), task + kInitPoint});
-        f.call(kBlockForceFlip, 0x801775A8u, {c.mem_read32(kBlockManage)});
+        f.call(kBlockSetPoint, kInitUpdate + 0x88u, {c.mem_read32(kBlockManage), task + kInitPoint});
+        f.call(kBlockForceFlip, kInitUpdate + 0x98u, {c.mem_read32(kBlockManage)});
         c.mem_write8(task + kInitPointSet, 1u);
     }
-    if ((c.mem_read32(task + kInitFlags) & 1u) != 0u && low_byte(f.call(kInitBlocksReady, 0x801775D0u, {task, 1u})))
+    if ((c.mem_read32(task + kInitFlags) & 1u) != 0u && low_byte(f.call(kInitBlocksReady, kInitUpdate + 0xC0u, {task, 1u})))
         c.mem_write32(task + kInitFlags, c.mem_read32(task + kInitFlags) & ~1u);
-    if ((c.mem_read32(task + kInitFlags) & 2u) != 0u && low_byte(f.call(kInitBlocksReady, 0x801775FCu, {task, 0u})))
+    if ((c.mem_read32(task + kInitFlags) & 2u) != 0u && low_byte(f.call(kInitBlocksReady, kInitUpdate + 0xECu, {task, 0u})))
         c.mem_write32(task + kInitFlags, c.mem_read32(task + kInitFlags) & ~2u);
     if (c.mem_read32(task + kInitFlags) != 0u) return;
     c.mem_write32(task + kInitSettle, c.mem_read32(task + kInitSettle) + 1u);
     if (static_cast<s32>(c.mem_read32(task + kInitSettle)) < kSettleUpdates) return;
     if (const u32 manager = c.mem_read32(kCurrentManager); manager != 0u) {
         c.mem_write8(manager + 0x14u, 1u);  // StageManager "init done"
-        f.call(kNowLoadingClose, 0x8017764Cu, {manager});
-        f.call(kLoadingA, 0x80177654u, {f.call(kLoadingHolder, 0x80177650u, {})});
-        f.call(kLoadingB, 0x8017765Cu, {f.call(kLoadingHolder, 0x80177658u, {})});
+        f.call(kNowLoadingClose, kInitUpdate + 0x13Cu, {manager});
+        f.call(kLoadingA, kInitUpdate + 0x144u, {f.call(kLoadingHolder, kInitUpdate + 0x140u, {})});
+        f.call(kLoadingB, kInitUpdate + 0x14Cu, {f.call(kLoadingHolder, kInitUpdate + 0x148u, {})});
     }
     c.mem_write32(kInitDone, 1u);
     c.mem_write16(task + 4u, static_cast<u16>(c.mem_read16(task + 4u) | 1u));  // the task ends
@@ -407,27 +407,27 @@ u32 dat_request(Cpu& c, u32 manager, u32 async) {
     c.mem_write32(kPtpBuffer, 0u);
     c.mem_write32(kPtpObject, 0u);
     c.mem_write32(kDatOne, 0u);
-    f.call(kSprintf, 0x801778B8u, {f.at(8), kDatStrings + 0xECu, id, id});
-    u32 one = f.call(kNew, 0x801778C0u, {0x58u});
-    if (one != 0u) one = f.call(0x8004CFD8u, 0x801778D4u, {one, 0u, 0u});
+    f.call(kSprintf, kDatRequest + 0x50u, {f.at(8), kDatStrings + 0xECu, id, id});
+    u32 one = f.call(kNew, kDatRequest + 0x58u, {0x58u});
+    if (one != 0u) one = f.call(0x8004CFD8u, kDatRequest + 0x6Cu, {one, 0u, 0u});
     c.mem_write32(kDatOne, one);
     if (one == 0u) return 0u;
     if (low_byte(async)) {
-        f.call(kOSReport, 0x80177904u, {kDatStrings + 0x104u, f.at(8)});
-        return f.call(0x8004CC94u, 0x80177924u, {c.mem_read32(kDatOne), f.at(8), 0x80177964u, manager, 0u, 0u});
+        f.call(kOSReport, kDatRequest + 0x9Cu, {kDatStrings + 0x104u, f.at(8)});
+        return f.call(0x8004CC94u, kDatRequest + 0xBCu, {c.mem_read32(kDatOne), f.at(8), 0x80177964u, manager, 0u, 0u});
     }
-    f.call(kOSReport, 0x80177938u, {kDatStrings + 0x118u, f.at(8)});
-    f.call(0x8004CE1Cu, 0x80177944u, {c.mem_read32(kDatOne), f.at(8)});
-    f.call(0x80177964u, 0x8017794Cu, {manager});
+    f.call(kOSReport, kDatRequest + 0xD0u, {kDatStrings + 0x118u, f.at(8)});
+    f.call(0x8004CE1Cu, kDatRequest + 0xDCu, {c.mem_read32(kDatOne), f.at(8)});
+    f.call(0x80177964u, kDatRequest + 0xE4u, {manager});
     return 1u;
 }
 
 // 0x8017837C(manager): StageManager state 1, re-request dat.one until the reader accepts it.
 u32 retry_dat(Cpu& c, u32 manager) {
     Frame f(c, 0x10u);
-    if (!low_byte(f.call(kDatRequest, 0x80178390u, {manager, 1u}))) return 0u;
+    if (!low_byte(f.call(kDatRequest, kRetryDat + 0x14u, {manager, 1u}))) return 0u;
     clear_start_floats(c, kZeroF32, true);
-    f.call(0x80337DC0u, 0x801783B8u, {kGame + 0x88u});
+    f.call(0x80337DC0u, kRetryDat + 0x3Cu, {kGame + 0x88u});
     return 1u;
 }
 
@@ -439,38 +439,38 @@ u32 teardown(Cpu& c, u32 manager) {
     if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) sink->on_teardown(static_cast<s32>(id));
     record_singleton(c);
     if (const u32 row = find_row(c, static_cast<s32>(id)); row != 0u) {
-        if (const u32 hook = typed_row(row)->hooks.teardown; hook != 0u) f.call(hook, 0x80178200u, {row});
+        if (const u32 hook = typed_row(row)->hooks.teardown; hook != 0u) f.call(hook, kTeardown + 0x48u, {row});
     }
-    f.call(0x803451D4u, 0x80178204u, {});
-    f.call(0x80178358u, 0x8017820Cu, {f.call(0x80117960u, 0x80178208u, {})});
-    f.call(0x802E5ED0u, 0x80178214u, {f.call(0x801178FCu, 0x80178210u, {})});
-    f.call(0x801FB30Cu, 0x8017821Cu, {f.call(0x8010A14Cu, 0x80178218u, {})});
-    f.call(0x8004FFDCu, 0x80178224u, {f.call(0x80013BC4u, 0x80178220u, {})});
-    f.call(0x800C0770u, 0x80178228u, {});  // TGameInfomation kill
-    f.call(0x801727C4u, 0x8017822Cu, {});
-    f.call(0x8017479Cu, 0x80178230u, {});
-    f.call(0x801D64FCu, 0x80178244u, {f.call(0x8005328Cu, 0x80178234u, {}), c.mem_read8(kGame + 0x124u)});  // banks out
-    f.call(0x80206818u, 0x80178248u, {});  // ScoreData free
-    f.call(0x801DA1A0u, 0x80178250u, {f.call(0x80099B58u, 0x8017824Cu, {})});
-    f.call(0x8004604Cu, 0x80178254u, {});  // LandDispManager kill
-    f.call(kTaskSceneReset, 0x8017825Cu, {f.call(kTaskRoot, 0x80178258u, {})});
-    f.call(0x801DD048u, 0x80178264u, {f.call(0x800DE308u, 0x80178260u, {})});
-    f.call(0x801D30B4u, 0x8017826Cu, {0u});  // effect slot 0 back to its boot reference
-    f.call(0x801D30B4u, 0x80178274u, {3u});  // effect slot 3 unloads
-    f.call(0x801A28FCu, 0x8017827Cu, {f.call(0x80119560u, 0x80178278u, {})});
-    f.call(0x800CBC08u, 0x80178284u, {f.call(0x800C9F6Cu, 0x80178280u, {})});  // set data release (resource keys)
-    f.call(0x800C8F68u, 0x8017828Cu, {f.call(0x80021B08u, 0x80178288u, {})});
-    f.call(0x80177848u, 0x80178294u, {manager});  // PATH.PTP
-    f.call(0x80177760u, 0x8017829Cu, {manager});  // light
-    f.call(0x8034C1ECu, 0x801782A4u, {f.call(0x801782ECu, 0x801782A0u, {})});
-    f.call(0x80412764u, 0x801782A8u, {});  // motion-clip purge
+    f.call(0x803451D4u, kTeardown + 0x4Cu, {});
+    f.call(0x80178358u, kTeardown + 0x54u, {f.call(0x80117960u, kTeardown + 0x50u, {})});
+    f.call(0x802E5ED0u, kTeardown + 0x5Cu, {f.call(0x801178FCu, kTeardown + 0x58u, {})});
+    f.call(0x801FB30Cu, kTeardown + 0x64u, {f.call(0x8010A14Cu, kTeardown + 0x60u, {})});
+    f.call(0x8004FFDCu, kTeardown + 0x6Cu, {f.call(0x80013BC4u, kTeardown + 0x68u, {})});
+    f.call(0x800C0770u, kTeardown + 0x70u, {});  // TGameInfomation kill
+    f.call(0x801727C4u, kTeardown + 0x74u, {});
+    f.call(0x8017479Cu, kTeardown + 0x78u, {});
+    f.call(0x801D64FCu, kTeardown + 0x8Cu, {f.call(0x8005328Cu, kTeardown + 0x7Cu, {}), c.mem_read8(kGame + 0x124u)});  // banks out
+    f.call(0x80206818u, kTeardown + 0x90u, {});  // ScoreData free
+    f.call(0x801DA1A0u, kTeardown + 0x98u, {f.call(0x80099B58u, kTeardown + 0x94u, {})});
+    f.call(0x8004604Cu, kTeardown + 0x9Cu, {});  // LandDispManager kill
+    f.call(kTaskSceneReset, kTeardown + 0xA4u, {f.call(kTaskRoot, kTeardown + 0xA0u, {})});
+    f.call(0x801DD048u, kTeardown + 0xACu, {f.call(0x800DE308u, kTeardown + 0xA8u, {})});
+    f.call(0x801D30B4u, kTeardown + 0xB4u, {0u});  // effect slot 0 back to its boot reference
+    f.call(0x801D30B4u, kTeardown + 0xBCu, {3u});  // effect slot 3 unloads
+    f.call(0x801A28FCu, kTeardown + 0xC4u, {f.call(0x80119560u, kTeardown + 0xC0u, {})});
+    f.call(0x800CBC08u, kTeardown + 0xCCu, {f.call(0x800C9F6Cu, kTeardown + 0xC8u, {})});  // set data release (resource keys)
+    f.call(0x800C8F68u, kTeardown + 0xD4u, {f.call(0x80021B08u, kTeardown + 0xD0u, {})});
+    f.call(0x80177848u, kTeardown + 0xDCu, {manager});  // PATH.PTP
+    f.call(0x80177760u, kTeardown + 0xE4u, {manager});  // light
+    f.call(0x8034C1ECu, kTeardown + 0xECu, {f.call(0x801782ECu, kTeardown + 0xE8u, {})});
+    f.call(0x80412764u, kTeardown + 0xF0u, {});  // motion-clip purge
     c.mem_write8(manager + 0x14u, 0u);
     u32 r = c.mem_read32(kDatOne);
     if (r != 0u) {
-        r = f.call(0x8004CF90u, 0x801782C4u, {r, 1u});  // the dat.one ONE object
+        r = f.call(0x8004CF90u, kTeardown + 0x10Cu, {r, 1u});  // the dat.one ONE object
         c.mem_write32(kDatOne, 0u);
     }
-    f.call(0x801748E8u, 0x801782D4u, {f.call(kActionController, 0x801782D0u, {r})});
+    f.call(0x801748E8u, kTeardown + 0x11Cu, {f.call(kActionController, kTeardown + 0x118u, {r})});
     return 1u;
 }
 
@@ -478,41 +478,41 @@ u32 teardown(Cpu& c, u32 manager) {
 // update), the stage record (0x80203BC4) and the current-manager global, and opens the loading screen.
 u32 manager_ctor(Cpu& c, u32 manager, u32 id, u32 mode) {
     Frame f(c, 0x20u, 28u, 0x10u);
-    f.call(0x802D2AB8u, 0x80178C50u, {manager, 1u});  // phase-object base
+    f.call(0x802D2AB8u, kManagerCtor + 0x24u, {manager, 1u});  // phase-object base
     c.mem_write32(manager, 0x8052CF0Cu);
     c.mem_write32(manager + 8u, 0u);
     c.mem_write32(manager + 0x18u, 0u);  // 0x80178D24: the TFogSet holder, empty
     c.mem_write32(manager + 0x1Cu, 0u);
-    f.call(0x80177CD0u, 0x80178C74u, {manager + 0x20u});  // the font holder
+    f.call(0x80177CD0u, kManagerCtor + 0x48u, {manager + 0x20u});  // the font holder
     c.mem_write8(manager + 0x28u, 1u);
     c.mem_write8(manager + 0x29u, static_cast<u8>(mode));
-    f.call(kReadPause, 0x80178C88u, {1u});  // background reads paused from here
+    f.call(kReadPause, kManagerCtor + 0x5Cu, {1u});  // background reads paused from here
     c.mem_write8(manager + 0xCu, 0u);
-    f.call(kRecordSet, 0x80178CA8u, {kStageRecord, id});
+    f.call(kRecordSet, kManagerCtor + 0x7Cu, {kStageRecord, id});
     c.mem_write8(manager + 0x14u, 0u);
     c.mem_write32(kCurrentManager, manager);
     c.mem_write8(mode_singleton(c), static_cast<u8>(mode));
     if (c.mem_read8(kGame + 0x126u) != 0u || low_byte(mode))
-        f.call(0x802BF08Cu, 0x80178CE0u, {0xFFFFFFFFu});  // the loading screen, no stage title
+        f.call(0x802BF08Cu, kManagerCtor + 0xB4u, {0xFFFFFFFFu});  // the loading screen, no stage title
     else
-        f.call(0x802BF08Cu, 0x80178CECu, {c.mem_read32(kStageRecord)});
-    f.call(0x801762FCu, 0x80178CF4u, {f.call(kActionController, 0x80178CF0u, {})});
+        f.call(0x802BF08Cu, kManagerCtor + 0xC0u, {c.mem_read32(kStageRecord)});
+    f.call(0x801762FCu, kManagerCtor + 0xC8u, {f.call(kActionController, kManagerCtor + 0xC4u, {})});
     c.mem_write32(manager + 8u, 0u);
-    f.call(0x8003AEB8u, 0x80178D00u, {});  // TBlockManage globals reset (area 03)
-    const u32 r = f.call(0x8004427Cu, 0x80178D04u, {});
+    f.call(0x8003AEB8u, kManagerCtor + 0xD4u, {});  // TBlockManage globals reset (area 03)
+    const u32 r = f.call(0x8004427Cu, kManagerCtor + 0xD8u, {});
     const double zero = static_cast<double>(std::bit_cast<float>(c.mem_read32(kZeroF32)));
     c.fpr[1].bits[0] = c.fpr[1].bits[1] = std::bit_cast<u64>(zero);
-    f.call(0x80044670u, 0x80178D0Cu, {r});
+    f.call(0x80044670u, kManagerCtor + 0xE0u, {r});
     return manager;
 }
 
 // 0x80178B38(manager): StageManager vf +0x10, end requested.
 void request_end(Cpu& c, u32 manager) {
     Frame f(c, 0x10u, 30u, 8u);
-    c.mem_write32(f.call(kActionController, 0x80178B50u, {}) + 0x10u, 2u);
-    const u32 holder = f.call(0x800BB1D0u, 0x80178B5Cu, {});
-    f.call(0x801E3238u, 0x80178B64u, {holder});
-    f.call(0x801E31ECu, 0x80178B6Cu, {holder});  // tree-pause resume request (applied after the walk, r2-04 1.3)
+    c.mem_write32(f.call(kActionController, kRequestEnd + 0x18u, {}) + 0x10u, 2u);
+    const u32 holder = f.call(0x800BB1D0u, kRequestEnd + 0x24u, {});
+    f.call(0x801E3238u, kRequestEnd + 0x2Cu, {holder});
+    f.call(0x801E31ECu, kRequestEnd + 0x34u, {holder});  // tree-pause resume request (applied after the walk, r2-04 1.3)
     c.mem_write32(holder + 0x30u, 0u);
     c.mem_write8(manager + 0xCu, 1u);
 }
@@ -587,41 +587,41 @@ void restart_update(Cpu& c, u32 action) {
     Frame f(c, 0x60u, 30u, 0x58u);
     switch (static_cast<s32>(c.mem_read32(action + 4u))) {
     case 0: {
-        if (f.call(0x80044E38u, 0x802062ECu, {}) != 1u) return;
-        f.call(0x801FAEF4u, 0x802062FCu, {f.call(0x8010A14Cu, 0x802062F8u, {})});
-        f.call(0x800CBBC8u, 0x80206304u, {f.call(0x800C9F6Cu, 0x80206300u, {})});
-        f.call(0x80074DDCu, 0x8020630Cu, {f.call(0x8006F87Cu, 0x80206308u, {})});
-        static constexpr u32 kLinks[] = {0x80206310u, 0x80206314u, 0x80206318u, 0x80206324u, 0x80206358u, 0x80206360u};
+        if (f.call(0x80044E38u, kRestartUpdate + 0x40u, {}) != 1u) return;
+        f.call(0x801FAEF4u, kRestartUpdate + 0x50u, {f.call(0x8010A14Cu, kRestartUpdate + 0x4Cu, {})});
+        f.call(0x800CBBC8u, kRestartUpdate + 0x58u, {f.call(0x800C9F6Cu, kRestartUpdate + 0x54u, {})});
+        f.call(0x80074DDCu, kRestartUpdate + 0x60u, {f.call(0x8006F87Cu, kRestartUpdate + 0x5Cu, {})});
+        static constexpr u32 kLinks[] = {kRestartUpdate + 0x64u, kRestartUpdate + 0x68u, kRestartUpdate + 0x6Cu, kRestartUpdate + 0x78u, kRestartUpdate + 0xACu, kRestartUpdate + 0xB4u};
         effect_record_step(c, f, kLinks);
         next_state(c, action, 1u);
         return;
     }
     case 1: {
         if (!countdown_expired(c, action)) return;
-        f.call(kStartReset, 0x80206394u, {f.call(kStartData, 0x8020638Cu, {}), 0u});
-        f.call(kPlacePlayers, 0x8020639Cu, {0u});
-        static constexpr u32 kLinks[] = {0x802063A4u, 0x802063B4u, 0x802063C0u, 0x802063CCu, 0x802063D8u, 0x802063E4u,
-                                         0x802063F0u, 0x80206408u, 0x80206410u, 0x8020641Cu, 0x80206428u, 0x80206434u};
+        f.call(kStartReset, kRestartUpdate + 0xE8u, {f.call(kStartData, kRestartUpdate + 0xE0u, {}), 0u});
+        f.call(kPlacePlayers, kRestartUpdate + 0xF0u, {0u});
+        static constexpr u32 kLinks[] = {kRestartUpdate + 0xF8u, kRestartUpdate + 0x108u, kRestartUpdate + 0x114u, kRestartUpdate + 0x120u, kRestartUpdate + 0x12Cu, kRestartUpdate + 0x138u,
+                                         kRestartUpdate + 0x144u, kRestartUpdate + 0x15Cu, kRestartUpdate + 0x164u, kRestartUpdate + 0x170u, kRestartUpdate + 0x17Cu, kRestartUpdate + 0x188u};
         rebuild_player_holders(c, f, kLinks, 0x80206534u);
         next_state(c, action, 2u);
         return;
     }
     case 2: {
         if (!countdown_expired(c, action)) return;
-        new_init_task(f, 0x8020646Cu, 0x80206478u, 0x80206480u, 0x80206490u);
-        f.call(kActionRequest, 0x802064A0u, {f.call(kActionController, 0x80206494u, {}), 2u, 1u});
-        f.call(0x800CBB80u, 0x802064A8u, {f.call(0x800C9F6Cu, 0x802064A4u, {})});
-        f.call(0x8016E2D8u, 0x802064B0u, {f.call(0x8006D7D0u, 0x802064ACu, {})});
-        f.call(0x80166130u, 0x802064B8u, {f.call(0x8012D448u, 0x802064B4u, {})});
-        f.call(0x801A28DCu, 0x802064C0u, {f.call(0x80119560u, 0x802064BCu, {})});
-        f.call(0x80048544u, 0x802064C8u, {f.call(0x800289B0u, 0x802064C4u, {})});
-        f.call(kLoadingB, 0x802064D0u, {f.call(kLoadingHolder, 0x802064CCu, {})});
+        new_init_task(f, kRestartUpdate + 0x1C0u, kRestartUpdate + 0x1CCu, kRestartUpdate + 0x1D4u, kRestartUpdate + 0x1E4u);
+        f.call(kActionRequest, kRestartUpdate + 0x1F4u, {f.call(kActionController, kRestartUpdate + 0x1E8u, {}), 2u, 1u});
+        f.call(0x800CBB80u, kRestartUpdate + 0x1FCu, {f.call(0x800C9F6Cu, kRestartUpdate + 0x1F8u, {})});
+        f.call(0x8016E2D8u, kRestartUpdate + 0x204u, {f.call(0x8006D7D0u, kRestartUpdate + 0x200u, {})});
+        f.call(0x80166130u, kRestartUpdate + 0x20Cu, {f.call(0x8012D448u, kRestartUpdate + 0x208u, {})});
+        f.call(0x801A28DCu, kRestartUpdate + 0x214u, {f.call(0x80119560u, kRestartUpdate + 0x210u, {})});
+        f.call(0x80048544u, kRestartUpdate + 0x21Cu, {f.call(0x800289B0u, kRestartUpdate + 0x218u, {})});
+        f.call(kLoadingB, kRestartUpdate + 0x224u, {f.call(kLoadingHolder, kRestartUpdate + 0x220u, {})});
         record_singleton(c);
         if (const u32 row = find_row(c, static_cast<s32>(c.mem_read32(kStageRecord))); row != 0u) {
-            if (const u32 hook = typed_row(row)->hooks.on_restart; hook != 0u) f.call(hook, 0x80206500u, {row});
+            if (const u32 hook = typed_row(row)->hooks.on_restart; hook != 0u) f.call(hook, kRestartUpdate + 0x254u, {row});
         }
         clear_start_floats(c, kR2 - 0x2DC0u, true);
-        f.call(0x80337DC0u, 0x80206520u, {kGame + 0x88u});
+        f.call(0x80337DC0u, kRestartUpdate + 0x274u, {kGame + 0x88u});
         if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) sink->on_restart(current_id(c));
         return;
     }
@@ -634,44 +634,44 @@ void continue_update(Cpu& c, u32 action) {
     Frame f(c, 0x60u, 30u, 0x58u);
     switch (static_cast<s32>(c.mem_read32(action + 4u))) {
     case 0: {
-        if (f.call(0x80044E38u, 0x802046FCu, {}) != 1u) return;
-        f.call(0x801FAEF4u, 0x8020470Cu, {f.call(0x8010A14Cu, 0x80204708u, {})});
-        static constexpr u32 kLinks[] = {0x80204710u, 0x80204714u, 0x80204718u, 0x80204724u, 0x80204758u, 0x80204760u};
+        if (f.call(0x80044E38u, kContinueUpdate + 0x40u, {}) != 1u) return;
+        f.call(0x801FAEF4u, kContinueUpdate + 0x50u, {f.call(0x8010A14Cu, kContinueUpdate + 0x4Cu, {})});
+        static constexpr u32 kLinks[] = {kContinueUpdate + 0x54u, kContinueUpdate + 0x58u, kContinueUpdate + 0x5Cu, kContinueUpdate + 0x68u, kContinueUpdate + 0x9Cu, kContinueUpdate + 0xA4u};
         effect_record_step(c, f, kLinks);
-        f.call(0x800CBB40u, 0x80204768u, {f.call(0x800C9F6Cu, 0x80204764u, {})});
-        f.call(0x80074D44u, 0x80204770u, {f.call(0x8006F87Cu, 0x8020476Cu, {})});
-        f.call(0x80166130u, 0x80204778u, {f.call(0x8012D448u, 0x80204774u, {})});
+        f.call(0x800CBB40u, kContinueUpdate + 0xACu, {f.call(0x800C9F6Cu, kContinueUpdate + 0xA8u, {})});
+        f.call(0x80074D44u, kContinueUpdate + 0xB4u, {f.call(0x8006F87Cu, kContinueUpdate + 0xB0u, {})});
+        f.call(0x80166130u, kContinueUpdate + 0xBCu, {f.call(0x8012D448u, kContinueUpdate + 0xB8u, {})});
         next_state(c, action, 1u);
         return;
     }
     case 1: {
         if (!countdown_expired(c, action)) return;
-        const u32 point = f.call(0x80178F10u, 0x802047ACu, {f.call(kStartData, 0x802047A4u, {}), 0u});
+        const u32 point = f.call(0x80178F10u, kContinueUpdate + 0xF0u, {f.call(kStartData, kContinueUpdate + 0xE8u, {}), 0u});
         if (c.mem_read32(point + 0x20u) == 0u) {
-            f.call(0x800CBA3Cu, 0x802047C0u, {f.call(0x800C9F6Cu, 0x802047BCu, {})});
-            f.call(kActionRequest, 0x802047D0u, {f.call(kActionController, 0x802047C4u, {}), 0xBu, 1u});
+            f.call(0x800CBA3Cu, kContinueUpdate + 0x104u, {f.call(0x800C9F6Cu, kContinueUpdate + 0x100u, {})});
+            f.call(kActionRequest, kContinueUpdate + 0x114u, {f.call(kActionController, kContinueUpdate + 0x108u, {}), 0xBu, 1u});
             return;
         }
-        f.call(0x80178F34u, 0x802047DCu, {f.call(kStartData, 0x802047D8u, {})});
-        f.call(0x80074C8Cu, 0x802047E4u, {f.call(0x8006F87Cu, 0x802047E0u, {})});
-        f.call(kPlacePlayers, 0x802047ECu, {1u});
-        static constexpr u32 kLinks[] = {0x802047F4u, 0x80204804u, 0x80204810u, 0x8020481Cu, 0x80204828u, 0x80204834u,
-                                         0x80204840u, 0x80204858u, 0x80204860u, 0x8020486Cu, 0x80204878u, 0x80204884u};
+        f.call(0x80178F34u, kContinueUpdate + 0x120u, {f.call(kStartData, kContinueUpdate + 0x11Cu, {})});
+        f.call(0x80074C8Cu, kContinueUpdate + 0x128u, {f.call(0x8006F87Cu, kContinueUpdate + 0x124u, {})});
+        f.call(kPlacePlayers, kContinueUpdate + 0x130u, {1u});
+        static constexpr u32 kLinks[] = {kContinueUpdate + 0x138u, kContinueUpdate + 0x148u, kContinueUpdate + 0x154u, kContinueUpdate + 0x160u, kContinueUpdate + 0x16Cu, kContinueUpdate + 0x178u,
+                                         kContinueUpdate + 0x184u, kContinueUpdate + 0x19Cu, kContinueUpdate + 0x1A4u, kContinueUpdate + 0x1B0u, kContinueUpdate + 0x1BCu, kContinueUpdate + 0x1C8u};
         rebuild_player_holders(c, f, kLinks, 0x80204968u);
         next_state(c, action, 2u);
         return;
     }
     case 2: {
         if (!countdown_expired(c, action)) return;
-        f.call(0x800CBA3Cu, 0x802048BCu, {f.call(0x800C9F6Cu, 0x802048B8u, {})});
-        new_init_task(f, 0x802048C4u, 0x802048D0u, 0x802048D8u, 0x802048E8u);
-        f.call(kActionRequest, 0x802048F8u, {f.call(kActionController, 0x802048ECu, {}), 2u, 1u});
-        f.call(0x801A28A8u, 0x80204900u, {f.call(0x80119560u, 0x802048FCu, {})});
-        f.call(0x8016E360u, 0x80204908u, {f.call(0x8006D7D0u, 0x80204904u, {})});
-        f.call(0x80048544u, 0x80204910u, {f.call(0x800289B0u, 0x8020490Cu, {})});
+        f.call(0x800CBA3Cu, kContinueUpdate + 0x200u, {f.call(0x800C9F6Cu, kContinueUpdate + 0x1FCu, {})});
+        new_init_task(f, kContinueUpdate + 0x208u, kContinueUpdate + 0x214u, kContinueUpdate + 0x21Cu, kContinueUpdate + 0x22Cu);
+        f.call(kActionRequest, kContinueUpdate + 0x23Cu, {f.call(kActionController, kContinueUpdate + 0x230u, {}), 2u, 1u});
+        f.call(0x801A28A8u, kContinueUpdate + 0x244u, {f.call(0x80119560u, kContinueUpdate + 0x240u, {})});
+        f.call(0x8016E360u, kContinueUpdate + 0x24Cu, {f.call(0x8006D7D0u, kContinueUpdate + 0x248u, {})});
+        f.call(0x80048544u, kContinueUpdate + 0x254u, {f.call(0x800289B0u, kContinueUpdate + 0x250u, {})});
         record_singleton(c);
         if (const u32 row = find_row(c, static_cast<s32>(c.mem_read32(kStageRecord))); row != 0u) {
-            if (const u32 hook = typed_row(row)->hooks.on_continue; hook != 0u) f.call(hook, 0x80204940u, {row});
+            if (const u32 hook = typed_row(row)->hooks.on_continue; hook != 0u) f.call(hook, kContinueUpdate + 0x284u, {row});
         }
         clear_start_floats(c, kR2 - 0x2E10u, false);
         if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) sink->on_continue(current_id(c));
