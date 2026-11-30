@@ -833,27 +833,20 @@
 # "Installed"): the stage-load flow. Must equal stageload::guest::installed_owners() (native_file_api_tests). The
 # "entry:" rows are the return sites of the resumable owners (build, StageManager update, ResourceManager update,
 # ResourceManagerTask exec): a callee that yields returns there and the owner resumes. SHADOW_NATIVE_STAGELOAD=OFF
-# drops every "stageload:" row (the A/B baseline). 0x800CA7F0 (setid marks) is proven but not installed here.
+# drops every "stageload:" row (the A/B baseline). Proven but not installed: 0x800CA7F0 (setid marks) and the stage-table
+# / record leaves and singletons (installed_in_game).
 0x800127F8 stageload: ResourceManager::remove
 0x800128D8 stageload: ResourceManager::addDynamic
 0x8001299C stageload: ResourceManager::add
-0x800B789C stageload: StageRecord singleton
-0x80176FC8 stageload: StageTable::mission
-0x80176FE8 stageload: StageTable::indexOf
-0x80177020 stageload: StageTable::find
 0x801773CC stageload: TStageInitalizeTask::blocksReady
 0x80177510 stageload: TStageInitalizeTask::exec
 0x80177684 stageload: TStageInitalizeTask::ctor
 0x80177868 stageload: StageManager::requestDat
-0x801780C8 stageload: StageManager::current
 0x801781B8 stageload: StageManager::teardown
 0x8017837C stageload: StageManager::retryDat
-0x80178A2C stageload: StageManager mode singleton
-0x80178B2C stageload: StageManager::setTeardown
 0x80178B38 stageload: StageManager::requestEnd
 0x80178C2C stageload: StageManager::ctor
 0x80203BC4 stageload: StageRecord::set
-0x80203C80 stageload: StageRecord::setFlag20
 0x802046BC stageload: StageAction::ContinueAction::update
 0x802062AC stageload: StageAction::RestartAction::update
 0x801783D4 stageload: StageManager::build

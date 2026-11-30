@@ -794,10 +794,31 @@ std::vector<OwnedFunction> make_proven() {
     for (const Resumable& r : kResumable) out.push_back({r.address, r.name});
     return out;
 }
+// Proven but left to the game: the setid marks (the setobj piece may own them; the integrator keeps one owner), and the
+// stage-table / record leaves and singletons. Those are a few instructions each, called from dozens of places every
+// frame; served through an owner entry they cost more than they do (A/B Westopolis: +1.7 % game-thread CPU with them
+// installed). The owners above compute them inline, so nothing of the piece depends on them being owned.
+bool installed_in_game(u32 address) {
+    switch (address) {
+    case kMarkUsedTypes:
+    case kIndexOf:
+    case kFindRow:
+    case kMission:
+    case kRecordFlag20:
+    case kRecordSingleton:
+    case kModeSingleton:
+    case kCurrentStageManager:
+    case kSetTeardown:
+        return false;
+    default:
+        return true;
+    }
+}
+
 std::vector<OwnedFunction> make_installed() {
     std::vector<OwnedFunction> out;
     for (const Owner& o : kOwners)
-        if (o.info.address != kMarkUsedTypes) out.push_back(o.info);
+        if (installed_in_game(o.info.address)) out.push_back(o.info);
     for_each_resumable_entry([&](u32 a, const char* name, bool (*)(Cpu&, u32)) { out.push_back({a, name}); });
     return out;
 }
@@ -817,9 +838,9 @@ std::span<const OwnedFunction> installed_owners() noexcept { return installed();
 
 void set_sink(StageLoadSink* sink) noexcept { g_sink.store(sink, std::memory_order_release); }
 
-void install(Cpu& c, bool with_setid_marks) {
+void install(Cpu& c, bool everything_proven) {
     for (const Owner& o : kOwners)
-        if (with_setid_marks || o.info.address != kMarkUsedTypes) install_owner(c, o);
+        if (everything_proven || installed_in_game(o.info.address)) install_owner(c, o);
     for_each_resumable_entry([&](u32 a, const char* name, bool (*serve)(Cpu&, u32)) { install_resumable(c, a, name, serve); });
 }
 
