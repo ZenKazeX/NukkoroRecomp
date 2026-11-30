@@ -19,10 +19,10 @@ guest pointer arithmetic beyond the guest's own addresses.
 | `fog_path`, `event_path` | sprintf at 0x8016A5E4 / 0x80174528 | `stgNNNN/stgNNNN.fog`, `event/eventNNNN.scr` |
 | `GxFogDevice` | RW GC driver 0x80498990 / 0x80498A80 / 0x80498AF8 / 0x80498B64, Get 0x804984E4.., 0x804986B8 | the driver's fog state block (0x805E42D0 +0x10..+0x30), each handler's result, and the GXSetFog parameters it issues (`GxFogCall`: type, startz, endz, nearz, farz, colour) - the latching rule of RE 5.3 and the hardware-fog leak (FOGCOLOR / FOGTYPE arm GX fog while the RW flag is off) |
 
-**Guest owners** (`gekko::fog::install`, 14 entries, each the whole function): TFogSet ctor / exec / dtor, the
-selection, ClearOutputs, the fog manager (Get, Init, BuildPath, Release, RequestLoad), the .fog completion, the event
-.scr completion, Event_Start, Event_End. They work on guest memory and call the game's own callees in the original
-order, through `guest_call`, with the original return addresses as links: RwCameraSetNear/FarClipPlane, the RW render
+**Guest owners** (`gekko::fog::install`, 13 entries, each the whole function): TFogSet ctor / exec / dtor, the
+selection, ClearOutputs, the fog manager (Get - with Init inside it: the generator inlines that leaf - BuildPath,
+Release, RequestLoad), the .fog completion, the event .scr completion, Event_Start, Event_End. They work on guest memory and call the game's own callees in the original
+order, as `bl` / `bctrl` call them (r1 unchanged, the original return addresses): RwCameraSetNear/FarClipPlane, the RW render
 state Set / Get through RwGlobals +0x20 / +0x24 (so the lifted build's device-surface owners and the scaffold serve
 them as before), Task::Task / ~Task, operator delete, RwFree, the file system getter and the TBGRead request. The
 camera / land manager getters are read from their caches when set (they then do nothing else) and called otherwise.
@@ -69,7 +69,7 @@ original's word), E5 reaches the authored (0, 50, 150) and the +0x20 end 3500; t
 
 ## 3. What is installed
 
-`SHADOW_NATIVE_FOG=1` installs the 14 owners (system.cpp, after the shoe jets). **Default: not installed.** Section 6
+`SHADOW_NATIVE_FOG=1` installs the 13 owners (system.cpp, after the shoe jets). **Default: not installed.** Section 6
 gives the gate / timing state that decides it. Nothing else changes with the switch off: the guest runs its own code,
 E5 steps from the read-back as in W-C.
 
@@ -87,17 +87,19 @@ owner per address; the declining hook is used only without the native owner).
 
 ## 5. Contracts that differ from the original on purpose
 
-- **The callee's own frame below r1** (saved registers, the 16-byte area mask, the area bits 128..167 the original
-  writes into its own frame) is not reproduced. The frame is placed at the original's address (back chain written), so
-  the two original paths that read uninitialised stack - a NULL TBlockManage (flags left as the stack held them, L1)
-  and a FOGCOLOR Get that writes nothing - read the same bytes as the original; the oracle checks both.
-- **FPSCR status bits** are not updated (no reader; docs/NATIVE_MSL_MATH.md census).
+- **The stack is reproduced, not a contract.** The first gate run with the owners installed differed in one word of
+  the game thread's stack (0x80F4E7F8: the owner had used `guest_call`, which builds an extra frame, and wrote no
+  LR save word); the gate digests all memory, and dead stack words are read by later code. Every owner now leaves the
+  original's frames word for word (prologue, saved registers, locals, conversion words, the frames of the getters
+  and memset it reproduces) and calls the game's callees as `bl` / `bctrl` do; the oracle compares the whole stack.
+- **FPSCR status bits** are not updated (no reader; docs/NATIVE_MSL_MATH.md census); volatile registers differ at
+  return (ABI).
 - **The area test** (0x8003AA58 mode 1) is read natively, areas 0..127 only (a pure read; 128..167 reach only the
   original's own frame). Seam with ds-landstream: `gekko::fog::area_visible` reads TBlockManage `+0x44` (current
   buffer index) and `int16 visible[area]` at `+0x48 + buffer * 0x150 + area * 2`; if landstream changes that layout
   this function must follow.
-- **sprintf** is the host's `snprintf` with the same format; MSL's output is reproduced for every s32 (`%04d`), proven
-  over -49..11999.
+- **sprintf** is the game's MSL sprintf, called as the original calls it (`fog_path` / `event_path` are the same
+  strings for host use).
 - **The getters** are read from their caches when set (the original getter then has no other effect).
 
 Kept on purpose (original bugs that reach guest state, RE 12 (e)): D1-D3 in the guest word (E5 fixes them renderer

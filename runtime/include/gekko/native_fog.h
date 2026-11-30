@@ -30,15 +30,20 @@
 //      screen, as the original), with the active flags the exec computed - the input of erratum E5
 //      (far_world/haze.h FogErratum) - and nothing written back.
 //
-// Contracts that differ from the original on purpose (none reaches guest state outside the stack):
-//   - Memory below the caller's r1 (the exec's own frame: saved registers, the area mask, the flags) is not
-//     reproduced. The read-back slot (sp + 0xC) and the flag array (sp + 0x10) sit at the original's addresses, so
-//     the two original paths that read uninitialised stack - a NULL TBlockManage (flags left as the stack held them)
-//     and a FOGCOLOR Get that writes nothing - read the same bytes.
-//   - FPSCR status bits are not updated (no code reads them; docs/NATIVE_MSL_MATH.md census).
-//   - The area test (0x8003AA58 mode 1, area 03's function) is read natively for areas 0..127 instead of being
-//     called 168 times: it is a pure read of TBlockManage's current visibility buffer; areas 128..167 only reach the
-//     original's own stack frame and are never compared. Seam with ds-landstream: `area_visible`.
+// Exact, including the stack: every owner leaves the stack as the original function would - its prologue (back
+// chain, the LR save word in the caller's frame, saved GPRs / FPRs, the FPRs' psq_l restore that rounds ps1 to a
+// single), its locals (the area mask, the flags, the int -> float conversion words, the fctiwz doubles) and the frames
+// of the callees it reproduces natively (the getters on their cached path, memset). The tape gate digests the stack
+// (a dead frame word is read by later code: chara_colli_intrinsic.cpp). Callees doing real work run the game's code,
+// called as `bl` / `bctrl` call them, with the original's register values where they reach memory (MSL sprintf's
+// varargs prologue spills r3..r10).
+//
+// Contracts that differ from the original on purpose (none reaches guest memory):
+//   - FPSCR status bits are not updated, volatile registers (r0, r3..r12, f0..f13, cr0/cr1/cr5-7, ctr, xer) hold
+//     other values at return (no code reads them; ABI).
+//   - The area test (0x8003AA58 mode 1, area 03's function) is read natively instead of being called 168 times: a
+//     pure read of TBlockManage's current visibility buffer. Seam with ds-landstream: `area_visible`.
+//   - FogMgr_Init 0x8016A734 is carried by the getter owner (the generator inlines that leaf).
 
 #include "gekko/types.h"
 
@@ -145,6 +150,7 @@ struct EaseResult {
     float near_plane = 0.0f, far_plane = 0.0f;  // valid when n > 0 (SetNear then SetFar)
     float fog_start = 0.0f;                     // valid when m > 0
     u8 lane[3] = {0, 0, 0};                     // valid when m > 0: the bytes of the new FOGCOLOR word, high first
+    u32 whole[3] = {0, 0, 0};                   // the fctiwz integers the bytes come from (stored whole on the stack)
     u32 colour_word = 0;                        // lane0 << 24 | lane1 << 16 | lane2 << 8 (byte 3 = 0)
 };
 // 0x8016A9B8..0x8016AC0C, bit for bit.

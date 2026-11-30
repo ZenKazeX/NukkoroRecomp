@@ -16,9 +16,9 @@ Native code: `runtime/include/gekko/native_fog.h`, `runtime/src/gekko/native_fog
 | 0x8016A5E4 | FogMgr_BuildPath | `build_path` / `fog_path` (r3 = sprintf's count) | PROVEN (stage ids -49..11999 against MSL sprintf) |
 | 0x8016A624 | FogMgr_Release | `release` | PROVEN |
 | 0x8016A66C | FogMgr_RequestLoad | `request_load` (request at the original's stack address) | PROVEN (states 0/1/2, data / none, request ok / refused) |
-| 0x8016A734 | FogMgr_Init | `serve_manager_init` | PROVEN |
+| 0x8016A734 | FogMgr_Init | inside `manager_get_value` (the getter owner) | PROVEN through the getter (guard 0 cases); not hooked: the generator inlines this leaf into the getter, a hook would never run (found at the first gate: startup refuses it) |
 | 0x8016A740 | FogSet_ClearOutputs | `clear_outputs` (byte 3 = the caller's r31) | PROVEN |
-| 0x8016A788 | FogSet_SelectEntries | `select_entries` + `area_visible` | PROVEN (incl. NULL TBlockManage: flags untouched) |
+| 0x8016A788 | FogSet_SelectEntries | `select_body` / `select_entries` + `area_visible` | PROVEN (incl. NULL TBlockManage: flags untouched) |
 | 0x8016A8AC | FogMgr_Get | `manager_get` | PROVEN (cache / guard combinations) |
 | 0x8016A904 | TFogSet::Exec | `serve_exec` + `ease` | PROVEN (2000 single runs, 80 sequences of 300 frames, gates, first frame, stall, NI on / off; controls: unfused ease, rounded lanes, no near clamp, ignored first frame, clear in lane order) |
 | 0x8016ACD0 | TFogSet::~TFogSet | `serve_destructor` | PROVEN (NULL this, delete flag signs) |
@@ -76,7 +76,7 @@ GXSetFog parameter); the scaffold's fog cases were reviewed equal to it (same te
 
 ## Counts
 
-Owned natively and installed with `SHADOW_NATIVE_FOG=1`: 14 guest entries (11 TFogSet family + 3 event).
+Owned natively and installed with `SHADOW_NATIVE_FOG=1`: 13 guest entries (10 TFogSet family + 3 event; Init inside the getter).
 PROVEN: 11 TFogSet + 3 event owners + the tick's far rule + 8 driver fog cases (model) = 23.
 NATIVE-UNPROVEN: 1 (device-start fog defaults). REPLACED-BY-DESIGN: 3 (dispatcher epilogue, GXSetFog, GXSetFogRangeAdj).
 NOT DONE: 1 (EventScr_Tick body, other systems' actions). OTHER AREA: 14 (dispatchers, camera clear, raster render,

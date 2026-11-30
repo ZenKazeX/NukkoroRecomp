@@ -3,8 +3,8 @@
 // in the reference interpreter. Two machines load the same DOL; the native one has the fog owners installed. Every
 // case writes the same scenario into both, runs the function from its entry, and compares:
 //   - guest memory: the game's statics [0x80500000, 0x80600000), the test objects [0x81700000, 0x81710000) and the
-//     caller's stack from the entry r1 up (the callee's own frame below r1 is not part of the contract: native_fog.h);
-//     the whole of MEM1 outside that frame for the first cases of each kind;
+//     whole stack, the dead frames below r1 included (the owners reproduce every frame word the original leaves);
+//     all of MEM1 for the first cases of each kind;
 //   - r3 for the functions with a result, the non-volatile FPRs (both halves);
 //   - the calls made to the stand-ins (RenderStateSet / Get, the TBGRead request and the file system getter, RwFree,
 //     Task::Task / ~Task, operator delete) with their arguments, in order.
@@ -101,6 +101,7 @@ struct Machine {
     bool get_writes = true;     // the Get stand-in writes *out
     u32 read_ok = 1;            // the TBGRead request stand-in's result
     std::vector<fog::GxFogCall> gx_calls;
+    std::function<void(Cpu&)> prepare;  // FPR arguments, set after the volatile registers
 
     Machine(const std::vector<u8>& dol, bool native, bool driver_stand_ins = true) {
         const auto word = [&](std::size_t offset) { return load_be32(dol.data() + offset); };
@@ -192,6 +193,14 @@ struct Machine {
     // Runs `entry` from a fresh caller frame at kStack; false when it did not return.
     bool run(u32 entry, std::initializer_list<u32> args, u32 r31, u32& r3) {
         log.clear();
+        // The volatile registers as the caller leaves them: the same in both machines (MSL sprintf's varargs
+        // prologue spills r3..r10 into its frame, so they reach the stack).
+        for (u32 r = 0; r < 13u; ++r)
+            if (r != 1u && r != 2u) cpu.gpr[r] = 0x5A000000u + r * 0x111u;
+        for (u32 r = 0; r < 14u; ++r) cpu.fpr[r].bits[0] = cpu.fpr[r].bits[1] = 0x4024000000000000ull + (u64{r} << 32);
+        cpu.cr = 0x24000000u;
+        cpu.ctr = 0x5A00C7C7u;
+        if (prepare) prepare(cpu);
         cpu.gpr[1] = kStack;
         cpu.gpr[31] = r31;
         cpu.lr = kFinish;
@@ -206,20 +215,26 @@ bool same_window(Machine& a, Machine& b, u32 begin, u32 end, const std::string& 
     if (x == y) return true;
     std::size_t i = 0;
     while (i < x.size() && x[i] == y[i]) ++i;
-    char b2[160];
-    std::snprintf(b2, sizeof(b2), "%s: memory differs first at 0x%08X (original %02X, native %02X)", what.c_str(),
+    char b2[600];
+    int at = std::snprintf(b2, sizeof(b2), "%s: memory differs first at 0x%08X (original %02X, native %02X)", what.c_str(),
                   begin + static_cast<u32>(i), x[i], y[i]);
+    if (std::getenv("FOG_TEST_DUMP") != nullptr) {
+        const std::size_t from = i & ~std::size_t{15};
+        for (int which = 0; which < 2; ++which) {
+            at += std::snprintf(b2 + at, sizeof(b2) - at, "\n    %s %08X:", which ? "nat" : "org", begin + static_cast<u32>(from));
+            for (std::size_t k = from; k < from + 32 && k < x.size(); ++k)
+                at += std::snprintf(b2 + at, sizeof(b2) - at, " %02X", which ? y[k] : x[k]);
+        }
+    }
     return check(false, b2);
 }
 
 bool same_outcome(Machine& o, Machine& n, bool whole, const std::string& what) {
     bool ok = same_window(o, n, kStaticsBegin, kStaticsEnd, what + " statics");
     ok = same_window(o, n, kTask, kObjectsEnd, what + " objects") && ok;
-    ok = same_window(o, n, kStack, kStack + 0x400u, what + " caller stack") && ok;
-    if (whole) {
-        ok = same_window(o, n, 0x80000000u, kStackLow, what + " MEM1") && ok;
-        ok = same_window(o, n, kStack, 0x81800000u, what + " MEM1 top") && ok;
-    }
+    // The whole stack: the dead frames below r1 included (the owners reproduce them word for word).
+    ok = same_window(o, n, kStackLow, kStack + 0x400u, what + " stack") && ok;
+    if (whole) ok = same_window(o, n, 0x80000000u, 0x81800000u, what + " MEM1") && ok;
     for (int r = 14; r < 32; ++r)
         ok = check(std::memcmp(&o.cpu.fpr[r], &n.cpu.fpr[r], sizeof(o.cpu.fpr[r])) == 0,
                    what + ": f" + std::to_string(r) + " not preserved alike") && ok;
@@ -622,10 +637,13 @@ int tick_tests(Machine& o, u32 seed, int cases) {
         o.w32(c + 0x10u, 0xFFFFFFFFu);
         o.w32(c + 0x44u, word);
         const float before = s.far_plane;
-        o.cpu.fpr[1].bits[0] = 0x3FF0000000000000ull;  // cur = 1.0
-        o.cpu.fpr[2].bits[0] = 0;                      // prev = 0.0
+        o.prepare = [](Cpu& c) {
+            c.fpr[1].bits[0] = 0x3FF0000000000000ull;  // cur = 1.0
+            c.fpr[2].bits[0] = 0;                      // prev = 0.0
+        };
         u32 r3 = 0;
         require(o.run(fog::kEventTick, {kEvent}, 0u, r3), "tick: the original did not return");
+        o.prepare = nullptr;
         const std::optional<float> far = fog::event_far_of(word);
         const u32 got = o.bus.read32(kCamera + 0x84u);
         if (!check(got == fbits(far ? *far : before), "tick: far of word " + std::to_string(word))) ++bad;
