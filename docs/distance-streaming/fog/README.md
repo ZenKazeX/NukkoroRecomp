@@ -79,7 +79,7 @@ E5 steps from the read-back as in W-C.
 | switch | what | default |
 |---|---|---|
 | `SHADOW_ERRATA_E5` | E5 (D1 channel order, D2 no stall, D3 the +0x20 end) renderer-only, from the active entries of each gated run | on with `--far-world`; `=1` alone; `=0` / `SHADOW_ERRATA=0` off (W-C, unchanged) |
-| `SHADOW_ERRATA_E6` | E6 = D4: the authored event far planes (event8001 50000, event8004 15000) | **off** (changed here: W-C installed it with `--far-world`). `=1` turns it on with or without Far World; `SHADOW_ERRATA=0` keeps it off. It changes guest state (camera far -> frustum, on-screen tests) and the record asks for a user decision (RE 12 (e) D4). |
+| `SHADOW_ERRATA_E6` | E6 = D4: the authored event far planes (event8001 50000, event8004 15000) | on with `--far-world` (W-C's behaviour, kept), off otherwise; `=0` / `=1` override either way; `SHADOW_ERRATA=0` all off. It changes guest state (camera far -> frustum, on-screen tests), so it is never on in the default game. |
 | `SHADOW_NATIVE_FOG` | the native owners | off |
 | `SHADOW_FAR_HAZE_CAP`, `SHADOW_FAR_HAZE_BLACK_CAP`, `SHADOW_FAR_HAZE_START_MAX` | the haze policy hooks (`far_world/haze.h` HazePolicy): cap at the horizon (clamped to 0.95), the cap for black-fog stages, the latest start share | unset = W-C's values (0.35, 0.35, 0.9): no change |
 

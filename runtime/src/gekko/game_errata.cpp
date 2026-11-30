@@ -103,15 +103,17 @@ bool event_script_loaded_entry(Cpu& c, Stats& stats) {
     return false;
 }
 
-bool e6_requested() noexcept {
+bool e6_requested(bool far_world) noexcept {
     const char* env = std::getenv("SHADOW_ERRATA");
     if (env != nullptr && env[0] == '0') return false;
     const char* e6 = std::getenv("SHADOW_ERRATA_E6");
-    return e6 != nullptr && e6[0] == '1';
+    if (e6 != nullptr && e6[0] == '0') return false;
+    if (e6 != nullptr && e6[0] == '1') return true;
+    return far_world;  // W-C: on with --far-world
 }
 
-bool install_event_far_erratum(Cpu& cpu, Stats& stats) {
-    if (!e6_requested()) return false;
+bool install_event_far_erratum(Cpu& cpu, Stats& stats, bool far_world) {
+    if (!e6_requested(far_world)) return false;
     // The native fog owner serves 0x8017438C itself and applies E6 inside it (gekko/native_fog.h).
     if (fog::exec_owned()) {
         fog::set_e6(true);

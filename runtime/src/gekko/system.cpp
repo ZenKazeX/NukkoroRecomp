@@ -3046,7 +3046,7 @@ void System::start() {
     // The stage fog, native (gekko/native_fog.h; proven by fog_contract_tests): SHADOW_NATIVE_FOG=1 only, until the
     // tape gate and the A/B timing accept it as the default (docs/distance-streaming/fog/README.md).
     if (fog::requested()) {
-        fog::install(cpu_, fog::Options{errata::e6_requested()});
+        fog::install(cpu_, fog::Options{});  // E6 is switched on later (install_event_far_erratum) when it applies
         std::fprintf(stderr, "[fog] native stage fog owners installed (TFogSet, .fog, event far planes)\n");
     }
     // EXIT in the main menu (gekko/main_menu_exit.h; SHADOW_MAIN_MENU_EXIT=0: the original three entries).

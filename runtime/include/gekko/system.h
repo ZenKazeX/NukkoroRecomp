@@ -220,7 +220,9 @@ public:
     const errata::Stats& errata_stats() const noexcept { return errata_stats_; }
     bool errata_installed() const noexcept { return errata_installed_; }
     // Far World (--far-world): its guest-side erratum E6 (gekko/game_errata.h). After start(), before the game runs.
-    bool install_event_far_erratum() { return errata::install_event_far_erratum(cpu_, errata_stats_); }
+    bool install_event_far_erratum(bool far_world) {
+        return errata::install_event_far_erratum(cpu_, errata_stats_, far_world);
+    }
     NativeIpl& ipl() noexcept { return *ipl_; }
     const NativeIpl& ipl() const noexcept { return *ipl_; }
     // The host side of OSReport (gekko/native_os_report.h): the lines the game printed to the debug console.

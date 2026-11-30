@@ -7,11 +7,11 @@ decision of 2026-11-28). Scratch: `H:\ShadowTheHedgehogDiskGC_Extract\far-world-
 ## 1. How to enable
 
 - `--far-world` on the command line (one flag, `Options::far_world` in `shadow_main.cpp`; other packages add the same
-  flag, merge = keep one). It calls `LiftedRender::set_far_world(true)`. (Erratum E6 was installed with it until
-  ds-fog, 2026-11-29: E6 is now its own switch, off by default, `SHADOW_ERRATA_E6=1`, because it changes guest state;
-  `docs/distance-streaming/fog/README.md`.)
+  flag, merge = keep one). It calls `LiftedRender::set_far_world(true)` and turns erratum E6 on (ds-fog kept this;
+  `SHADOW_ERRATA_E6` overrides, `docs/distance-streaming/fog/README.md` section 4).
 - Switches: `SHADOW_ERRATA_E5=0` (the haze keeps the guest's colour, still capped), `SHADOW_ERRATA=0` (E5 off);
-  `SHADOW_ERRATA_E5=1` turns E5 on without Far World; `SHADOW_ERRATA_E6=1` turns E6 on (with or without Far World).
+  `SHADOW_ERRATA_E5=1` turns E5 on without Far World; E6: on with `--far-world`, `SHADOW_ERRATA_E6=0` turns it off, `SHADOW_ERRATA_E6=1` turns it on without Far
+  World, `SHADOW_ERRATA=0` all off.
   Haze look (ds-fog policy hooks, `far_world/haze.h` HazePolicy): `SHADOW_FAR_HAZE_CAP`, `SHADOW_FAR_HAZE_BLACK_CAP`,
   `SHADOW_FAR_HAZE_START_MAX` (unset: the values below).
 - Off (default): every new path is behind `far_world_` / `e5_on_` / `fog_e5_` (driver) or `packet.far_world`
@@ -80,7 +80,7 @@ far_world::enabled(); far_world::stage_extent(); far_world::eye_distance(v, p); 
   scale the share by the cap and use black. Word 1 (GX) runs the old arithmetic unchanged.
 - **Clear colour**: `camera_clear` with the colour pointer 0x8057E760 (RenderStart) takes E5's colour; the stalled
   guest bytes stay.
-- **E6 (D4), guest state, own switch (since ds-fog: off by default, `SHADOW_ERRATA_E6=1`).** HLE (declines) at
+- **E6 (D4), guest state, on with `--far-world` (`SHADOW_ERRATA_E6=0` / `=1` override).** HLE (declines) at
   0x8017438C's entry (or, with the native fog owner `SHADOW_NATIVE_FOG=1`, inside that owner): each command's +0x44 whose
   little-endian value is >= 1000 is stored in the order the tick reads (event8001: 50000, event8004: 15000).
   Deliberate departure from a blanket swap: event1001's 1 / 48 / 516 / 0xDBDBCC are not far planes (a far of 48

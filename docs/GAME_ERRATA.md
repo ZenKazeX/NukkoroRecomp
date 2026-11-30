@@ -205,17 +205,17 @@ to the original's by `fog_contract_tests`) instead of the read-back. Code:
 `runtime/include/far_world/haze.h`, `runtime/scaffold/rw_driver/render_states.cpp`. Details:
 `docs/far-world/WC_NOTES.md`.
 
-## E6 - an event script's far plane is read byte-reversed (2026-11-29; guest state, own switch, off by default)
+## E6 - an event script's far plane is read byte-reversed (2026-11-29; guest state, on with --far-world)
 
 The `.scr` completion 0x8017438C swaps every used command field but +0x44, which EventScr_Tick 0x801740B8 reads
 big-endian (D4): event8001 sets far 1.3549568e9 instead of 50000, event8004 never applies 15000. Fix at the
 completion's entry: commands whose authored (little-endian) +0x44 is a far plane (>= 1000) get it stored in the order
 the tick reads; event1001's 1 / 48 / 516 / 0xDBDBCC are not far planes and stay as the original reads them.
 
-Switch (ds-fog, 2026-11-29): E6 changes guest state (the camera's far plane, so the frustum and every on-screen test
-of those scenes) and needs the user's decision (distance-streaming-re\05-fog README 12 (e) D4), so it is its own
-switch, OFF by default, independent of Far World: `SHADOW_ERRATA_E6=1` turns it on, `SHADOW_ERRATA=0` keeps it off.
-(W-C had installed it with `--far-world`.) With the native fog owner (`SHADOW_NATIVE_FOG=1`, `gekko/native_fog.h`)
+Switch: on with `--far-world` (W-C's behaviour; ds-fog briefly made it off by default and restored it,
+2026-11-30), off otherwise. `SHADOW_ERRATA_E6=0` turns it off with Far World, `SHADOW_ERRATA_E6=1` turns it on without
+it, `SHADOW_ERRATA=0` keeps every erratum off. It changes guest state (the camera's far plane in those scenes: frustum
+and on-screen tests), so it is never on in the default, non-Far-World game. With the native fog owner (`SHADOW_NATIVE_FOG=1`, `gekko/native_fog.h`)
 the owner of 0x8017438C applies it before its swaps; otherwise the declining hook does. The tick's far rule as the
 original reads the word is `fog::event_far_of`, proven against EventScr_Tick 0x801740B8 (`fog_contract_tests`).
 Code: `game_errata.h` / `game_errata.cpp`, `native_fog.cpp`.

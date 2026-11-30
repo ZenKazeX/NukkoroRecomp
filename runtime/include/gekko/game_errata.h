@@ -66,8 +66,8 @@
 //   stored in the order the tick reads - for every command whose authored (little-endian) value is a far plane
 //   (>= kEventFarPlausible: the smallest far plane any .fog authors is 1500). event1001's +0x44 values 1, 48, 516 and
 //   0xDBDBCC are not far planes (a far of 48 would cull the scene away) and stay as the original reads them.
-//   Off by default (ds-fog, 2026-11-29: it changes guest state, so it is not tied to Far World): SHADOW_ERRATA_E6=1
-//   turns it on; SHADOW_ERRATA=0 keeps it off.
+//   On with --far-world (W-C), off otherwise; SHADOW_ERRATA_E6=1 / =0 overrides either way; SHADOW_ERRATA=0 keeps it
+//   off.
 
 #include "gekko/types.h"
 
@@ -137,12 +137,11 @@ bool install(Cpu& cpu, Stats& stats);
 
 // E6 at 0x8017438C's entry (r3 = the read request): the far-plane fields made readable. Declines.
 bool event_script_loaded_entry(Cpu& c, Stats& stats);
-// E6 is its own switch, OFF by default (it changes guest state: the camera's far plane in those scenes):
-// SHADOW_ERRATA_E6=1 turns it on, with or without Far World; SHADOW_ERRATA=0 keeps it off. With the native fog owner
-// installed (gekko/native_fog.h) the owner of 0x8017438C applies it; otherwise a declining hook does. Returns whether
-// E6 is on.
-bool e6_requested() noexcept;
-bool install_event_far_erratum(Cpu& cpu, Stats& stats);
+// E6: on with --far-world (W-C's behaviour, kept), off without it. SHADOW_ERRATA_E6=1 / =0 is an explicit override
+// either way; SHADOW_ERRATA=0 keeps every erratum off. With the native fog owner installed (gekko/native_fog.h) the
+// owner of 0x8017438C applies it; otherwise a declining hook does. Returns whether E6 is on.
+bool e6_requested(bool far_world) noexcept;
+bool install_event_far_erratum(Cpu& cpu, Stats& stats, bool far_world);
 // E4 is installed with the native message system (native_message_voice_owner.cpp), not here: it needs the owner.
 
 }  // namespace errata
