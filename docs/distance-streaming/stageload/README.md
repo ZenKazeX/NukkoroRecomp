@@ -152,4 +152,25 @@ mask, readiness and collision are gameplay, RE 06 11(d)).
 
 ## 9. Results and open items
 
-(Filled in from the runs; see the commit that adds the results.)
+Runs (tests tree `.build/tests`, Release, through the machine coordinator, 2026-11-30):
+
+- `stageload_oracle_tests` (default 400 rounds): PASS, about 30 s. Every family compared call by call: stage table /
+  record / singletons (1,267 calls), setid marks (+120), resource manager (+1,187, including dynamic-key exhaustion
+  and failed-load retries), TStageInitalizeTask ctor / exec / readiness (+1,413), StageManager ctor / build / teardown
+  / update / retry / dat.one / requestEnd / setTeardown (+120 at 60 rounds, +800 at 400), Restart / Continue (+358 at 60
+  rounds); about 10,000 stand-in calls compared at 60 rounds.
+- The five negative controls fail at the changed behaviour: countdown -> init ctor, task +0x30 = 0x1D vs 0x1E;
+  key-order -> resource update, call count 2 vs 1; alloc-size -> build call 5, `new(0x4C)` vs `new(0x48)`;
+  restart-group -> RestartAction call 2, group 6 vs 3; record -> record set, G+0xB4 (event byte) 0 vs 1. CTest: 7/7 (the 5 controls as WILL_FAIL), oracle 27 s.
+- `stageload_native_tests`: PASS (59 rows equal the DOL; 302 setid records, Westopolis marks 78 types; manifest
+  2,075 rows, Westopolis plan 37 files, resource pass 2,534,172 bytes; prefetch of the 37 disc files equals the files;
+  Far World preload: 59 stage rows, every block archive found, bytes equal the budget table).
+
+Open:
+1. Installation (section 4): a non-yielding native file layer (asyncio) or `guest_continue` forms of the build /
+   resource pass; then the tape gate 12/12 and A/B timing with the owners installed.
+2. The register-propagation limit of nested owners (section 5) - harmless for table ids; a `guest_call` variant that
+   hands back the callee's non-volatile registers would close it.
+3. The in-stage event-scene loader (TPjsEventActionScene) and the loose-file loaders stay the game's (INVENTORY).
+4. The manifest comes from the RE record's generated table (stage_files.tsv), not from the DOL at run time: a mod that
+   changes setid.bin or the object types changes what the game reads but not the plan (costs cache misses only).
