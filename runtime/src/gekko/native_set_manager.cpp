@@ -747,26 +747,39 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
     NativeObjectRange* const range = x.m.object_range();
     const bool quick = range != nullptr && !range->observed();
     TryFrame last_try;
-    for (u32 i = 0; i < kSlotCount; ++i, slot += kSlotBytes) {
+    // The loop keeps in host registers what only its own calls could change: the live count (stored before every
+    // call and at the end; nothing reads +8 meanwhile - r2-02 2.2: write-only), the restricted bit (re-read after
+    // every call) and the original's r29..r31 (written to the CPU right before a call, whose prologue saves them).
+    u32 live = 0;
+    bool restricted = (x.r32(manager + kMgrMode) & 1u) != 0u;
+    const auto before_call = [&](u32 i, u32 e, u32 s) {
+        x.w32(manager + kMgrLive, live);
         x.nv(29, i);
-        x.nv(31, slot);
-        const u32 e = x.r32(slot);
         x.nv(30, e);
-        const bool restricted = (x.r32(manager + kMgrMode) & 1u) != 0u;
-        if (restricted && e != 0u && (x.r32(e + kEntryFlags) & kLayerDs1) == 0u) continue;
-        if (e != 0u && (x.r32(e + kEntryFlags) & kLive) != 0u) {
-            x.w32(manager + kMgrLive, x.r32(manager + kMgrLive) + 1u);
+        x.nv(31, s);
+    };
+    const auto after_call = [&] {
+        live = x.r32(manager + kMgrLive);
+        restricted = (x.r32(manager + kMgrMode) & 1u) != 0u;
+    };
+    for (u32 i = 0; i < kSlotCount; ++i, slot += kSlotBytes) {
+        const u32 e = x.r32(slot);
+        const u32 flags = x.r32(e + kEntryFlags);
+        if (restricted && e != 0u && (flags & kLayerDs1) == 0u) continue;
+        if (e != 0u && (flags & kLive) != 0u) {
+            ++live;
             if (policy != nullptr) {
-                const setobj::SlotView view{slot, e, i, x.r32(e + kEntryFlags)};
+                const setobj::SlotView view{slot, e, i, flags};
+                before_call(i, e, slot);
                 if (policy->holds_extended_life(view) &&
                     NativeSetManager::original_would_spawn(x.c, manager, slot, eyes, eye_count)) {
                     ++x.m.mutable_stats().orig_seen;
                     policy->orig_seen(view);
                 }
+                after_call();
             }
             continue;
         }
-        const u32 flags = x.r32(e + kEntryFlags);
         if ((flags & kEnabled) != 0u) {
             if (static_cast<s32>(x.r32(slot + kSlotFactory)) >= 0) {
                 const u32 links[2] = {two ? kLink800CABCC : kLink800CAD8C, kLink800CABE4};
@@ -776,8 +789,11 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
                         continue;  // two eyes: the original tries eye 1 after a refusal
                     }
                     last_try.pending = false;  // this call writes the frame words itself
+                    before_call(i, e, slot);
                     x.link(links[k]);
-                    if (try_spawn(x, manager, slot, eyes[k])) break;
+                    const bool spawned = try_spawn(x, manager, slot, eyes[k]);
+                    after_call();
+                    if (spawned) break;
                 }
             }
             continue;
@@ -804,7 +820,10 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
         if ((flags & kRespawnWhenOut) != 0u) {
             const auto in_range = [&](u32 k, u32 site) {
                 if (quick) return setobj::spawn_in_range(flags, read_vec(x, e), read_vec(x, eyes[k]), x.r8(e + kEntryRange));
-                return (x.range_call(kInRange, site, {manager, slot, eyes[k]}) & 0xFFu) != 0u;
+                before_call(i, e, slot);
+                const bool in = (x.range_call(kInRange, site, {manager, slot, eyes[k]}) & 0xFFu) != 0u;
+                after_call();
+                return in;
             };
             if (in_range(0u, two ? kLink800CAB80 : kLink800CAD58)) continue;
             if (two && in_range(1u, kLink800CAB98)) continue;
@@ -812,6 +831,7 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
             ++x.m.mutable_stats().arms;
         }
     }
+    x.w32(manager + kMgrLive, live);
     last_try.flush(x);
     if (policy != nullptr) policy->extended_pass(manager, std::span<const u32>(eyes, eye_count));
 }
