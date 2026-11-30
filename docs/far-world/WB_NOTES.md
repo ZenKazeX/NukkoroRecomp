@@ -5,6 +5,21 @@ Work package W-B of docs/far-world/ARCHITECTURE.md (sections 2.2 and 2.3). Evide
 and decompiles cited below, and the runs under "Results". Scratch (scripts, run outputs, traces, screenshots):
 `H:\ShadowTheHedgehogDiskGC_Extract\far-world-scratch\entities`. Deviations from the original: DEVIATIONS.md.
 
+## Superseded in part by the enemy split (2026-11-30, `ENEMY_SPLIT.md`)
+
+The user played the step-11 build and rejected enemies with a far life: they appeared far too early, and soldiers
+kept firing while the player was far away. Since branch `rewrite/ds-enemy-split`:
+- enemies and every class coupled to them keep the original spawn, leave and activation; the enemy hold hooks below
+  (registry, lock-on hand-over, search cylinder, start-up capture, enemy alpha, enemy grounding, death observer) are
+  removed, and the "Gated until orig_seen", "Ground" and R2 / R3 parts of this document describe the retired design;
+- the far classes are (a) ART WORK, ART WORK ZONE and (b) ART GADGET, ART GADGET ZONE, STICK, JUMP_BOARD, DASHPANEL,
+  SAVEPOINT: SPRING and HINTRING went back to their authored range (they register target-list entries at
+  construction, 0x801E75EC, which the reach census below missed: it looked for 0x801E7438 only);
+- randomness: only a far life's constructor draws are isolated (B11 narrowed); B10 stays;
+- `SHADOW_FAR_WORLD_RANGE` takes one number (the props scale); `SHADOW_FAR_WORLD_RNG=global` turns the isolation off
+  for measurement; the trace adds the global generator's digest per pass (`"mt"`) and registry observers in both modes;
+  `tools/far_world/split_check.py` compares an ON trace with the OFF trace.
+
 ## How to enable
 
 `ShadowTheHedgehog.exe --far-world ...` (default off). Off installs nothing (see "Far World OFF"). Measurement aids:
@@ -12,7 +27,8 @@ and decompiles cited below, and the runs under "Results". Scratch (scripts, run 
 | Environment | Effect |
 |---|---|
 | `SHADOW_FAR_WORLD_TRACE=<file>` | JSON-lines trace: layout-pass eye, spawns (far / near, class, distance), orig_seen, registry and lock-on registrations (held or not), death / group notifications, far leaves, far props' holder state. Works with Far World off too, through read-only observers that decline every call (with it the OFF Westopolis state is still `6d9d956eec70`) |
-| `SHADOW_FAR_WORLD_RANGE=<props>,<enemies>` | far range multipliers (default 8,4), Far World on only |
+| `SHADOW_FAR_WORLD_RANGE=<props>` | far range multiplier (default 8), Far World on only (an old `<props>,<enemies>` pair is accepted; enemies have no far range since the enemy split) |
+| `SHADOW_FAR_WORLD_RNG=global` | measurement: no randomness isolation at all, Far World on only |
 
 `tools/far_world/rule_check.py <off-trace> <on-trace>` is the rule check (below). The flag lives in
 `far_world/far_world.h` (`gekko::far_world::g_enabled`, header-only so the lifted renderer can read it); the CLI only

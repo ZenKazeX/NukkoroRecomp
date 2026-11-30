@@ -1,31 +1,33 @@
 #pragma once
 
-// Far World W-B: real far entities (docs/far-world/ARCHITECTURE.md 2.2, WB_NOTES.md).
+// Far World entity range: world residency vs gameplay activation (docs/far-world/ENEMY_SPLIT.md, ARCHITECTURE.md 2.2,
+// WB_NOTES.md).
 //
-// With Far World on, every eligible layout entry is spawned as the REAL entity - the game's own factory, constructor,
-// task, model and animation, one entity per entry - as soon as the camera is within the entry's FAR range, and it
-// leaves at the far range plus a margin. The original range test keeps running for each such entity, every frame, in
-// the layout manager's pass: the first frame it would have spawned the entry sets `orig_seen`. Until then the
-// entity's gameplay couplings are held (enemies: registry registration and id, lock-on / damage registration, the
-// search-cylinder test); at `orig_seen` the held registrations are made. The spawn fade-in (enemy alpha +0xEC, the ART
-// GADGET holder fade) is not run for an entity spawned by the far range.
+// The split (user, 2026-11-30): what loads and renders far is the WORLD - stage geometry and collision (world_cache /
+// world_collision / landstream, which never ask this module anything) and the non-enemy layout objects proven safe to
+// live far. Enemies and everything that spawns, carries or triggers them keep the ORIGINAL game's spawn and activation:
+// the original range, the original pass, the original order, no far life at all.
 //
-// Which entries (eligible, class by class, from the evidence in WB_NOTES.md):
-//  * props (far range = props_scale x the authored range): ART GADGET, ART GADGET ZONE, ART WORK, ART WORK ZONE,
-//    STICK, JUMP_BOARD, DASHPANEL, SPRING, HINTRING, SAVEPOINT - classes whose constructors register nothing with the
-//    target list, draw no random number and request no resource (bl-reachability census), and which act only on
-//    contact;
-//  * enemies (far range = enemies_scale x the authored range): BK_SOLDIER and GUN_SOLDIER entries whose AppearType
-//    (misc word 9) is not OFFSETPOS (4) or WARP (5) - appear-gated entries keep their authored range.
-// Sound (docs/distance-streaming/sound-fix/README.md): until orig_seen a far entity makes no sound-effect request -
-// the original game has no such entity. Its PlaySimple / PlayFlags / Play3D requests are held (se_manager's
-// far_request_filter): found by the request's owner word (a gadget object: its slot at +0x28 holds it as the live
-// object at +0x0C; an enemy core) or, without one, by the enemy extents of the guest call chain.
-// Everything else keeps its authored range (local effect volumes, larva nests, containers, vehicles, generators,
-// SET_CHARACTOR, ShootingGame, bosses, rings - their target-list registration -, flyers - their appear gate is not
-// decoded yet -, all classes not listed above).
+// With Far World on, a layout entry of an eligible class (far_class() below) is spawned as the REAL object - the game's
+// own factory, constructor, task, model and collision, one object per entry - as soon as the camera is within its FAR
+// range (props_scale x the authored range), and it leaves at the far range plus a margin. The original range test keeps
+// running for each such object, every frame, in the layout manager's pass: the first frame it would have spawned the
+// entry sets `orig_seen`. Until then its sound-effect requests are held (the original has no such object), its spawn
+// fade-in starts at full alpha, and any random draw of its constructor comes from its own keyed stream.
+//
+// Eligible (from the evidence in ENEMY_SPLIT.md; every other class keeps its authored range, as in the original):
+//  * (a) world content, render and collision only: ART WORK, ART WORK ZONE;
+//  * (b) gadgets whose far life is gameplay-neutral: ART GADGET, ART GADGET ZONE, STICK, JUMP_BOARD, DASHPANEL,
+//    SAVEPOINT - no target-list registration, no random draw and no resource request at construction, act only on
+//    contact or when hit.
+// Never extended: (c) enemies and every class coupled to them (enemy cores, BK_LARVA nests, SET GENERATOR, bosses,
+// turrets and gunships, vehicles, alarm cameras, combat triggers ...), (d) local effect volumes (PARTICLE, sound and
+// light volumes, collision triggers), and every class not proven neutral (SPRING and HINTRING register target-list
+// entries at construction; RING, containers, ...).
 //
 // Off: install() installs nothing (or, with SHADOW_FAR_WORLD_TRACE, read-only observers that decline every call).
+
+#include <string_view>
 
 #include "gekko/types.h"
 
@@ -38,12 +40,23 @@ class NativeSetManager;
 namespace gekko::far_world {
 
 struct Config {
-    float props_scale = 8.0f;     // far range of the props family, in multiples of the authored range
-    float enemies_scale = 4.0f;   // far range of the enemy family
+    float props_scale = 8.0f;     // far range of the eligible classes, in multiples of the authored range
     float leave_margin = 0.1f;    // leave at far range * (1 + margin) + 50 (the original's own margin)
 };
 void set_config(const Config& config) noexcept;
 const Config& config() noexcept;
+
+// The class categories of ENEMY_SPLIT.md, by the factory row's name (the layout factory table 0x8052C1A0).
+enum class Category : u8 {
+    Original = 0,   // not proven neutral: the authored range (also every name not listed)
+    World,          // (a) render / collision only: loads far
+    Gadget,         // (b) non-enemy gadget, gameplay-neutral far: loads far
+    EnemyCoupled,   // (c) enemies and the objects coupled to them: the original rule, never far
+    LocalVolume,    // (d) local effect / trigger volumes: their authored range
+};
+Category class_category(std::string_view name) noexcept;
+// True for the classes Far World spawns at the far range: World and Gadget.
+bool far_class(std::string_view name) noexcept;
 
 // Installs the entity range (Far World on) or, off, only the read-only trace when SHADOW_FAR_WORLD_TRACE names a
 // file. After NativeObjectRange::install and s1_core::install.
@@ -53,22 +66,11 @@ void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set = nullptr
 
 struct Stats {
     u64 far_spawns = 0;           // spawns admitted by the far range only
-    u64 near_spawns = 0;          // spawns the original range admitted
+    u64 near_spawns = 0;          // spawns the original range admitted (every enemy spawn is one)
     u64 orig_seen = 0;            // far lives that reached the original spawn condition
     u64 far_leaves = 0;           // leave tests answered "out" by the far range
-    u64 ungrounded_leaves = 0;    // ... of them because the enemy's landscape block was no longer resident
-    u64 registry_deferred = 0;    // enemy registry registrations held until orig_seen
-    u64 registry_made = 0;        // ... and made at orig_seen
-    u64 start_deferred = 0;       // lock-on / damage registrations (0x801A9088) held until orig_seen
-    u64 start_made = 0;
-    u64 start_left_to_startup = 0;  // rule R3: orig_seen while the start-up was still in state 3 (appear gate):
-                                    // only the cylinder hold released, its own 3 -> 4 registers
-    u64 start_repeats = 0;          // a second 0x801A9088 for the same far life, not run (R3 guard; must stay 0)
-    u64 cylinder_blocked = 0;     // search-cylinder tests answered "outside" before orig_seen
-    u64 fades_skipped = 0;        // spawn fade-ins not run (holder fade start, enemy alpha)
-    u64 gated_events_before_orig = 0;  // death / group notifications of a far life before orig_seen (must stay 0)
-    u64 unregistered_id_lookups = 0;   // registry lookups of the held id (must stay 0)
-    u64 sounds_held = 0;               // sound-effect requests of a far life before orig_seen, held (sound fix)
+    u64 fades_skipped = 0;        // spawn fade-ins started at full alpha (far ART GADGET holders)
+    u64 sounds_held = 0;          // sound-effect requests of a far life before orig_seen, held (sound fix, B13)
 };
 const Stats& stats() noexcept;
 
