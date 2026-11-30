@@ -973,7 +973,7 @@ public:
     // a search over 100,000 odd multipliers on the benchmark's hook set (12 shared slots, 48 calls in 138 M). Exactness never depends on it: a shared slot still takes the exact path. In the generated
     // thunks the address is a literal, so the index is computed at compile time and costs nothing there.
     // 2026-11-30 (ds-fix-hle, docs/distance-streaming/hle-filter): with the distance/streaming and stage-exit hooks
-    // (1290, 1308 with --far-world) the old constant put about 2.6 % of all guest calls into shared slots.
+    // (1290, 1308 with --far-world) the old constant put 2.0-2.3 % of all guest calls into shared slots.
     // kHleSlotMul is now the best of 10^9 candidates by the calls that land in a shared slot, hooked or not, measured
     // per function on the Westopolis / Final Haunt tapes, Far World OFF and ON (hle_slot_search.cpp): about 0.15 %.
     // The table layout is unchanged; a 16384-slot table measured slower on Final Haunt and was dropped.
