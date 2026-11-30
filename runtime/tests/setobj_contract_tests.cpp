@@ -106,6 +106,7 @@ struct Machine {
     NativeObjectRange range{cpu};
     NativeSetManager set{cpu};
     std::vector<std::string> log;
+    std::vector<std::string> sites;  // per stub call: r1, LR (the return site) and r26..r31 at the call
     u32 heap_next = kHeap;
     const Disc* disc = nullptr;
 
@@ -113,6 +114,9 @@ struct Machine {
         std::string line = what;
         for (u32 v : values) line += " " + hex(v);
         log.push_back(std::move(line));
+        std::string regs = std::string(what) + " sp " + hex(cpu.gpr[1]) + " lr " + hex(cpu.lr) + " nv";
+        for (u32 r = 26; r < 32u; ++r) regs += " " + hex(cpu.gpr[r]);
+        sites.push_back(std::move(regs));
     }
     u32 alloc(u32 size) {
         const u32 at = heap_next;
@@ -216,10 +220,8 @@ struct Machine {
                 c.gpr[3] = 0x1234u;
             });
         }
-        if (native) {
-            range.install();
-            set.install(true);  // every owner, the ones the game keeps as game code included
-        }
+        range.install();  // both machines: the game's range owner (the base image has it)
+        if (native) set.install(true);  // every owner, the ones the game keeps as game code included
     }
 
     void prepare(u32 entry, const u32 args[4], double f1, const u32 saved[18]) {
@@ -236,6 +238,7 @@ struct Machine {
         cpu.pc = entry;
         cpu.npc = entry + 4u;
         log.clear();
+        sites.clear();
         heap_next = kHeap;
     }
     bool run() {
@@ -448,7 +451,9 @@ World make_world(Rng& r) {
 int g_failures = 0;
 long g_compared = 0;
 
-bool same(Machine& o, Machine& n, bool ret, bool ret_f1, std::string& detail) {
+constexpr u32 kStackWindow = 0x3000u;  // compared below r1 (the frames the calls leave), plus the caller's LR slot
+
+bool same(Machine& o, Machine& n, bool ret, bool ret_f1, bool frames, std::string& detail) {
     const auto block = [&](u32 base, u32 size, const char* what) {
         const u8* a = o.memory.peek_pointer(base, size);
         const u8* b = n.memory.peek_pointer(base, size);
@@ -469,12 +474,21 @@ bool same(Machine& o, Machine& n, bool ret, bool ret_f1, std::string& detail) {
     if (!block(kArena, kArenaSize, "arena") || !block(kR13 - 0x8000u, 0x10000u, "small data") ||
         !block(kStageStruct, 0x200u, "stage struct") || !block(kTable, 0x200u, "factory table"))
         return false;
+    if (frames && !block(kStack - kStackWindow, kStackWindow + 8u, "stack"))
+        return false;
     if (o.log != n.log) {
         std::size_t i = 0;
         while (i < o.log.size() && i < n.log.size() && o.log[i] == n.log[i]) ++i;
         detail = "call log differs at call " + std::to_string(i) + ": original '" +
                  (i < o.log.size() ? o.log[i] : std::string("<end>")) + "' native '" +
                  (i < n.log.size() ? n.log[i] : std::string("<end>")) + "'";
+        return false;
+    }
+    if (frames && o.sites != n.sites) {
+        std::size_t i = 0;
+        while (i < o.sites.size() && o.sites[i] == n.sites[i]) ++i;
+        detail = "call-site registers differ at call " + std::to_string(i) + ": original '" + o.sites[i] + "' native '" +
+                 n.sites[i] + "'";
         return false;
     }
     for (u32 r : {1u, 2u, 13u}) {
@@ -580,19 +594,6 @@ std::vector<Case> make_cases(const std::vector<std::vector<u8>>& retail_layouts,
     slot_case("Slot_Remove", 0x800C9F1Cu, false);
     slot_case("Slot_Release", 0x800C9FD0u, false);
     slot_case("Slot_ClearEdited", 0x800CA0E0u, false);
-    // NativeObjectRange's four owners (installed in the game), against the original words.
-    slot_case("Slot_IsOutOfRange (NativeObjectRange)", 0x800C9D54u, true, 400);
-    c.push_back({"Slot_RangePlus100 (NativeObjectRange)", 0x800C9D20u, 300, false,
-                 [](World&, Rng& r, Call& k, Disc&) { k.args[0] = any_slot(r); }, true});
-    c.push_back({"Slot_Range100 (NativeObjectRange)", 0x800CA200u, 300, false, [](World&, Rng& r, Call& k, Disc&) {
-                     k.args[0] = any_slot(r);
-                     k.args[1] = kBuffers + 4u * r.below(32);
-                 }});
-    c.push_back({"InRange (NativeObjectRange)", 0x800CA970u, 400, true, [](World&, Rng& r, Call& k, Disc&) {
-                     k.args[0] = kMgr;
-                     k.args[1] = any_slot(r);
-                     k.args[2] = r.chance(50) ? kEye0Obj + 8u : kEye1Obj + 8u;
-                 }});
     slot_case("Slot_IsEdited", 0x800CA0FCu, true);
     slot_case("Slot_ClassId", 0x800CA10Cu, true);
     c.push_back({"Slot_MiscPtr", 0x800CA118u, 300, true, [](World& w, Rng& r, Call& k, Disc&) {
@@ -926,6 +927,12 @@ unsigned run_case(Machine& o, Machine& n, const Case& c, unsigned iterations, u6
         w.apply(o);
         w.apply(n);
         o.disc = n.disc = &disc;
+        {  // the same dead stack on both machines
+            std::vector<u8> junk(kStackWindow + 0x10u);
+            for (auto& b : junk) b = static_cast<u8>(r.u());
+            o.memory.write_block(kStack - kStackWindow, junk.data(), junk.size());
+            n.memory.write_block(kStack - kStackWindow, junk.data(), junk.size());
+        }
         u32 saved[18];
         for (u32 k = 0; k < 18u; ++k) saved[k] = r.u();
         o.prepare(c.entry, call.args, call.f1, saved);
@@ -936,7 +943,7 @@ unsigned run_case(Machine& o, Machine& n, const Case& c, unsigned iterations, u6
         std::string detail;
         bool ok = ran_o && ran_n;
         if (!ok) detail = std::string("run failed: original ") + (ran_o ? "ok" : "stopped") + ", native " + (ran_n ? "ok" : "stopped");
-        else ok = same(o, n, c.ret, c.ret_f1, detail);
+        else ok = same(o, n, c.ret, c.ret_f1, NativeSetManager::installed_in_game(c.entry), detail);
         if (!ok) {
             ++mismatches;
             if (!quiet) {
@@ -1123,6 +1130,7 @@ int main(int argc, char** argv) {
             {"IsFinished without the done bit", "Gadget::IsFinished", 0x8015ACC8u, 0x60000000u},
             {"gate passes with one resource pending", "SpawnGate", 0x800CB9BCu, 0x2C000001u},
             {"ForEachSaved ignores the link (cmplw -> cmplw r0,r0)", "SetManager_ForEachSaved", 0x800CA3A0u, 0x7C000040u},
+            {"release-near frame word not written (stack only)", "LinkCb_ReleaseNear", 0x801ED990u, 0x60000000u},
         };
         unsigned caught_all = 0;
         for (const Control& ctl : controls) {

@@ -9,8 +9,23 @@
 
 namespace gekko {
 
-bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
-                u64 step_bound) {
+namespace {
+bool guest_call_impl(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result, u64 step_bound,
+                     bool build_frame);
+}  // namespace
+
+bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result, u64 step_bound) {
+    return guest_call_impl(c, target, link, args, result, step_bound, true);
+}
+
+bool guest_call_in_frame(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
+                         u64 step_bound) {
+    return guest_call_impl(c, target, link, args, result, step_bound, false);
+}
+
+namespace {
+bool guest_call_impl(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result, u64 step_bound,
+                     bool build_frame) {
     if (args.size() > 8) {
         c.request_stop(StopReason::ExecutionFault, "guest_call: more than eight register arguments");
         return false;
@@ -26,9 +41,11 @@ bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u
     for (u32 a : args) c.gpr[arg_register++] = a;
     // A frame for the callee to save its link register into (r1 + 4 of the frame it was called from); 16 bytes keep the
     // stack aligned and the back chain a valid word.
-    const u32 frame = (saved_r1 - 0x10u) & ~0xFu;
-    c.mem_write32(frame, saved_r1);
-    c.gpr[1] = frame;
+    if (build_frame) {
+        const u32 frame = (saved_r1 - 0x10u) & ~0xFu;
+        c.mem_write32(frame, saved_r1);
+        c.gpr[1] = frame;
+    }
     c.gpr[12] = target;
     c.ctr = target;
     c.lr = link;
@@ -95,6 +112,8 @@ bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u
     c.npc = saved_npc;
     return true;
 }
+
+}  // namespace
 
 void guest_continue(Cpu& c, u32 entry, u32 return_pc, u32 return_sp) {
 #if defined(SHADOW_CPU_REFERENCE_BUILD)

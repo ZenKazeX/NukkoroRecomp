@@ -81,4 +81,12 @@ void guest_continue(Cpu& c, u32 entry, u32 return_pc, u32 return_sp);
 bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
                 u64 step_bound = kGuestCallStepBound);
 
+// guest_call without the frame: the callee runs with r1 as the caller left it, for an owner that has built the
+// original's own frame (stwu, the saved registers) and has set the non-volatile registers to the original's values at
+// that call, so the callee's frames, saved registers and stack temporaries land where and as the original's do
+// (docs/MEMORY_ALLOCATORS.md "Stack frames are observable"). On true r1, r2, r13, r14..r31, LR, CTR, CR and pc are
+// restored as guest_call restores them.
+bool guest_call_in_frame(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
+                         u64 step_bound = kGuestCallStepBound);
+
 }  // namespace gekko
