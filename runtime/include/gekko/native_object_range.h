@@ -96,6 +96,9 @@ public:
     // (NativeSetManager's pass): r3.. hold the arguments, LR the return site the caller passes (the spawn bookkeeping
     // keys on it); the result is left in r3 (f1 for the radius), exactly as the installed handler leaves it.
     void serve_in_range(Cpu& c) { in_range(c); }
+    // True when a listener or a Far World policy takes part in the range tests (their answers or bookkeeping then
+    // depend on each call, so a caller must make every call).
+    bool observed() const noexcept { return listener_ != nullptr || far_ != nullptr; }
     void serve_out_of_range(Cpu& c) { out_of_range(c); }
 
     // The original arithmetic, exposed for the tests.

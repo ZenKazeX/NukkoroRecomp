@@ -345,20 +345,20 @@ struct X {
     }
 };
 
-// The original function's own frame: stwu r1, -size(r1); mflr r0; stw r0, size + 4(r1). On leaving, r1, LR, the
-// non-volatile registers and f31 are as at entry (the original's epilogue: lmw / lfd / mtlr / addi r1).
+// The original function's own frame: stwu r1, -size(r1); mflr r0; stw r0, size + 4(r1). On leaving, r1 and LR are
+// as at entry, and so are the registers the original saves (its stmw / stw set, and f31 where it saves it) - the only
+// ones it changes, and the only ones the owner changes (X::nv), by the same rule.
 class Frame {
 public:
-    Frame(X& x, u32 size) : x_(x), sp0_(x.c.gpr[1]), lr_(x.c.lr), f31_(x.c.fpr[31]) {
-        std::memcpy(saved_, &x.c.gpr[14], sizeof saved_);
+    Frame(X& x, u32 size) : x_(x), sp0_(x.c.gpr[1]), lr_(x.c.lr) {
         sp_ = sp0_ - size;
         x_.w32(sp_, sp0_);
         x_.w32(sp0_ + 4u, lr_);
         x_.c.gpr[1] = sp_;
     }
     ~Frame() {
-        std::memcpy(&x_.c.gpr[14], saved_, sizeof saved_);
-        x_.c.fpr[31] = f31_;
+        for (u32 r = first_; r <= 31u; ++r) x_.c.gpr[r] = saved_[r - 14u];
+        if (f31_saved_) x_.c.fpr[31] = f31_;
         x_.c.lr = lr_;
         x_.c.gpr[1] = sp0_;
     }
@@ -367,21 +367,33 @@ public:
     u32 sp() const { return sp_; }
     // stmw rFirst, offset(r1): the registers as the caller left them.
     void stmw(u32 first, u32 offset) {
-        for (u32 r = first; r <= 31u; ++r) x_.w32(sp_ + offset + 4u * (r - first), saved_[r - 14u]);
+        for (u32 r = first; r <= 31u; ++r) {
+            saved_[r - 14u] = x_.c.gpr[r];
+            x_.w32(sp_ + offset + 4u * (r - first), saved_[r - 14u]);
+        }
+        first_ = first;
     }
-    void stw(u32 reg, u32 offset) { x_.w32(sp_ + offset, saved_[reg - 14u]); }
+    void stw(u32 reg, u32 offset) {  // stw r31, offset(r1) (the only single save the originals here make)
+        saved_[reg - 14u] = x_.c.gpr[reg];
+        x_.w32(sp_ + offset, saved_[reg - 14u]);
+        first_ = reg;
+    }
     // stfd f31, offset(r1): the caller's f31 (ps0) as a double.
     void stfd31(u32 offset) {
+        f31_ = x_.c.fpr[31];
+        f31_saved_ = true;
         x_.w32(sp_ + offset, static_cast<u32>(f31_.bits[0] >> 32));
         x_.w32(sp_ + offset + 4u, static_cast<u32>(f31_.bits[0]));
     }
-    // fmr f31, f1 (the original keeps f1 there across its calls).
+    // fmr f31, f1 (the original keeps f1 there across its calls; f31 was saved by stfd31).
     void keep_f1_in_f31() { x_.c.fpr[31].bits[0] = x_.c.fpr[1].bits[0]; }
 
 private:
     X& x_;
     u32 sp0_, lr_, sp_ = 0;
-    FpReg f31_;
+    u32 first_ = 32u;
+    bool f31_saved_ = false;
+    FpReg f31_{};
     u32 saved_[18];
 };
 
@@ -681,6 +693,35 @@ bool try_spawn(X& x, u32 manager, u32 slot, u32 point) {
     return true;
 }
 
+// The decision of a TrySpawn call that cannot spawn, without the call: flags 0x2 / 0x20000, or InRange's answer (the
+// arithmetic of NativeObjectRange::in_range; only when nothing observes the range tests). Returns true when the call
+// could spawn (the full try_spawn must run).
+bool try_spawn_could_spawn(X& x, u32 slot, u32 point) {
+    const u32 e = x.r32(slot);
+    const u32 flags = x.r32(e + kEntryFlags);
+    if ((flags & kLive) != 0u || (flags & kHeld) != 0u) return false;
+    return setobj::spawn_in_range(flags, read_vec(x, e), read_vec(x, point), x.r8(e + kEntryRange));
+}
+
+// The frame words a TrySpawn call leaves (its prologue: back chain, LR in the pass's frame, r29..r31 = the pass's index,
+// entry, slot). Every TrySpawn call of a pass writes the same five words, so only the last call's values remain and
+// a call that spawns writes them itself: the pass writes them once, for the last call that did not spawn (as the
+// s1/core scan does for its quiet frames).
+struct TryFrame {
+    bool pending = false;
+    u32 link = 0, index = 0, entry = 0, slot = 0;
+    void flush(X& x) {
+        if (!pending) return;
+        const u32 sp = x.c.gpr[1], frame = sp - 0x20u;
+        x.w32(frame, sp);
+        x.w32(sp + 4u, link);
+        x.w32(frame + 0x14u, index);
+        x.w32(frame + 0x18u, entry);
+        x.w32(frame + 0x1Cu, slot);
+        pending = false;
+    }
+};
+
 // 0x800CAC08 (one eye: frame 0x20, r27..r31 at +0xC: r27 manager, r28 point, r29 index, r30 entry, r31 slot) and
 // 0x800CAA2C (two eyes: r26..r31 at +8: r26 manager, r27 eye 0, r28 eye 1, r29 index, r30 entry, r31 slot).
 void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
@@ -702,6 +743,10 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
     ++x.m.mutable_stats().passes;
     u32 slot = x.r32(manager + kMgrSlots);
     x.w32(manager + kMgrLive, 0u);
+    // Non-spawning TrySpawn calls decided inline when nothing observes the range tests (Far World off, no trace).
+    NativeObjectRange* const range = x.m.object_range();
+    const bool quick = range != nullptr && !range->observed();
+    TryFrame last_try;
     for (u32 i = 0; i < kSlotCount; ++i, slot += kSlotBytes) {
         x.nv(29, i);
         x.nv(31, slot);
@@ -724,15 +769,15 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
         const u32 flags = x.r32(e + kEntryFlags);
         if ((flags & kEnabled) != 0u) {
             if (static_cast<s32>(x.r32(slot + kSlotFactory)) >= 0) {
-                if (two) {
-                    x.link(kLink800CABCC);
-                    if (!try_spawn(x, manager, slot, eyes[0])) {
-                        x.link(kLink800CABE4);
-                        try_spawn(x, manager, slot, eyes[1]);
+                const u32 links[2] = {two ? kLink800CABCC : kLink800CAD8C, kLink800CABE4};
+                for (u32 k = 0; k < eye_count; ++k) {
+                    if (quick && !try_spawn_could_spawn(x, slot, eyes[k])) {
+                        last_try = {true, links[k], i, e, slot};
+                        continue;  // two eyes: the original tries eye 1 after a refusal
                     }
-                } else {
-                    x.link(kLink800CAD8C);
-                    try_spawn(x, manager, slot, eyes[0]);
+                    last_try.pending = false;  // this call writes the frame words itself
+                    x.link(links[k]);
+                    if (try_spawn(x, manager, slot, eyes[k])) break;
                 }
             }
             continue;
@@ -757,12 +802,17 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
             continue;
         }
         if ((flags & kRespawnWhenOut) != 0u) {
-            if ((x.range_call(kInRange, two ? kLink800CAB80 : kLink800CAD58, {manager, slot, eyes[0]}) & 0xFFu) != 0u) continue;
-            if (two && (x.range_call(kInRange, kLink800CAB98, {manager, slot, eyes[1]}) & 0xFFu) != 0u) continue;
+            const auto in_range = [&](u32 k, u32 site) {
+                if (quick) return setobj::spawn_in_range(flags, read_vec(x, e), read_vec(x, eyes[k]), x.r8(e + kEntryRange));
+                return (x.range_call(kInRange, site, {manager, slot, eyes[k]}) & 0xFFu) != 0u;
+            };
+            if (in_range(0u, two ? kLink800CAB80 : kLink800CAD58)) continue;
+            if (two && in_range(1u, kLink800CAB98)) continue;
             x.or32(e + kEntryFlags, kRespawnArmed);
             ++x.m.mutable_stats().arms;
         }
     }
+    last_try.flush(x);
     if (policy != nullptr) policy->extended_pass(manager, std::span<const u32>(eyes, eye_count));
 }
 
