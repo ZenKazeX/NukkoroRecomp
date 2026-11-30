@@ -85,6 +85,8 @@ constexpr u32 kEntryMiscSize = 0x24u;
 constexpr u32 kEntryMisc = 0x28u;
 constexpr u32 kFlagEnabled = 0x1u, kFlagLive = 0x2u, kFlagRunsRestricted = 0x8000u, kFlagHeld = 0x20000u;
 constexpr u32 kFlagAlwaysInRange = 0x80800u;
+constexpr u32 kFlagNeverOutOfRange = 0x800u;   // out-of-range test 0x800C9D54 answers "in" (gekko/native_object_range.cpp)
+constexpr u32 kSdaLeaveMargin = 0x3270u;      // r13 + 0x3270: f32 50, the out-of-range margin (0x800CA324)
 
 // An enemy's core (constructor 0x8018F80C) and its parts.
 constexpr u32 kCoreStatus = 0x4u;
@@ -377,8 +379,11 @@ public:
                      static_cast<unsigned long long>(g_stats.fades_skipped),
                      static_cast<unsigned long long>(g_stats.gated_events_before_orig),
                      static_cast<unsigned long long>(g_stats.unregistered_id_lookups));
-        std::fprintf(stderr, "far world sound: %llu requests of far lives before orig_seen held\n",
-                     static_cast<unsigned long long>(g_stats.sounds_held));
+        std::fprintf(stderr,
+                     "far world sound: %llu requests of far lives before orig_seen held, %llu of lives kept past the "
+                     "original's release held\n",
+                     static_cast<unsigned long long>(g_stats.sounds_held),
+                     static_cast<unsigned long long>(g_stats.sounds_held_beyond));
         const rng::Stats& r = rng::stats();
         std::fprintf(stderr,
                      "far world random: global %llu, effects %llu, shake %llu, rain %llu, entity far %llu, entity near "
@@ -696,7 +701,7 @@ private:
     // decides first: a gadget object (bound to its slot) or an enemy core. A request without such an owner is
     // attributed by the enemy extents of the call chain, as the randomness classifier does.
     bool sound_held(Cpu& c) {
-        if (manager_ == 0u || far_live_.empty()) return false;
+        if (manager_ == 0u) return false;
         // The gadget base update's motion-event sounds (PlayFlags at 0x800E5504 / 0x800E5600, owner 0) are asked
         // with the object in r31 (0x800E5298 mr r31,r3).
         const bool base_update = c.lr >= kGadgetUpdate && c.lr < kGadgetUpdateEnd;
@@ -720,9 +725,39 @@ private:
         }
         if (index < 0) return false;
         const Life& l = lives_[index];
-        if (!l.live || !l.far || l.orig_seen) return false;
-        ++g_stats.sounds_held;
-        return true;
+        if (!l.live) return false;
+        if (l.far && !l.orig_seen) {
+            ++g_stats.sounds_held;
+            return true;
+        }
+        if (beyond_original(c, index)) {
+            ++g_stats.sounds_held_beyond;
+            return true;
+        }
+        return false;
+    }
+
+    // An entity Far World keeps alive past the original's release: an eligible entry (the far leave test replaces
+    // the original's, near and far spawns alike) whose original out-of-range test 0x800C9D54 would answer "out" now
+    // (no player within 100 x range + the 50 margin; never for an entry flagged never-out-of-range). The original has
+    // released it, so it makes no request either. Without this, the looping emitters (priority 2) of the props kept
+    // alive behind the player pile up - in Sky Troops the ART GADGET / STICK 0x1024 and ART WORK 0x733D loops, a burst
+    // of them from Eggman's arrival on - until the 32 normal channels are all held by loops and every priority-1
+    // one-shot finds no channel (the allocator 0x801D5A18 steals only lower or equal priority).
+    bool beyond_original(Cpu& c, int index) {
+        const u32 slot = c.mem_read32(manager_ + kManagerSlots) + static_cast<u32>(index) * kSlotSize;
+        const u32 entry = c.mem_read32(slot);
+        if (!guest_pointer(entry)) return false;
+        if ((c.mem_read32(entry + kEntryFlags) & kFlagNeverOutOfRange) != 0u) return false;
+        const Family family = family_of(c, slot, entry);
+        if (family != Family::Prop && family != Family::Enemy) return false;
+        float position[3];
+        read_vec(c, entry, position);
+        const float margin = word_float(c.mem_read32(c.gpr[13] + kSdaLeaveMargin));
+        const float radius = NativeObjectRange::out_of_range_radius(c.mem_read8(entry + kEntryRange), margin);
+        bool out = false;
+        std::string error;
+        return NativeObjectRange::every_player_outside(c, position, radius * radius, out, error) && out;
     }
 
     int slot_of_core(u32 core) const {

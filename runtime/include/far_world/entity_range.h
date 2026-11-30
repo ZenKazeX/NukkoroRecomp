@@ -20,7 +20,8 @@
 // Sound (docs/distance-streaming/sound-fix/README.md): until orig_seen a far entity makes no sound-effect request -
 // the original game has no such entity. Its PlaySimple / PlayFlags / Play3D requests are held (se_manager's
 // far_request_filter): found by the request's owner word (a gadget object: its slot at +0x28 holds it as the live
-// object at +0x0C; an enemy core) or, without one, by the enemy extents of the guest call chain.
+// object at +0x0C; an enemy core) or, without one, by the enemy extents of the guest call chain. The same holds for an
+// eligible entity alive while the original's out-of-range test would have released it (behind the player).
 // Everything else keeps its authored range (local effect volumes, larva nests, containers, vehicles, generators,
 // SET_CHARACTOR, ShootingGame, bosses, rings - their target-list registration -, flyers - their appear gate is not
 // decoded yet -, all classes not listed above).
@@ -69,6 +70,7 @@ struct Stats {
     u64 gated_events_before_orig = 0;  // death / group notifications of a far life before orig_seen (must stay 0)
     u64 unregistered_id_lookups = 0;   // registry lookups of the held id (must stay 0)
     u64 sounds_held = 0;               // sound-effect requests of a far life before orig_seen, held (sound fix)
+    u64 sounds_held_beyond = 0;        // ... of an eligible life the original would have released (out of range)
 };
 const Stats& stats() noexcept;
 
