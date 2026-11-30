@@ -171,3 +171,150 @@ start-up and set-task extents needed the removed enemy hooks (`cur_startup_core_
 `slot_of_core`). A merge with a ds-fix-sound change to `sound_held` keeps that change and drops the enemy cases.
 B13 is simpler now: a far life is always a gadget object, so the owner word decides every request a far life can make
 except one made inside its own constructor. `native_se_manager.*` is not touched.
+
+## 5. Results (exe `.build\split1\ShadowTheHedgehog.exe`, md5 0d92d927, commit 9d88280)
+
+Release preset, built through the coordinator. Every run uses `SHADOW_RETAIL_SHOE_JETS=1`. Logs are in
+`.build\split-scratch\` (`gate_split1.log`, `far_split1_*.log`, `meas_*.log`, `ab_split1_westopolis.log`); the
+traces, behaviour traces and state reports are in `.build\split-scratch\meas\keep\`.
+
+### Far World OFF: the gate, 12 / 12 bit for bit
+
+`wt-fix-shoes\tools\native\gate.ps1`: **PASS, 12 of 12**, dead stack included:
+- Westopolis state `6d9d956eec70`, audio `c64ee7883f980f73`, behaviour `1c58e3df08dd` (behaviour_diff --exact
+  PASS), 10 screenshots `5ff173d70e8e`;
+- Final Haunt state `46e94ea3142c`, audio `fa2abc800651039e`.
+
+The OFF measurement runs, with the trace observers and the behaviour trace on, give the same state hashes
+(`6d9d956eec70`, `46e94ea3142c`): the trace-only observers stay read-only.
+
+### Far World ON: new references
+
+| | step 11 (85d5c0d6) | split1 (0d92d927) |
+|---|---|---|
+| Westopolis state (with the 10 screenshots) | ee8af097ae62 | **2b6cadb480f1** (twice: determinism; the 10 PNGs byte-identical too) |
+| Final Haunt state (with the 10 screenshots) | 7ff58c2bb33f | **692c944dfe71** |
+| Westopolis CPU (one run, not a timing) | 44.6 s | 40.0 s / 34.3 s |
+| far / near spawns, Westopolis | 530 / 272 | 1209 / 544 (the route differs after the camera divergence: more of the tape is replayed after a death) |
+
+Screenshots: `.build\farworld\png-wp-split1\`, `png-fh-split1\` against `H:\NukkoroGit-ds-int\.build\farworld\png-wp-int11\`
+and `png-fh-int11\`:
+- Westopolis frame 1000 and Final Haunt frames 1200 / 2400 / 3000 / 3600 are byte-identical to step 11.
+- The other frames show the same far landscape and the same far props: the street lamp, traffic light, tree, signs,
+  barriers, hint ring and the bus shelter at full opacity in Westopolis 2500.
+- What changed is the enemies (positions, poses, effects) and, after the routes part, the camera.
+- No far enemy is visible early any more. In Westopolis 2500 the soldiers at the barrier stand inside their
+  authored range, as in the OFF shot of the same frame (`.build\gate\split1\shots\png\f-2500.png`).
+
+### ON against OFF (`tools/far_world/split_check.py`, behaviour_diff)
+
+The same tape OFF (new exe, trace observers) against ON:
+- step 11 ON;
+- split1 ON (default);
+- split1 ON with `SHADOW_FAR_WORLD_RNG=global` (no randomness isolation).
+
+Passes are layout passes (18,862 on Westopolis, 7,069 on Final Haunt).
+
+| Westopolis | step 11 | split1 | split1, RNG global |
+|---|---|---|---|
+| E1 far lives of enemy-coupled classes | 16 (14 GUN_SOLDIER, 2 BK_SOLDIER) | **0** | **0** |
+| E2 enemy spawns, pass for pass, before the camera divergence | differ (index 3) | **equal (15 / 15)** | **equal (17 / 17)** |
+| E3 enemy lives across an original despawn (whole run, approximate) | 10 | **0** | **0** |
+| enemy registry sequence before the divergence | differs (16 / 11, held ids) | **equal (17 / 17)** | **equal (22 / 22)** |
+| death / group notifications before the divergence | equal (2) | equal (2) | equal (3) |
+| camera identical until pass | 3019 | 3559 | 4584 |
+| global random generator digest identical until pass | (no digest) | 1 | 1 |
+| behaviour trace (player, camera, counters, mission), first difference beyond epsilon | row 1036 (camera), counters from row 950 | row 1216 (camera), rings from row 1053 | rings +1 from row 1056, camera / player within 0.017 units (110 rows from row 1557); counters, gauges, lives, checkpoints equal over the whole tape |
+
+| Final Haunt | step 11 | split1 | split1, RNG global |
+|---|---|---|---|
+| E1 | 3 BK_SOLDIER | **0** | **0** |
+| E2 | differ (index 38) | **equal (42 / 42)** | **equal (42 / 42)** |
+| registry before the divergence | differs (62 / 33) | **equal (48 / 48)** | **equal (48 / 48)** |
+| camera identical until pass | 7069 (whole tape) | 5295 | 5295 |
+| global random digest identical until pass | - | 98 | 1 |
+| behaviour, first difference | ring pickup +1.4 ms at 2.98e9 ticks | rings 4->5 instead of 4->6 at 2.79e9 ticks, camera from row 1806 | ring 6->7 missing at 2.98e9 ticks, camera from row 1806 |
+
+What still differs, and why (VERIFIED by the comparisons, the causes INFERRED where marked):
+1. **The global random sequence.** The generator's digest differs from the first layout pass in every ON variant.
+   - With isolation (default), B10 takes the effect system's per-particle draws out of the generator: 4.0 M draws on
+     Westopolis, 1.6 M on Final Haunt. The original makes those draws from the generator, so ON consumes it
+     differently at once.
+   - With `RNG=global`, the far objects' own effects (gadgets with attached effects, `gekko/native_attached_effects.h`)
+     add draws the original does not make (INFERRED: no far constructor draws, `entity far 0`, so the only far-life
+     consumer left is presentation).
+   - Everything that draws from the generator then gets other values: enemy decisions, and the ring scatter after
+     damage. Every Final Haunt difference starts at one: after the hit at 2.756e9 ticks (14 -> 4 rings), the player
+     picks up 1 of the scattered rings instead of 2 (default), or misses one later (global), and the routes part.
+   - Step 11 matched Final Haunt over the whole tape. That is chance in the same lottery: its MT differed too (B10),
+     and its enemy draws came from keyed streams.
+2. **Far collision (B7):** Westopolis with `RNG=global` gains one ring at 2.1378e9 ticks, 6 ms after an original
+   pickup. INFERRED: a ring released by or next to a far ART GADGET / STICK that the original does not have there yet.
+3. **Task counts** (`sched.*` in the behaviour trace) differ from the first frames: the far objects are tasks. This is
+   expected, not gameplay.
+4. **Heap (B8)** and memory layout: the state hashes cover memory, so ON never equals OFF's hash. Behaviour is what
+   is compared.
+
+### Speed: exclusive A/B against step 11, Westopolis x10 (Far World off)
+
+`wt-fix-shoes\tools\native\ab_tape.ps1`, A = step 11 (85d5c0d6), B = split1 (0d92d927), ABBA, 10 rounds:
+
+| | median | min | mean |
+|---|---|---|---|
+| A step 11 | 20.547 s | 20.438 s | 20.556 s |
+| B split1 | 20.531 s | 20.422 s | 20.692 s (one 22.250 s round; without it 20.519 s) |
+
+**Not slower.** The one slow B round is the same kind of outlier step 11's own A/B shows (`int11` rounds of
+22.1-22.5 s). Every state is `6d9d956eec70`.
+
+Far World ON is cheaper too (one run each, not a timing): Westopolis 44.6 s (step 11) against 40.0 / 34.3 s, with no
+enemy hooks, no cylinder test interception (39,359 per run in step 11) and no far soldiers.
+
+### Tests
+
+Built and run (`.build\split-scratch\ctest1.log`): far_world_enemy_rule_tests, far_world_sound_tests,
+far_world_backdrop_tests, native_liveness_roots, native_liveness_roots_lifted, native_liveness_roots_game. **6 / 6
+pass.**
+
+Changed because the spec changed on purpose, each with the reason:
+- `far_world_start_rule_tests` **removed**, replaced by `far_world_enemy_rule_tests`. It tested rule R3: one
+  0x801A9088 per far enemy life across the orig_seen hand-over, the cylinder hold and the R2 hand-over. Enemies have
+  no far life any more, so there is no hand-over left to test. The new test asserts the new spec:
+  - no enemy hold hook is installed;
+  - a BK_SOLDIER beyond its authored range is not spawned, and inside it is spawned as a near life;
+  - an ART GADGET still loads far, with its orig_seen at the original range;
+  - SPRING keeps its authored range;
+  - the class categories (every enemy-coupled class never far, exactly 8 far classes);
+  - Far World off installs nothing.
+- `far_world_sound_tests`: **unchanged**, passes. It uses an ART GADGET, still a far class.
+- The three liveness-roots files: regenerated (7 roots fewer, listed in section 3). No expectation was edited.
+
+## 6. Open, and the plan for the rest of "separate, rewrite, enhance"
+
+Open:
+- The global random sequence still differs from OFF (section 5, item 1). It is now the cause of nearly every
+  remaining ON / OFF gameplay difference. Enemies draw from the global generator in the original order, but the
+  sequence they draw from is shifted.
+- The door case has no recording; the root cause is VERIFIED on the tape (E3) and INFERRED for the user's play.
+- (c) entries marked INFERRED (turrets, doors, Monster) are classified from census couplings, not read one by one.
+  The runtime rule is the same for (c) and (o), so this does not change the game.
+- SPRING and HINTRING now pop in at their authored range (visible, not gameplay).
+
+Plan, in order:
+1. **Make the global random sequence equal OFF.** Replace B10's blanket isolation with an owner rule: an effect draw
+   is isolated only when its effect belongs to a far life before orig_seen. NativeAttachedEffects already sees every
+   attach entry (object +0x40, SetMatrix 0x80426EB8); record the effects attached to far lives, and classify the
+   draws of 0x80028754 by the effect being updated. The shake and rain draws then go back to the generator. Gate:
+   the `mt` digest of ON equals OFF pass for pass on both tapes. With the E2 / registry equality above, the whole
+   gameplay state should then follow OFF.
+2. **Render-only far residency for (b) and (o).** Draw far gadgets, springs, hint rings, rings, containers and so on
+   from their layout entry and model as host-side instances, with no guest object, task, collider, target entry or
+   effect until the original spawns them. That gives ON state = OFF exactly; B2, B6, B7, B8 and B13 go away, and so
+   does the guest cost of ~1,000 far tasks. This is not a stand-in: it is the original model, drawn by the native
+   renderer. The user has to confirm that this reading of "no stand-ins" is acceptable.
+3. **Far collision for the world only:** keep `WorldCollision` for host queries (camera, render), and give gadgets
+   their collider at the original spawn (follows from 2).
+4. **Per-class review of (c)-INFERRED and (o):** read each one's update for coupling, and promote proven-neutral
+   classes to render-only residency (2).
+5. **Enhance:** LOD and screen-size culling for the far instances (ARCHITECTURE 2.4), and a perf HUD line for far
+   instances.
