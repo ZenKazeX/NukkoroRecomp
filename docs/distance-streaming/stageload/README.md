@@ -69,22 +69,37 @@ the budget table.
 
 Results: see section 9.
 
-## 4. Installation: not installed (library + proofs)
+## 4. Installed
 
-Nothing of this piece is installed in the running game; `extract/native-owners*.txt` are unchanged. Blockers:
+Default ON (`SHADOW_NATIVE_STAGELOAD`, CMake; OFF builds the A/B baseline with the guest bodies). `System::start`
+installs `stageload::guest::install`; `extract/native-owners.txt` lists the owners (the "stageload:" block, which the
+OFF build filters out); `native_file_api_tests` checks the list against `stageload::guest::installed_owners()`.
 
-1. **Yielding callees.** The build reaches synchronous disc reads (ScoreData, 7 sound banks, font, setid, layouts,
-   cam.dat, light.bin, HUD files: all through 0x800450C4 / RtGCNFS, which yield per chunk, r2-04 1.4), the resource pass
-   loads archives synchronously (ONE sync open), and the dat.one request's synchronous branch opens and calls back.
-   `guest_call` refuses a callee that yields (`native_guest_call.h`, LIMIT: production faults with "did not return to its
-   link"). Installing these owners needs either the asyncio piece's native file layer (no yield) or a `guest_continue`
-   form of the owners (resume inside the original after the yield). The owners that never reach a read (stage table,
-   record, singletons, init task, restart / continue - whose subtrees read no file, RE 06 summary - setid marks) could be
-   installed alone, but:
-2. **Gate and timing not run.** The tape gate (12/12) and the A/B tape timing of an image with these owners installed
-   were not run in this session (the shared machine queue held 16 heavy jobs; this piece's budget went to the proofs).
-   The owners are per-stage / per-pass code (a few calls per frame at most), so no speed change is expected either way;
-   that is INFERRED, not measured, and the user's rule requires the measurement.
+Installed (26 functions): the stage table and record (0x80176FE8, 0x80177020, 0x80176FC8, 0x80203BC4, 0x80203C80),
+the singletons (0x800B789C, 0x80178A2C, 0x801780C8), the ResourceManager (add 0x8001299C, addDynamic 0x800128D8,
+remove 0x800127F8, update 0x80012A30, ResourceManagerTask exec 0x800122A0), TStageInitalizeTask (ctor 0x80177684,
+exec 0x80177510, blocksReady 0x801773CC), StageManager (ctor 0x80178C2C, update 0x80178A48, build 0x801783D4,
+teardown 0x801781B8, retry 0x8017837C, dat.one request 0x80177868, setTeardown 0x80178B2C, requestEnd 0x80178B38),
+RestartAction 0x802062AC and ContinueAction 0x802046BC. Not installed: the setid marks 0x800CA7F0 (proven; the setobj
+piece may own it and the integrator keeps one owner).
+
+**Resumable owners.** Four of them reach synchronous file reads, which yield (RtGCNFS reads per chunk; the ONE sync
+open; the stage font, sound banks, ScoreData, setid / layouts, cam.dat, light.bin and HUD files of the build; every
+archive of the resource pass): the build, the StageManager update that runs it, the ResourceManager update and the
+ResourceManagerTask exec. They follow the io-callers continuation pattern (`guest_owners_continuable.h`): at every
+call they hold the original's register image (r28..r31, f31) and frame, call with the original's return site as LR,
+and when the callee leaves to the dispatcher they return; the return site is an owner entry of its own ("entry:" rows,
+105 of them) that resumes the function from the registers and the frame. In the reference interpreter every such
+call leaves, so the oracle runs every resume point.
+
+**Every other owner** keeps the original's frame (back chain, LR word, saved registers stored and reloaded as
+`stmw` / `lmw`), the original's working registers at each call (callees save them into their frames, and the game
+later copies stack leftovers into heap records - the tape gate's memory digest showed it), and calls its callees with
+`guest_call_in_frame` (`gekko/native_guest_call.h`, added here): the callee runs at exactly the owner's frame. The
+game's stacks are only 8-byte aligned and plain `guest_call` rounds the callee frame to 16 bytes, which moved every
+nested frame by 8 bytes on half the calls (the second gate's digest difference). The MSL map's framed helpers (end,
+find, begin) are called, not computed, for the same reason. Return sites are written as owner + offset in the source,
+so `liveness_roots.py` roots no fragment of an owned body (the generator refuses those: `--strict-owner-extents`).
 
 ## 5. Contracts that differ on purpose
 
