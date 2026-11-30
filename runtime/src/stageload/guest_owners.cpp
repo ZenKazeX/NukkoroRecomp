@@ -365,6 +365,7 @@ std::vector<OwnedFunction> make_installed() {
     for (const Owner& o : kOwners)
         if (installed_in_game(o.info.address)) out.push_back(o.info);
     for_each_resumable_entry([&](u32 a, const char* name, bool (*)(Cpu&, u32)) { out.push_back({a, name}); });
+    for (const DeadRow& d : kDeadRows) out.push_back({d.address, "entry: dead code inside an owned extent"});
     return out;
 }
 const std::vector<OwnedFunction>& proven() {
@@ -391,6 +392,14 @@ void install(Cpu& c, bool everything_proven) {
         install_resumable(c, owner.address, owner.name, owner.serve, kMaxResumeSites);
         for (std::size_t i = 0; i < owner.count; ++i)
             install_resumable(c, owner.sites[i], "entry: a call returned", owner.serve, site++);
+    }
+    for (const DeadRow& d : kDeadRows) {
+        const u32 address = d.address;
+        c.install_hle(address, [address](Cpu& cpu) {
+            cpu.request_stop(gekko::StopReason::ExecutionFault,
+                             "stageload: dead code inside an owned extent entered at " + std::to_string(address));
+            return true;
+        }, "stageload: dead code inside an owned extent");
     }
 }
 

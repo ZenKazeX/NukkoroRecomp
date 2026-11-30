@@ -45,3 +45,10 @@ const Resumable kResumable[] = {
     {kRestartUpdate, "StageAction::RestartAction::update", serve_restart, kSites_serve_restart, 48},
     {kContinueUpdate, "StageAction::ContinueAction::update", serve_continue, kSites_serve_continue, 53},
 };
+
+struct DeadRow {
+    u32 address, owner;
+};
+const DeadRow kDeadRows[] = {
+    {0x801775B4u, kInitUpdate},  // inside TStageInitalizeTask::exec
+};

@@ -31,6 +31,10 @@ NAMES = {
     'serve_restart': ('kRestartUpdate', 'StageAction::RestartAction::update'),
     'serve_continue': ('kContinueUpdate', 'StageAction::ContinueAction::update'),
 }
+# Rows of functions.csv that lie inside an owned extent and are no return site (dead code after an unconditional branch):
+# listed as owner entries so the generator emits a thunk instead of translating owned instructions
+# (--strict-owner-extents); entering one stops the run.
+DEAD_ROWS = [(0x801775B4, 'kInitUpdate', 'TStageInitalizeTask::exec')]
 # Plain owners installed in the game (guest_owners.cpp: kOwners filtered by installed_in_game).
 PLAIN = [('0x80203BC4', 'StageRecord::set')]
 
@@ -57,6 +61,9 @@ def main(root):
     for fn, sites in functions:
         const, label = NAMES[fn]
         out.append('    {%s, "%s", %s, kSites_%s, %d},' % (const, label, fn, fn, len(sites)))
+    out += ['};', '', 'struct DeadRow {', '    u32 address, owner;', '};', 'const DeadRow kDeadRows[] = {']
+    for address, const, label in DEAD_ROWS:
+        out.append('    {0x%08Xu, %s},  // inside %s' % (address, const, label))
     out += ['};', '']
     open(os.path.join(src, 'guest_owners_sites.h'), 'w', newline='\n').write('\n'.join(out))
 
@@ -83,6 +90,8 @@ def main(root):
         block.append('0x%08X stageload: %s' % (consts[const], label))
         for s in sites:
             block.append('0x%08X stageload: entry: %s, a call returned' % (s, label))
+    for address, const, label in DEAD_ROWS:
+        block.append('0x%08X stageload: entry: %s, dead code (a row inside the owned extent; never entered)' % (address, label))
     text = text[:start] + '\n'.join(block) + '\n' + rest
     open(owners_path, 'w', newline='\n').write(text.rstrip('\n') + '\n')
     print(len(functions), 'resumable owners,', sum(len(s) for _, s in functions), 'entries')

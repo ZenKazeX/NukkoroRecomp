@@ -75,7 +75,7 @@ Default ON (`SHADOW_NATIVE_STAGELOAD`, CMake; OFF builds the A/B baseline with t
 installs `stageload::guest::install`; `extract/native-owners.txt` lists the owners (the "stageload:" block, which the
 OFF build filters out); `native_file_api_tests` checks the list against `stageload::guest::installed_owners()`.
 
-Installed (18 functions + 105 return-site entries): the record setter 0x80203BC4, the ResourceManager (add
+Installed (18 functions + 300 return-site entries): the record setter 0x80203BC4, the ResourceManager (add
 0x8001299C, addDynamic 0x800128D8, remove 0x800127F8, update 0x80012A30, ResourceManagerTask exec 0x800122A0),
 TStageInitalizeTask (ctor 0x80177684, exec 0x80177510, blocksReady 0x801773CC), StageManager (ctor 0x80178C2C, update
 0x80178A48, build 0x801783D4, teardown 0x801781B8, retry 0x8017837C, dat.one request 0x80177868, requestEnd
@@ -87,23 +87,19 @@ may own it; the integrator keeps one owner) and the stage-table / record leaves 
 each, called from dozens of sites every frame; through an owner entry they cost more than their bodies (first A/B with
 them installed: game-thread CPU +1.7 %, cycles +0.8 %). The installed owners compute them inline.
 
-**Resumable owners.** Four of them reach synchronous file reads, which yield (RtGCNFS reads per chunk; the ONE sync
-open; the stage font, sound banks, ScoreData, setid / layouts, cam.dat, light.bin and HUD files of the build; every
-archive of the resource pass): the build, the StageManager update that runs it, the ResourceManager update and the
-ResourceManagerTask exec. They follow the io-callers continuation pattern (`guest_owners_continuable.h`): at every
-call they hold the original's register image (r28..r31, f31) and frame, call with the original's return site as LR,
-and when the callee leaves to the dispatcher they return; the return site is an owner entry of its own ("entry:" rows,
-105 of them) that resumes the function from the registers and the frame. In the reference interpreter every such
-call leaves, so the oracle runs every resume point.
-
-**Every other owner** keeps the original's frame (back chain, LR word, saved registers stored and reloaded as
-`stmw` / `lmw`), the original's working registers at each call (callees save them into their frames, and the game
-later copies stack leftovers into heap records - the tape gate's memory digest showed it), and calls its callees with
-`guest_call_in_frame` (`gekko/native_guest_call.h`, added here): the callee runs at exactly the owner's frame. The
-game's stacks are only 8-byte aligned and plain `guest_call` rounds the callee frame to 16 bytes, which moved every
-nested frame by 8 bytes whenever r1 was 8 off a 16-byte boundary (what the first two gates' digests showed). The MSL map's framed helpers (end,
-find, begin) are called, not computed, for the same reason. Return sites are written as owner + offset in the source,
-so `liveness_roots.py` roots no fragment of an owned body (the generator refuses those: `--strict-owner-extents`).
+**Every owner that calls guest code is resumable** (since rewrite/ds-stageload-exit; section 10). A callee can leave
+to the dispatcher - a synchronous read yields (RtGCNFS per chunk, the ONE sync open), the task walker run by a Scene
+reset or a kill hands the CPU back, a translated callee can miss - and a nested `guest_call` cannot cross that. So the
+17 owners that call anything follow the io-callers continuation pattern (`guest_owners_continuable.h`,
+`guest_owners_resumable.h`): at every call they hold the original's frame (back chain, LR word, saved registers stored /
+reloaded as `stmw` / `lmw`) and its working registers (r28..r31, f31 as each original allocates them: callees save
+them into their frames, and the game later copies stack leftovers into heap records - the tape gate's memory digest
+showed it), call with the original's return site as LR and r1 exactly at the frame, and when the callee leaves they
+return; the return site is an owner entry of its own ("entry:" rows of native-owners.txt, 300, generated with
+`tools/stageload/gen_resumable_sites.py`) that resumes the function from the registers and the frame. No installed
+owner makes a nested guest call. In the reference interpreter every such call leaves, so the oracle runs every resume
+point and requires all 300 to have been resumed. The MSL map's framed helpers (end, find, begin) are called, not
+computed, for the frame bytes' sake.
 
 ## 5. Contracts that differ on purpose
 
@@ -194,3 +190,49 @@ Open:
 3. The manifest comes from the RE record's generated table, not from the DOL at run time (cache misses only).
 4. The host-side modules (prefetch cache, Far World preload sink) are not wired into the runtime: they wait for the
    asyncio piece's native file layer and Far World W-A's `Sources` (section 7).
+
+## 10. Stage exit (fixed on rewrite/ds-stageload-exit, 2026-11-30)
+
+**The fault.** On the integrated build (rewrite/ds-integration step 7, exe 7c28bef1) leaving stage 402 stopped the game:
+`[guest_call] 0x801EB624 did not return to 0x8017825C: pc 0x8004EECC lr 0x8004ECB0`. StageManager::teardown's owner
+called the Scene reset 0x801EB624 with a nested `guest_call`; the reset runs the task walker 0x8004ECAC over the Scene
+subtree, which left to the dispatcher, and a nested guest_call cannot return across that. Reproduced from the
+recording with the step-7 exe, Far World on and off (`.build/repro/int-on`, `int-off`: both stop at that line). The
+tape gate never leaves a stage, so no gate run reached it; the oracle's stand-ins never left, so no test did either.
+
+**The fix.** Every installed owner that calls guest code became resumable (section 4), not only teardown.
+
+**Audit of the owners as installed at 2e089a6** (every nested call; "leave" = the callee can hand the CPU to the
+dispatcher):
+
+| Owner | Nested calls | Can a callee leave? | Now |
+|---|---|---|---|
+| teardown 0x801781B8 | 41 + the row's teardown hook | **yes, seen**: Scene reset 0x801EB624 (task walker) at 0x8017825C; also task kills (0x800C0770 TGameInfomation, 0x8004604C LandDisp), the banks out 0x801D64FC, the set-data release 0x800CBC08 (stageRelease -> ResourceManager remove -> unload / delete), the motion purge, the hook | resumable, 42 sites |
+| retry 0x8017837C | the dat.one request (owner) | through the request | resumable, 2 |
+| dat.one request 0x80177868 | sprintf, new, ONE ctor, OSReport, async open; sync open + callback (a branch no caller takes) | **yes** on the sync branch (0x8004CE1C reads synchronously; the callback reads texCM); the async branch only queues | resumable, 9 |
+| requestEnd 0x80178B38 | action controller, 0x800BB1D0, 0x801E3238, the pause request 0x801E31EC | possible (pause-task code; not seen) | resumable, 4 |
+| StageManager ctor 0x80178C2C | phase base, font holder, read pause, record setter, NowLoading open 0x802BF08C, action reset, TBlockManage reset, 0x8004427C / 0x80044670 | possible (the NowLoading open creates tasks; not seen) | resumable, 11 |
+| RestartAction 0x802062AC / ContinueAction 0x802046BC | 59 / 63, the restart / continue hooks, player placement, set-object resets, a new init task | **yes, possible**: the hooks destroy and re-create stage tasks (kills -> the walker), the set resets release resources | resumable, 59 / 63 |
+| TStageInitalizeTask exec 0x80177510 | read pause, start data / point, TBlockManage set point / flip, blocksReady (owner), NowLoading close + holders | possible (the NowLoading close kills its tasks) | resumable, 12 |
+| blocksReady 0x801773CC | player creation 0x800AD680 (x1 or x2), placement, final-boss attach, set point | possible (player construction creates tasks and queues archives) | resumable, 7 |
+| TStageInitalizeTask ctor 0x80177684 | Task base ctor | no (links a task) | resumable, 1 |
+| ResourceManager add / addDynamic / remove | map end / find / insert / erase; remove: the resource's unload (vf +0x10) and delete (vf +8) | remove: **possible** (an unload releases archives and their RW objects); add / addDynamic: no | resumable, 3 / 3 / 5 |
+| build, StageManager update, ResourceManager update, task exec | already resumable at 2e089a6 | yes (sync reads) | resumable, 88 / 11 / 4 / 2 |
+| record setter 0x80203BC4 | none (its leaves computed inline) | - | plain owner |
+
+**Test.** `stageload_oracle_tests` checks `stageload::guest::site_coverage()`: in the reference interpreter every call
+of a resumable owner leaves to the dispatcher (the owner returns at the call; the interpreter runs the callee and
+enters the site's owner entry) - the path a yield, the walker or a kill takes in the game - and all 300 return sites,
+teardown's 42 included, must have been resumed (`resumable owners: 300 of 300 return sites resumed`).
+
+**Regression run** (the recording of the fault; it and the card are copied into the out folder before use):
+
+```
+tools\stageload\replay_stage_exit.cmd <ShadowTheHedgehog.exe> <new out folder> --far-world
+tools\stageload\replay_stage_exit.cmd <ShadowTheHedgehog.exe> <new out folder>
+```
+
+Run them through the machine coordinator (`.coord\coord.ps1 run -Kind game-run`, a .cmd calling the two lines). The
+recording is `H:\NukkoroGit-ds-int\.build\crash-exit\rec1` (stage 402, recorded with Far World on), the card
+`H:\NukkoroGit-ds-int\.build\step7\save-data` (override with STAGE_EXIT_REC / STAGE_EXIT_SAVE). Pass = exit code 0 and
+no "Stop reason: execution fault" in the out folder's stdout.log.
