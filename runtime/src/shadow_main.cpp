@@ -7627,7 +7627,8 @@ int run(Options options) {
                       << se.kept_alive << " kept alive, " << se.gated << " gated, " << se.culled << " culled, "
                       << se.no_channel << " without a channel, " << se.rings << " rings; " << se.frames << " frames, "
                       << se.channel_updates << " channel updates, " << se.expired << " expired, " << se.retriggered
-                      << " retriggered, " << se.unsupported_port << " unsupported-port messages; MIDI pushed "
+                      << " retriggered, " << se.unsupported_port << " unsupported-port messages, " << se.far_held
+                      << " held from far entities (Far World); MIDI pushed "
                       << midi.pushed << ", dropped " << midi.dropped << ", refused " << midi.refused << "\n";
         }
         if (measure_probes) {

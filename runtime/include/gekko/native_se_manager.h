@@ -59,6 +59,7 @@ struct Report {
     u64 requests = 0, started = 0, kept_alive = 0, gated = 0, culled = 0, no_channel = 0, rings = 0;
     u64 frames = 0, channel_updates = 0, expired = 0, retriggered = 0;
     u64 special_ring = 0, unsupported_port = 0;
+    u64 far_held = 0;  // Far World: requests of an entity the original game has not spawned yet (not counted above)
 };
 
 // The services the manager writes to: its own counters, the MIDI rings' and the table lookup's.
@@ -67,6 +68,16 @@ struct Services {
     gcax_midi::Report& midi;
     sound_tables::Report& tables;
 };
+
+// Far World (docs/distance-streaming/sound-fix/README.md). Far World spawns entities beyond their authored range;
+// until the original would have spawned one (orig_seen) the original game has no such entity, so it makes no sound
+// request either. The filter is asked at the start of PlaySimple / PlayFlags / Play3D (registers as the caller set
+// them): true = the request belongs to such an entity and is held - no gate, lookup or channel, result 0, counted in
+// Report::far_held only. Without it the far entities' keep-alive loops (dozens of ART GADGET emitters in Sky Troops)
+// outnumber the 32 normal channels, steal each other's channels every frame and silence every other sound effect.
+// Null (Far World off, the default): nothing is asked, the original behaviour.
+using RequestFilter = bool (*)(Cpu& cpu);
+inline RequestFilter far_request_filter = nullptr;
 
 // The owners (arguments in r3..r9 as the originals take them; r3 = the result where the original returns one).
 void serve_play_simple(Cpu& cpu, Services& services) noexcept;
