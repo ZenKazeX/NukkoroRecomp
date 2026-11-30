@@ -36,7 +36,7 @@ Flow call_continuable(Cpu& c, u32 site, u32 function) {
         if (flow_ == Flow::Stopped) return false;                         \
     } while (0);                                                          \
     [[fallthrough]];                                                      \
-    case (site):
+    case (site):;
 
 // PowerPC single <-> double as lfs / stfs convert (a NaN keeps its payload; finite values are exact both ways for
 // singles, and stfs rounds to nearest for doubles - the default FPSCR[RN]).
