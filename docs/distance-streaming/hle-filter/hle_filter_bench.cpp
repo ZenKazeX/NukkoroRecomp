@@ -19,6 +19,7 @@
 // Run:   hle_filter_bench <rounds> <list>...
 #include <algorithm>
 #include <array>
+#include <type_traits>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +37,7 @@
 #endif
 
 using u8 = std::uint8_t;
+using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
@@ -53,14 +55,25 @@ struct Entry {
 NOINLINE bool decline(void*) { return false; }
 NOINLINE void body(u32 address) { g_sink = g_sink + address; }
 
-// Heap: hle_slot_entry_ / hle_slot_ptr_ on the heap (the Cpu after ds-fix-hle) instead of members (before).
-template <u32 Bits, u32 Mul, bool Heap>
+// Layout of the side tables (what a hooked call reads after the slot test):
+//   0 members: hle_slot_entry_ / hle_slot_ptr_ indexed by slot, in the Cpu (before);
+//   1 heap:    the same tables on the heap (std::vector);
+//   2 dense:   a u16 rank per slot in the Cpu, and the entry pointers packed in hook order (2048 at most) in the Cpu;
+//              a shared slot's list on the heap.
+template <u32 Bits, u32 Mul, int Layout>
 struct Filter {
+    static constexpr bool Heap = Layout != 0;
     static constexpr u32 kCount = 1u << Bits;
     template <class T>
     static auto side_table() {
-        if constexpr (Heap) return std::vector<T>(kCount);
+        if constexpr (Heap) return std::vector<T>(Layout == 1 ? kCount : (std::is_same_v<T, u32> ? kCount : 0u));
         else return std::array<T, kCount>{};
+    }
+    u16 rank[Layout == 2 ? kCount : 1]{};
+    Entry* dense[Layout == 2 ? 2048 : 1]{};
+    Entry* named(u32 slot) const {
+        if constexpr (Layout == 2) return dense[rank[slot]];
+        else return slot_ptr[slot];
     }
     static constexpr u32 kEmpty = 1u, kAll = 3u;
     static constexpr u32 slot_of(u32 a) { return (a * Mul) >> (32u - Bits); }
@@ -81,7 +94,12 @@ struct Filter {
             u32& slot = slots[index];
             slot = slot == kEmpty ? hle[i]->address : kAll;
             slot_entry[index] = static_cast<u32>(i);
-            slot_ptr[index] = hle[i].get();
+            if constexpr (Layout == 2) {
+                rank[index] = static_cast<u16>(i);
+                dense[i] = hle[i].get();
+            } else {
+                slot_ptr[index] = hle[i].get();
+            }
         }
         for (u32 index = 0; index < kCount; ++index)
             if (slots[index] == kEmpty) occupied[index >> 3] = static_cast<u8>(occupied[index >> 3] & ~(1u << (index & 7u)));
@@ -100,7 +118,7 @@ struct Filter {
     NOINLINE const Entry* find(u32 address) const {
         const u32 slot = slot_of(address);
         const u32 named = slots[slot];
-        if (named == address && named > kAll) return slot_ptr[slot];
+        if (named == address && named > kAll) return this->named(slot);
         if (named != kAll) return nullptr;
         const u32 packed = slot_entry[slot];
         for (u32 k = packed >> 8, end = (packed >> 8) + (packed & 0xFFu); k < end; ++k)
@@ -109,7 +127,7 @@ struct Filter {
     }
     NOINLINE bool try_slow(u32 address) {
         const u32 slot = slot_of(address);
-        const Entry* entry = (slots[slot] == address && address > kAll) ? slot_ptr[slot] : find(address);
+        const Entry* entry = (slots[slot] == address && address > kAll) ? named(slot) : find(address);
         if (entry != nullptr && entry->invoke(entry->ctx)) {
             ++const_cast<Entry*>(entry)->hits;
             return true;
@@ -128,7 +146,7 @@ struct Filter {
     bool entry_slow(u32 address) {
         const u32 slot = slot_of(address);
         if (slots[slot] == address && address > kAll) {
-            Entry* const entry = slot_ptr[slot];
+            Entry* const entry = named(slot);
             if (entry->invoke(entry->ctx)) {
                 ++entry->hits;
                 return true;
@@ -156,7 +174,7 @@ double time_class(F& f, const std::vector<u32>& addresses, int rounds) {
     return std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(addresses.size()) * rounds);
 }
 
-template <u32 Bits, u32 Mul, bool Heap>
+template <u32 Bits, u32 Mul, int Heap>
 void run(const char* label, const std::map<u32, u64>& hooks, int rounds) {
     auto f = std::make_unique<Filter<Bits, Mul, Heap>>();
     for (const auto& [a, h] : hooks) f->hle.push_back(std::make_unique<Entry>(Entry{a, &decline, nullptr, 0}));
@@ -260,8 +278,10 @@ int main(int argc, char** argv) {
     }
     std::printf("hooks: %zu\n", hooks.size());
     for (int rep = 0; rep < 3; ++rep) {
-        run<13u, 1214178991u, false>("before: 13 bits, 1214178991, side tables in the Cpu", hooks, rounds);
-        run<14u, 85103295u, true>("after:  14 bits, 85103295, side tables on the heap", hooks, rounds);
+        run<13u, 1214178991u, 0>("before: 13 bits, 1214178991, side tables in the Cpu", hooks, rounds);
+        run<14u, 85103295u, 1>("14 bits, 85103295, side tables on the heap", hooks, rounds);
+        run<14u, 85103295u, 0>("14 bits, 85103295, side tables in the Cpu", hooks, rounds);
+        run<14u, 85103295u, 2>("14 bits, 85103295, dense entry table in the Cpu", hooks, rounds);
     }
     return 0;
 }

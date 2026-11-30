@@ -942,7 +942,7 @@ public:
         const u32 slot = hle_slot_of(address);
         bool declined = false;
         if (hle_slots_[slot] == address && address > kHleSlotAll && !hle_slots_all_) GEKKO_LIKELY {
-            HleEntry& entry = *hle_slot_ptr_[slot];
+            HleEntry& entry = *hle_named_entry(slot);
             ++hle_slow_calls_;
             if (entry.handler.invoke(entry.handler.ctx, *this)) GEKKO_LIKELY {
                 ++entry.hits;
@@ -976,8 +976,8 @@ public:
     // 1094 (1112 with --far-world) and the shared slots from 22 to 42 (45). No 13-bit multiplier of 10^9 tried gets
     // the 1112 below 28 shared slots, so the table is 16384 slots and kHleSlotMul is the best of 10^9 candidates on the
     // union of the Westopolis / Final Haunt, Far World OFF / ON hook sets: 7 shared slots (6 with Far World OFF),
-    // hle_slot_search.cpp in that folder. Same instructions per call; the tables grow by 129 KiB, the occupancy bitmap
-    // to 2 KiB.
+    // hle_slot_search.cpp in that folder. Same instructions per call for the filter; the occupancy bitmap is 2 KiB,
+    // and the side tables are packed (hle_slot_entry_, hle_dense_) so the Cpu is smaller than with 8192 slots.
     static constexpr u32 kHleSlotBits = 14u;
     static constexpr u32 kHleSlotCount = 1u << kHleSlotBits;
     static constexpr u32 kHleSlotMul = 85103295u;
@@ -1031,7 +1031,7 @@ public:
     GEKKO_ALWAYS_INLINE bool hle_entry_slow(u32 address) {
         const u32 slot = hle_slot_of(address);
         if (hle_slots_[slot] == address && address > kHleSlotAll) GEKKO_LIKELY {
-            HleEntry* const entry = hle_slot_ptr_[slot];
+            HleEntry* const entry = hle_named_entry(slot);
             ++hle_slow_calls_;
             if (entry->handler.invoke(entry->handler.ctx, *this)) {
                 ++entry->hits;
@@ -1788,17 +1788,21 @@ private:
     // one load instead of the hash lookup (2026-10-30: find_hle was 1.5 % of
     // the game thread, net). Shared slots and verification (kHleSlotAll) keep
     // the hash path. Declared last: no offset the generated code reaches moves.
-    // 2026-11-30 (ds-fix-hle): this table and hle_slot_ptr_ live on the heap. Only a hooked call reads them (the
-    // filter itself reads hle_occupied_ and hle_slots_, still members), and with 16384 slots they would have made
-    // the Cpu 270 KiB, which overflows the 1 MiB stack of the tests that build a Cpu as a local.
-    std::vector<u32> hle_slot_entry_ = std::vector<u32>(kHleSlotCount);
-    // The entry of the one hooked address a slot names (valid only when hle_slots_[i] is that address): the hot
-    // dispatch paths take it from here directly - slot -> entry, two dependent loads - instead of index ->
-    // hle_ data -> unique_ptr -> entry (RC-dispatch-1's added chain). Entries never move or die before the Cpu.
-    std::vector<HleEntry*> hle_slot_ptr_ = std::vector<HleEntry*>(kHleSlotCount);
-    // A shared slot's hooks (kHleSlotAll outside verification / a fault): hle_slot_entry_ holds
-    // first << 8 | count into hle_shared_, the hle_ indices of the hooks mapping to it, so find_hle scans those few
-    // instead of hashing. hle_slots_all_ marks the verify / fault fill, where no slot has such a list.
+    // 2026-11-30 (ds-fix-hle): a u16 per slot, not a u32 index plus a pointer per slot (12 bytes: 192 KiB at 16384
+    // slots, a 270 KiB Cpu that overflows the 1 MiB stack of the tests building a Cpu as a local). For a single-hook
+    // slot it is that hook's hle_ index, and the entry is hle_dense_[it]; for a shared slot (kHleSlotAll) it indexes
+    // hle_shared_groups_. Every table stays a member: no base pointer to load on a hooked call.
+    u16 hle_slot_entry_[kHleSlotCount]{};
+    // hle_dense_[i] is hle_[i].get() for the first kHleDenseCount hooks (sorted by address), packed, so the hot
+    // hooked calls share few cache lines: slot -> index -> entry. A hook past kHleDenseCount makes its slot
+    // kHleSlotAll (the exact path), which only costs speed. Entries never move or die before the Cpu (RC-dispatch-1).
+    static constexpr u32 kHleDenseCount = 2048u;
+    HleEntry* hle_dense_[kHleDenseCount]{};
+    HleEntry* hle_named_entry(u32 slot) const noexcept { return hle_dense_[hle_slot_entry_[slot]]; }
+    // A shared slot's hooks (kHleSlotAll outside verification / a fault): hle_shared_groups_[hle_slot_entry_[slot]]
+    // holds first << 8 | count into hle_shared_, the hle_ indices of the hooks mapping to it, so find_hle scans those
+    // few instead of hashing. hle_slots_all_ marks the verify / fault fill, where no slot has such a list.
+    std::vector<u32> hle_shared_groups_;
     std::vector<u32> hle_shared_;
     bool hle_slots_all_ = false;
     // Reference interpreter only (step()): the instruction step() just executed
