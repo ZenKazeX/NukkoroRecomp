@@ -23,6 +23,7 @@
 #include "gekko/cpu.h"
 #include "gekko/game_memory.h"
 #include "gekko/guest_memory.h"
+#include "gekko/cri_io.h"
 #include "gekko/native_cri_file_device.h"
 #include "gekko/native_file_api.h"
 
@@ -114,6 +115,7 @@ struct Machine {
     assets::AssetSystem assets;
     NativeFileApi files{cpu, bus, assets};
     GameMemory memory_owners{cpu};
+    std::unique_ptr<cri_io::Engine> engine;  // io-cri: the owner machine's device on the I/O engine (second pass)
     std::unique_ptr<NativeCriFileDevice> device;
     std::vector<std::string> reports;
     RecompiledCode code;
@@ -130,7 +132,7 @@ struct Machine {
         c.try_hle(Address);
     }
 
-    Machine(const std::vector<u8>& dol, bool native) {
+    Machine(const std::vector<u8>& dol, bool native, bool with_engine = false) {
         const auto word = [&](std::size_t offset) { return load_be32(dol.data() + offset); };
         for (u32 i = 0; i < 18u; ++i) {
             const u32 offset = word(i * 4u), address = word(0x48u + i * 4u), size = word(0x90u + i * 4u);
@@ -191,6 +193,10 @@ struct Machine {
         memory_owners.install();
         if (native) {
             device = std::make_unique<NativeCriFileDevice>(cpu, assets, files);
+            if (with_engine) {
+                engine = std::make_unique<cri_io::Engine>(2u, 64ull << 20);
+                device->set_engine(engine.get(), &assets.resources());
+            }
             device->install();
         }
         // The same seeded image for the state and the buffers on both machines.
@@ -289,15 +295,10 @@ void compare(Machine& a, Machine& b, const std::string& where, bool result) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::printf("usage: native_cri_file_device_tests <sys/main.dol>\n");
-        return 2;
-    }
-    try {
-        const std::vector<u8> dol = read_file(argv[1]);
-        require(dol.size() > 0x100u, "cannot read the DOL");
-        Machine original(dol, false), owner(dol, true);
+// One pass of the script. `with_engine`: the owner's device runs on the I/O engine (gekko/cri_io.h) - the bytes, the
+// state and the reports must still equal the original's after every call.
+int run_script(const std::vector<u8>& dol, bool with_engine) {
+        Machine original(dol, false), owner(dol, true, with_engine);
         int steps = 0;
         // One call on both machines, compared. `result`: the entry returns a value in r3.
         const auto both = [&](const char* what, u32 entry, std::initializer_list<u32> args, bool result) {
@@ -390,8 +391,56 @@ int main(int argc, char** argv) {
         both("ReqRd(b, 1), sync", kReqRd, {hs, 1u, buf3}, true);
         both("ExecServer", kExecServer, {}, false);
         both("Close(b)", kClose, {hs}, false);
-        std::printf("native CRI file device: %d calls against the original in the interpreter, %d failure(s)\n",
-                    steps, g_failures);
+        if (with_engine) {
+            owner.engine->drain();
+            const NativeCriFileDevice::Stats& st = owner.device->stats();
+            const u64 handoffs = st.handoff_resident + st.handoff_in_flight + st.handoff_queued + st.handoff_cold;
+            check(st.streams == st.opens - st.open_misses, "engine: one host stream per successful open");
+            check(handoffs == st.requests, "engine: every read was a hand-off the engine saw");
+            check(st.prefetch_requests > 0u && owner.engine->stats().completed > 0u, "engine: read-ahead requests ran");
+            std::printf("  engine: %llu streams, %llu requests, hand-offs resident %llu / in flight %llu / queued %llu / "
+                        "cold %llu, cancelled at close %llu\n",
+                        static_cast<unsigned long long>(st.streams), static_cast<unsigned long long>(st.prefetch_requests),
+                        static_cast<unsigned long long>(st.handoff_resident),
+                        static_cast<unsigned long long>(st.handoff_in_flight),
+                        static_cast<unsigned long long>(st.handoff_queued),
+                        static_cast<unsigned long long>(st.handoff_cold),
+                        static_cast<unsigned long long>(st.prefetch_cancelled));
+        }
+        // Negative controls: the comparison must see a wrong hand-off byte and a wrong handle field.
+        {
+            const int before = g_failures;
+            const u8 saved = owner.bus.read8(buf3 + 5u);
+            owner.bus.write8(buf3 + 5u, static_cast<u8>(saved ^ 0x5Au));
+            compare(original, owner, "(control) one transfer byte flipped", false);
+            const bool caught_byte = g_failures > before;
+            owner.bus.write8(buf3 + 5u, saved);
+            const int mid = g_failures;
+            const u32 field = kPool + 7u * kHandleSize + 0x1Cu;  // a position word of a closed handle
+            const u32 kept = owner.bus.read32(field);
+            owner.bus.write32(field, kept + 1u);
+            compare(original, owner, "(control) one handle field changed", false);
+            const bool caught_field = g_failures > mid;
+            owner.bus.write32(field, kept);
+            g_failures = before;
+            check(caught_byte, "(control) a flipped transfer byte is detected");
+            check(caught_field, "(control) a changed handle field is detected");
+        }
+        std::printf("native CRI file device%s: %d calls against the original in the interpreter, %d failure(s)\n",
+                    with_engine ? " on the I/O engine" : "", steps, g_failures);
+        return steps;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::printf("usage: native_cri_file_device_tests <sys/main.dol>\n");
+        return 2;
+    }
+    try {
+        const std::vector<u8> dol = read_file(argv[1]);
+        require(dol.size() > 0x100u, "cannot read the DOL");
+        run_script(dol, false);
+        run_script(dol, true);
     } catch (const std::exception& error) {
         std::printf("ERROR: %s\n", error.what());
         return 1;

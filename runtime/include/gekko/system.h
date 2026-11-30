@@ -214,6 +214,8 @@ public:
     NativeExpandJobs& expand_jobs() noexcept { return *native_expand_jobs_; }
     const NativeOne* native_one() const noexcept { return native_one_.get(); }
     const NativeRtGcnFs* native_rtgcnfs() const noexcept { return rtgcnfs_.get(); }
+    const NativeCriFileDevice* cri_file_device() const noexcept { return cri_file_device_.get(); }
+    const cri_io::Engine* cri_io_engine() const noexcept { return cri_io_engine_.get(); }
     const ds_asyncio::AsyncIo* async_io() const noexcept { return async_io_.get(); }
     const io_callers::IoCallers* io_callers() const noexcept { return io_callers_.get(); }
     // CRI's server threads as native calls at their events (docs/NATIVE_THREADS.md stage B).
@@ -986,6 +988,9 @@ private:
     // io-callers (io_callers.h): the RW file API / TBGRead owners and the I/O port. After assets_ and rtgcnfs_: its
     // workers read assets_ and are joined first.
     std::unique_ptr<io_callers::IoCallers> io_callers_;
+    // The CRI file layer's I/O engine (cri_io.h; docs/io/io-cri). After assets_: its workers read assets_ and are joined
+    // first. The gcCi device (cri_file_device_, destroyed later) only keeps a pointer it no longer uses then.
+    std::unique_ptr<cri_io::Engine> cri_io_engine_;
     std::unique_ptr<GameplayScheduler> gameplay_scheduler_;
     bool boundary_stop_pending_ = false;
     StopReason boundary_stop_reason_ = StopReason::HostRequest;

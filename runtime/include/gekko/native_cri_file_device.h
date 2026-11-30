@@ -28,8 +28,13 @@
 // marked the handle in error and, on a later stop or close, spun two seconds and reported a timeout), and a path
 // that would overrun the original's 0x104-byte path buffer.
 
+#include <array>
 #include <cstddef>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
+#include "gekko/cri_io.h"
 #include "gekko/types.h"
 
 namespace gekko {
@@ -38,6 +43,7 @@ class Cpu;
 class NativeFileApi;
 namespace assets {
 class AssetSystem;
+class ResourceManager;
 }
 
 class NativeCriFileDevice final {
@@ -48,6 +54,18 @@ public:
     // Installs the owners. After the file API, before the guest boots.
     void install();
 
+    // The I/O engine (gekko/cri_io.h; docs/io/io-cri/README.md). With one, every opened file gets a host-side stream:
+    // its first window is made resident at the open, and each read request makes the next window resident ahead of the
+    // next request, on the engine's workers. Nothing the guest sees changes: the bytes still enter guest memory inside
+    // ReqRd through NativeFileApi::device_read (the deterministic hand-off), and the device's state and timing are the
+    // same; the engine only makes that copy a RAM copy instead of page faults. Without one (null) the device reads as
+    // before. Set before the guest boots.
+    void set_engine(cri_io::Engine* engine, assets::ResourceManager* resources) noexcept {
+        engine_ = engine;
+        resources_ = resources;
+    }
+    static constexpr u64 kWindow = 256u * 1024u;  // the read-ahead window per stream
+
     struct Stats {
         u64 opens = 0;
         u64 open_misses = 0;
@@ -56,6 +74,20 @@ public:
         u64 bytes = 0;
         u64 stops = 0;
         u64 errors = 0;        // error-callback reports
+        // The engine's view of each hand-off (reads with an engine only): was the range already resident, being made
+        // resident, still queued, or not asked for (the copy then faulted the pages in itself).
+        u64 handoff_resident = 0, handoff_in_flight = 0, handoff_queued = 0, handoff_cold = 0;
+        // Host time of the hand-off copies (device_read inside ReqRd), engine or not: what the read costs the CRI pass.
+        u64 handoff_ns = 0, handoff_ns_max = 0;
+        u64 streams = 0;            // host streams opened (one per successful Open)
+        u64 prefetch_requests = 0;  // engine requests made (first windows + read-ahead)
+        u64 prefetch_cancelled = 0; // queued requests dropped by a Close
+        // ADXF: AFS entries made resident when ADXT_StartAfs names them (voice lines), and the hand-offs that found
+        // their range resident through the archive's entry prefetch.
+        u64 afs_starts = 0, afs_prefetches = 0, afs_unresolved = 0;
+        // The voice TOC wait (Voice_LoadArchive's ADXF_GetPtStat loop, return address 0x801D84C8): calls, and the game
+        // time from the first to the last (time-base ticks). Few calls per retrace = the loop waits, it does not spin.
+        u64 toc_polls = 0, toc_first_tb = 0, toc_last_tb = 0;
     };
     const Stats& stats() const noexcept { return stats_; }
 
@@ -67,10 +99,42 @@ public:
     };
     static const Address* addresses(std::size_t& count) noexcept;
 
+    // ADXF's AFS partition table (pointers at 0x805B4804, one per partition id; the voice archive's partition 0 lives in
+    // the buffer 0x805824F0): what adxf_GetFnameRangeEx 0x803C6348 answers for (partition, file), read-only. False where
+    // the original returns -3 (partition id outside [0, 0x100), no partition, file outside [0, count)); its error report
+    // is not made here. Units: 0x800-byte sectors; `name` is the partition's file name as strncpy(.., 0x100) copies it.
+    struct AfsRange {
+        std::string name;
+        u32 dir = 0, sector = 0, sectors = 0;
+    };
+    static bool afs_range(Cpu& c, u32 partition, u32 file, AfsRange& out);
+    static constexpr u32 kAfsPartitions = 0x805B4804u;
+
 private:
+    // The host side of one guest handle (index = (handle - pool) / 0x64): not guest state, not saved.
+    struct Stream {
+        cri_io::Group group = 0;
+        std::shared_ptr<cri_io::Source> source;
+        u64 ahead = 0;  // the end of the furthest window asked for
+        u32 entry = 0;  // the namespace entry (to find the archive's entry prefetches)
+    };
+    void stream_open(u32 index, u32 entry);
+    void stream_read(u32 index, u64 offset, u64 length);
+    void stream_close(u32 index);
+    void afs_start(Cpu& c, u32 partition, u32 file);
+    // One engine group per archive file whose entries were prefetched (not tied to a handle: never cancelled).
+    struct Archive {
+        cri_io::Group group = 0;
+        std::shared_ptr<cri_io::Source> source;
+    };
+    std::unordered_map<u32, Archive> archives_;
+
     Cpu& cpu_;
     const assets::AssetSystem& assets_;
     NativeFileApi& files_;
+    cri_io::Engine* engine_ = nullptr;
+    assets::ResourceManager* resources_ = nullptr;
+    std::array<Stream, 40> streams_{};
     Stats stats_;
 };
 

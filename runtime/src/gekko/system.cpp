@@ -42,6 +42,7 @@
 #include "gekko/process_profile.h"
 #include "render/view.h"
 
+#include <string_view>
 #include <algorithm>
 #include <atomic>
 #include <iterator>
@@ -1908,6 +1909,15 @@ void System::enable_file_api() {
     }
     cri_file_device_ = std::make_unique<NativeCriFileDevice>(cpu_, assets_, *file_api_);
     cri_file_device_->install();
+    // CRI's reads on the I/O engine (docs/io/io-cri/README.md): host read-ahead per stream on worker threads, the hand-off
+    // unchanged. Default on; SHADOW_CRI_IO=0 is the A/B control (the device then reads exactly as before, cold).
+    {
+        const char* io = std::getenv("SHADOW_CRI_IO");
+        if (io == nullptr || std::string_view(io) != "0") {
+            cri_io_engine_ = cri_io::Engine::for_game(64ull << 20);
+            cri_file_device_->set_engine(cri_io_engine_.get(), &assets_.resources());
+        }
+    }
     rtgcnfs_ = std::make_unique<NativeRtGcnFs>(cpu_, assets_, *file_api_);
     rtgcnfs_->install();
     // The asyncio piece (docs/distance-streaming/asyncio/README.md): the exists filter's C++ owner.
