@@ -632,6 +632,21 @@ void owner_list_matches(const char* owners_path) {
         total += count;
     }
     add_owner_addresses<::stageload::guest::Owners>(installed, total);
+    // ds-setobj (docs/distance-streaming/setobj): the owners NativeSetManager::install() puts into the game (the others
+    // of addresses() stay game code and are not listed).
+    {
+        std::size_t count = 0;
+        const NativeSetManager::Address* addresses = NativeSetManager::addresses(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!NativeSetManager::installed_in_game(addresses[i].address)) continue;
+            if (!installed.insert(addresses[i].address).second) {
+                char text[96];
+                std::snprintf(text, sizeof(text), "an address is owned twice: 0x%08X %s", addresses[i].address, addresses[i].name);
+                require(false, text);
+            }
+            ++total;
+        }
+    }
     // The return stubs of the native workers: installed by NativeJobs / NativeCri, which keep no owner table.
     for (const u32 stub : {0x80376218u, 0x8037621Cu, 0x80376220u}) require(installed.insert(stub).second, "a return stub is also an owner");
     // Owners of the lifted build only live in the second list (the reference build keeps those guest bodies); most of its
