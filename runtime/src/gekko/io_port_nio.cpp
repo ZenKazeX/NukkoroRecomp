@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -35,10 +36,18 @@ u64 now_ns() {
 class NioPort final : public ReadPort {
 public:
     explicit NioPort(assets::AssetSystem& assets) : assets_(assets), engine_(nio_assets::engine()) {}
+    // ds-integration: Ticket::cancel() does not stop a job that is already running, and the jobs update this port's
+    // counters. The jobs therefore share the counters' ownership (counters_), and the destructor waits for the jobs it
+    // still holds that could not be cancelled, so none outlives the port. Without this a running job could lock a
+    // destroyed mutex (io_callers_tests hung intermittently once the port ran on nio).
     ~NioPort() override {
-        std::lock_guard lock(mutex_);
-        for (auto& [t, ticket] : tickets_) ticket.cancel();
-        tickets_.clear();
+        std::unordered_map<Ticket, nio::Ticket> tickets;
+        {
+            std::lock_guard lock(mutex_);
+            tickets.swap(tickets_);
+        }
+        for (auto& [t, ticket] : tickets)
+            if (!ticket.cancel() && !ticket.ready()) (void)ticket.wait();
     }
 
     Ticket submit(assets::AssetId id, Priority priority) override {
@@ -47,11 +56,9 @@ public:
         if (source == nullptr) return 0u;
         std::lock_guard lock(mutex_);
         const Ticket t = ++next_;
-        auto stats = &stats_;
-        auto mutex = &mutex_;
         nio::Ticket ticket = engine_.post(
             priority == Priority::Publication ? nio::Priority::High : nio::Priority::Normal,
-            [source = std::move(source), stats, mutex] {
+            [source = std::move(source), counters = counters_] {
                 const u64 started = now_ns();
                 const std::span<const std::byte> view = source->view();
                 u64 pages = 0u;
@@ -59,11 +66,11 @@ public:
                     nio::advise_willneed(view.data(), view.size());
                     pages = nio::touch_pages(view.data(), view.size());
                 }
-                std::lock_guard l(*mutex);
-                ++stats->completed;
-                stats->bytes += view.size();
-                stats->pages += pages;
-                stats->worker_ns += now_ns() - started;
+                std::lock_guard l(counters->mutex);
+                ++counters->completed;
+                counters->bytes += view.size();
+                counters->pages += pages;
+                counters->worker_ns += now_ns() - started;
             });
         tickets_.emplace(t, std::move(ticket));
         ++stats_.submitted;
@@ -110,8 +117,17 @@ public:
     void drain_for_test() override { engine_.drain(); }
 
     Stats stats() const override {
-        std::lock_guard lock(mutex_);
-        return stats_;
+        Stats s;
+        {
+            std::lock_guard lock(mutex_);
+            s = stats_;
+        }
+        std::lock_guard lock(counters_->mutex);
+        s.completed = counters_->completed;
+        s.bytes = counters_->bytes;
+        s.pages = counters_->pages;
+        s.worker_ns = counters_->worker_ns;
+        return s;
     }
 
 private:
@@ -136,7 +152,13 @@ private:
     mutable std::mutex mutex_;
     std::unordered_map<Ticket, nio::Ticket> tickets_;
     Ticket next_ = 0u;
-    Stats stats_;
+    Stats stats_;  // submitted / settled / cancelled / waits (under mutex_); the job counters live in counters_
+    // What the jobs write (shared with them, so a job that finishes after the port is gone writes live memory).
+    struct Counters {
+        std::mutex mutex;
+        u64 completed = 0, bytes = 0, pages = 0, worker_ns = 0;
+    };
+    std::shared_ptr<Counters> counters_ = std::make_shared<Counters>();
 };
 
 }  // namespace
