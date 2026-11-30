@@ -129,37 +129,50 @@ synchronous, as before: a read completes inside its call.
 
 ## 6. Results
 
-Image: `.build/release` with the base's configuration (lifted renderer, shipping; the release preset's values),
-commit 5a63f53, exe md5 a9b1134c. Baseline A: the base image (11abaf1, ds-asyncio's release build, md5 e81416bf). Gate
+Final image: `.build/release` with the base's configuration (lifted renderer, shipping; the release preset's values),
+commit fdc8a06, exe md5 67125856. Baseline A: the base image (11abaf1, ds-asyncio's release build, md5 e81416bf). Gate
 and A/B ran with the workspace's tools (`wt-fix-shoes\tools\native\gate.ps1` / `ab_tape.ps1`, as ds-asyncio ran them;
 this tree has no `tools/behaviour_layout.txt`). nio is the DEFAULT: there is no switch back to the old storage path.
 
-- **Tests** (tests tree, ctest -j1): 13/13 pass - nio_tests (177 checks, 0 failures; IOCP and thread backends),
-  asset_runtime, asset_namespace, button_glyphs, ds_asyncio (72,647 checks), native_file_api_reference,
-  native_directory_scan, native_cri_file_device, native_rtgcnfs, native_bg_read, native_one, native_expand_jobs,
-  native_file_api. `runtime_storage_contract_tests` is not registered on this machine (no GCM image under
+- **Tests:** tests tree (ctest -j1, at 5a63f53) 13/13 pass - nio_tests, asset_runtime, asset_namespace, button_glyphs,
+  ds_asyncio (72,647 checks), native_file_api_reference, native_directory_scan, native_cri_file_device, native_rtgcnfs,
+  native_bg_read, native_one, native_expand_jobs, native_file_api. nio_tests at fdc8a06 (standalone /O2 /MT build):
+  178 checks, 0 failures. `runtime_storage_contract_tests` is not registered on this machine (no GCM image under
   .build/platform); the GCM path is covered by nio_tests' synthetic image.
-- **Tape gate: 12/12 PASS** (Westopolis state 6d9d956eec70, audio, behaviour exact, 10 screenshots 5ff173d70e8e;
-  Final Haunt state 46e94ea3142c, audio). Also 12/12 on the first nio image (md5 7a6986a3, before the 5a63f53 tuning).
-- **Exclusive A/B, Westopolis x5 (ABBA):** game-thread CPU A 19.984 s vs B 20.031 s (+0.23 %), cycles 59.880 G vs
-  59.866 G (-0.02 %): inside the run-to-run spread (B lower in 2/5); deterministic counters equal in every run. Not
-  slower. First nio image: +0.31 % / +0.29 %, inside the spread.
-- **Stage load** (`GEKKO_PF_LOAD_STAMP=1`: process age at StageAction::PlayAction; stg0100, 0201, 0301, 0504, 0604 x 2
-  rounds, arms alternated; cold = the game data freshly copied with unbuffered I/O (robocopy /J) right before the run,
-  so none of it is in the OS cache; warm = the same exe again at once), medians of 10 runs per cell:
+- **Tape gate: 12/12 PASS** on the final image (Westopolis state 6d9d956eec70, audio, behaviour exact, 10 screenshots
+  5ff173d70e8e; Final Haunt state 46e94ea3142c, audio); also 12/12 on every intermediate image (7a6986a3, a9b1134c,
+  218bec71, 68fbe0ca).
+- **Exclusive A/B, Westopolis x5 (ABBA), final image:** game-thread CPU A 19.984 s vs B 20.000 s (+0.08 %), cycles
+  59.686 G vs 59.672 G (-0.02 %): inside the run-to-run spread; deterministic counters equal in every run. Not slower.
+- **Stage load, final image** (`GEKKO_PF_LOAD_STAMP=1`: process age at StageAction::PlayAction; stg0100, 0201, 0301,
+  0504, 0604 x 4 rounds, arms alternated; cold = the game data freshly copied with unbuffered I/O (robocopy /J) right
+  before the run, so none of it is in the OS cache; warm = the same exe again at once), medians of 20 runs per cell:
 
   | | A (base) | B (nio) | B - A |
   |---|---:|---:|---:|
-  | cold, boot to first gameplay frame | 990.7 ms [944.9 .. 1571.2] | 954.5 ms [923.7 .. 1244.4] | **-36.2 ms (-3.7 %)** |
-  | cold, mount done | 116.7 ms | 111.6 ms | -5.1 ms |
-  | warm, boot to first gameplay frame | 321.1 ms [314.7 .. 330.0] | 330.1 ms [324.4 .. 336.0] | +9.0 ms (+2.8 %) |
-  | warm, mount done | 79.2 ms | 83.9 ms | +4.7 ms |
+  | cold, boot to first gameplay frame | 940.8 ms [914.4 .. 1588.5] | 935.0 ms [914.8 .. 2511.7] | **-5.7 ms** |
+  | cold, mount done | 111.7 ms | 112.2 ms | +0.5 ms |
+  | warm, boot to first gameplay frame | 306.6 ms [299.1 .. 320.5] | 298.3 ms [291.7 .. 549.8] | **-8.3 ms (-2.7 %)** |
+  | warm, mount done | 80.2 ms | 82.0 ms | +1.8 ms |
 
-  Cold loads are faster (page-in and pre-open run on the engine ahead of the game's copies). Warm loads are 9 ms
-  slower, about half of it at the mount (the VFS build and its conversion to the contract's tree: per-file source
-  objects and hash indexes over ~3,600 files). Open item (section 9).
+  Two B outliers are not I/O: one warm run stalled 340 ms before the mount began (process start-up, before any nio
+  code runs), one cold run took 2.5 s in the stage load (A has a 1.6 s cold outlier of the same kind).
+
+- **How the warm regression of the first version (+9.0 ms, 321.1 vs 330.1) was found and removed:**
+  1. The mount rework (one scan straight into the VFS, lookup indexes and entry paths on first need, the contract
+     tree produced in one pass) brought the mount from +4.7 ms to +0.9 ms; the gap was not mainly there.
+  2. Finer stamps showed the rest in the renderer's start-up (renderer_begin -> renderer_end), on the first warm boot
+     after a cold one: +20 ms. Variant runs (`GEKKO_ASSET_PREOPEN=0`, `SHADOW_DS_PREFETCH=0`) isolated it: the
+     background pre-open (CreateFile + mapping of all ~3,600 files) contends with the renderer's start-up for the
+     memory manager. Without it both arms were faster (A 89, B 87 ms of renderer start-up vs A 102, B 120), and the
+     cold boot did not gain from it.
+  3. Starting the pre-open at guest start instead moved the contention into the stage load (+53 ms): so the full
+     pre-open is now opt-in (`GEKKO_ASSET_PREOPEN=1`); files open on first use, as the game reads them.
+  4. What a cold boot does gain from is the files' metadata read ahead: `Vfs::warm_metadata` (GetFileAttributesEx
+     per file, lowest priority, no data open, no mapping) runs from the mount; with it cold went from +10 ms to -5.7 ms.
+  5. Engine workers start with the first queued request (no threads on the boot path before work exists).
 - **Engine telemetry in the gate run** (exit line `[nio]`): backend iocp, 4 workers, 3,101 synchronous reads all served
-  inline from mapped views (62.9 MB), 97 jobs (pre-open + page-ins), 0 failed, 0 cancelled.
+  inline from mapped views (62.9 MB), 93 jobs (metadata warm-up + page-ins), 0 failed, 0 cancelled.
 
 ## 7. What still runs as guest code, and why
 
@@ -181,9 +194,12 @@ until those branches merge, and `device_read` is on nio from this branch on. See
 ## 9. Changes to the API after 1.0, and open items
 
 - 1.1 (addition): `Engine::Config::max_prefetch_running` (default 1).
+- 1.2 (addition): `Vfs::Node::size`; lookup indexes and `Entry::path` filled on first need.
+- 1.3 (addition): `nio::warm_metadata`, `Vfs::warm_metadata`. Behaviour: the storage backends' full pre-open is
+  opt-in (`GEKKO_ASSET_PREOPEN=1`, started at guest start); the metadata warm-up runs from the mount
+  (`GEKKO_ASSET_WARM=0` turns it off).
 - Build note: the base's `extract/liveness-roots.txt` lacks the exists gate's four literals in ds_asyncio.h, so a
   NON-lifted release configuration fails its liveness check; the game image (lifted renderer) checks
   `liveness-roots-game.txt`, which is consistent. Left as in the base.
-- Open: the warm-mount overhead (build the contract tree straight from the scan, allocate sources in one block);
-  the io_uring backend (reserved, falls back to threads); the archives piece's MappedFile / ExtractPool at merge
+- Open: the remaining +1.8 ms of warm mount (now inside a boot that is 8 ms faster overall); the io_uring backend (reserved, falls back to threads); the archives piece's MappedFile / ExtractPool at merge
   (section 8).
