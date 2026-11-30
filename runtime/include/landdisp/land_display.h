@@ -59,9 +59,10 @@ constexpr std::array<LayerInfo, kLayerCount> kLayers{{
     {"_GL_", 0x99u, RenderLevel::GlareWorld},
 }};
 
-/// Skyline layers: the designers' region-specific backdrops. A host that draws blocks the game does not have resident
-/// must not draw these for blocks outside the current mask (04 REWRITE SPEC (d) 4).
-constexpr bool is_skyline_layer(u32 layer) { return layer == 0 || layer == 1; }
+/// Region backdrops are NOT a layer slot: `_N_` / `_D_` hold local unfogged details as well (29 of the 106 shipped
+/// worlds). A host that draws blocks the game does not have resident decides which layers are backdrops from their
+/// geometry with the one shared rule, far_world/backdrop_class.h (distance-streaming-re/r2-06 1.4); the guest itself
+/// draws every layer of every current block and has no such rule.
 
 // ---- the recipe as data (the host's look contract, REWRITE SPEC (b) / (d) 3) ---------------------------------------------
 
