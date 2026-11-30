@@ -83,7 +83,7 @@ exact bytes, `submit` / `read` / `prefetch` on the process engine, `host_vfs`).
 
 | Before (base 11abaf1) | Now |
 |---|---|
-| `HostDirectoryStorage` / `GameCubeDiscStorage` over `gekko::assets::FileProvider` (a mapped file per key, its own pre-open thread) | `NioStorage` over a sealed `nio::Vfs`: reads by `Engine::read`, views from the sources, pre-open as one Low job on the engine (`GEKKO_ASSET_PREOPEN=0` still turns it off) |
+| `HostDirectoryStorage` / `GameCubeDiscStorage` over `gekko::assets::FileProvider` (a mapped file per key, its own pre-open thread) | `NioStorage` over a sealed `nio::Vfs`: reads by `Engine::read`, views from the sources, files open on first use; a metadata warm-up from the mount (the full pre-open is opt-in, `GEKKO_ASSET_PREOPEN=1`: section 6) |
 | The mod overlay applied by hand inside the host-directory backend | `nio::Vfs::add_overlay` (same rule, tested) |
 | The GCM FST walk inside the disc backend | `nio::open_gcm_pack` + `Vfs::add_pack` |
 | `gekko::assets::MappedFile` (its own CreateFile / mmap code), `prefault_range`, `release_view_pages` | thin wrappers over `nio::MappedFile`, `nio::advise_willneed`, `nio::release_resident` (FileProvider kept for its tests, on the same mapping code) |

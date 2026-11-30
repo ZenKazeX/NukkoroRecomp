@@ -23,7 +23,7 @@ translated original runs), NATIVE OWNER (C++ owner from earlier work, unchanged 
 | Component | Status | Now |
 |---|---|---|
 | `NativeFileApi::device_read` | REPLACED underneath | same contract; bytes from `nio::Engine::read` (inline copy out of the mapped view) |
-| `shadow::backends` host-directory storage (FileProvider per key, own pre-open thread, hand-written overlay) | REPLACED | `nio::Vfs` (Base + Extra + Mod layers) read through `nio::Engine::shared()`; pre-open = one Low job |
+| `shadow::backends` host-directory storage (FileProvider per key, own pre-open thread, hand-written overlay) | REPLACED | `nio::Vfs` (Base + Extra + Mod layers) read through `nio::Engine::shared()`; files open on first use, metadata warm-up from the mount (full pre-open opt-in, GEKKO_ASSET_PREOPEN=1) |
 | `shadow::backends` gamecube-disc storage (own FST walk over a FileProvider mapping) | REPLACED | `nio::open_gcm_pack` + `Vfs::add_pack(Layer::Base)` |
 | `gekko::assets::MappedFile` / `prefault_range` / `release_view_pages` | REPLACED (wrappers) | `nio::MappedFile` / `nio::advise_willneed` / `nio::release_resident` |
 | `gekko::assets::FileProvider` | KEPT (test-only user) | on nio's mapping code; no production user since the storage backends moved to nio |
