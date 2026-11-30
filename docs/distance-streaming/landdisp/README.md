@@ -178,7 +178,7 @@ frame's TFogSet values, 2P running every pass twice with player 0's mask. Erratu
 | (d)1 render far separate from guest far | `host::render_far`, `read_guest_view` | library; W-C's renderer already projects with infinite reverse-Z and never writes camera +0x80/+0x84/+0x88 |
 | (d)2 host culling band | `host::band`, `host::walk`, `host::world_sphere`, `host::host_frustum` | library, proven (section 2). W-E's `far_edge_flush` (`scaffold/rw_driver/far_edge.cpp`) does the same job with its own walk against W-C's HostView; switching it to `host::band` is the integration step (not done here: it needs the image build and the gate) |
 | (d)3 layer recipe per pass | `recipe_for`, `host::layer_recipe`, `frame_step_of_layer` | library |
-| (d)4 backdrop rule for host-loaded blocks | `is_skyline_layer` (layers 0, 1), `host::env_map_coefficient`, `host::flipbook_frame` | library; W-A's world cache applies the skyline rule itself today |
+| (d)4 backdrop rule for host-loaded blocks | `host::env_map_coefficient`, `host::flipbook_frame`; the backdrop test itself is `far_world/backdrop_class.h` (by geometry, r2-06 1.4: the former `is_skyline_layer`, layers 0 and 1 by slot, was wrong for 29 of 106 worlds and is removed; docs/distance-streaming/backdrop) | library; W-A's world cache applies the shared rule |
 | (d)5 2P per viewport | `band` per world pass | by construction |
 
 Seams with other pieces (guest calls today, interfaces named in `guest_layout.h` `fn::`):
