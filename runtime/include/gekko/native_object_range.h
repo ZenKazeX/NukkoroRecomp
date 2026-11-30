@@ -92,6 +92,12 @@ public:
     };
     const Stats& stats() const noexcept { return stats_; }
 
+    // The owners' handlers, for another native owner that calls these functions from the original's call sites
+    // (NativeSetManager's pass): r3.. hold the arguments, LR the return site the caller passes (the spawn bookkeeping
+    // keys on it); the result is left in r3 (f1 for the radius), exactly as the installed handler leaves it.
+    void serve_in_range(Cpu& c) { in_range(c); }
+    void serve_out_of_range(Cpu& c) { out_of_range(c); }
+
     // The original arithmetic, exposed for the tests.
     static float in_range_limit(u32 range_byte) noexcept;
     static float out_of_range_radius(u32 range_byte, float margin) noexcept;

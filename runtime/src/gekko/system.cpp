@@ -3037,6 +3037,7 @@ void System::start() {
     }, "SE FrameSE (native)");
     frame_limiter_->install();
     object_range_->install();
+    set_manager_->set_object_range(object_range_.get());  // InRange / the leave test without a dispatch
     set_manager_->install();  // after s1_core::install: the native pass owns 0x800CAC08 (docs/distance-streaming/setobj)
     far_world::install(cpu_, *object_range_, set_manager_.get());  // Far World entity range + random isolation (off: nothing; far_world/entity_range.h)
     motion_store_->install();

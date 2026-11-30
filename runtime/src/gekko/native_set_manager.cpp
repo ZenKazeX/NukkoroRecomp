@@ -295,6 +295,21 @@ struct X {
         if (!guest_call_in_frame(c, target, link, args, result)) throw Stopped{};
         return result;
     }
+    // InRange 0x800CA970 / the leave test 0x800C9D54 from the original call site `site`: NativeObjectRange's handler
+    // directly when the game has it (it writes no frame, as in the game), a guest call otherwise.
+    u32 range_call(u32 target, u32 site, std::initializer_list<u32> args) {
+        NativeObjectRange* range = m.object_range();
+        if (range == nullptr) return call(target, site, args);
+        u32 r = 3;
+        for (u32 a : args) c.gpr[r++] = a;
+        const u32 lr = c.lr;
+        c.lr = site;
+        if (target == kInRange) range->serve_in_range(c);
+        else range->serve_out_of_range(c);
+        c.lr = lr;
+        if (c.stopped()) throw Stopped{};
+        return c.gpr[3];
+    }
     // Before a native call of another owned non-leaf function: its prologue stores LR (the return site) and its saved
     // registers from what the caller holds.
     void link(u32 site) { c.lr = site; }
@@ -657,7 +672,7 @@ bool try_spawn(X& x, u32 manager, u32 slot, u32 point) {
     if ((flags & kLive) != 0u || (flags & kHeld) != 0u) return false;
     // InRange through its address: NativeObjectRange owns it and keys its spawn bookkeeping (and Far World's spawn
     // policy) on this return address.
-    if ((x.call(kInRange, kLink800CA914, {manager, slot, point}) & 0xFFu) == 0u) return false;
+    if ((x.range_call(kInRange, kLink800CA914, {manager, slot, point}) & 0xFFu) == 0u) return false;
     x.w32(e + kEntryFlags, x.r32(e + kEntryFlags) & setobj::flag::kTrySpawnClear);
     const u32 index = x.r32(slot + kSlotFactory);
     const u32 factory = x.r32(x.r32(manager + kMgrTable) + (index << 2));
@@ -742,8 +757,8 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
             continue;
         }
         if ((flags & kRespawnWhenOut) != 0u) {
-            if ((x.call(kInRange, two ? kLink800CAB80 : kLink800CAD58, {manager, slot, eyes[0]}) & 0xFFu) != 0u) continue;
-            if (two && (x.call(kInRange, kLink800CAB98, {manager, slot, eyes[1]}) & 0xFFu) != 0u) continue;
+            if ((x.range_call(kInRange, two ? kLink800CAB80 : kLink800CAD58, {manager, slot, eyes[0]}) & 0xFFu) != 0u) continue;
+            if (two && (x.range_call(kInRange, kLink800CAB98, {manager, slot, eyes[1]}) & 0xFFu) != 0u) continue;
             x.or32(e + kEntryFlags, kRespawnArmed);
             ++x.m.mutable_stats().arms;
         }
@@ -1205,7 +1220,7 @@ u32 cb_release_near(X& x, u32 slot, u32 context) {
     const float d2 = setobj::xz_distance_squared(position, point);
     if (d2 > x.rf(context + 0x14u)) return slot;
     // The leave test through its address (NativeObjectRange; Far World keeps the original test for this caller).
-    if ((x.call(kOutOfRange, kLink801ED9C8, {slot}) & 0xFFu) != 0u) return slot;
+    if ((x.range_call(kOutOfRange, kLink801ED9C8, {slot}) & 0xFFu) != 0u) return slot;
     x.w32(sp + 8u, x.r32(entry_of(x, slot) + kEntryFlags));
     const u32 fl = x.r32(sp + 8u);
     if ((fl & kLive) != 0u) return slot;
@@ -1319,7 +1334,7 @@ u32 gadget_is_finished(X& x, u32 object) {
     }
     if (!done) {
         slot = x.r32(object + 0x28u);
-        done = slot != 0u && (x.call(kOutOfRange, kLink8015ACE0, {slot}) & 0xFFu) != 0u;
+        done = slot != 0u && (x.range_call(kOutOfRange, kLink8015ACE0, {slot}) & 0xFFu) != 0u;
     }
     if (done) x.w16(object + 4u, static_cast<u16>(x.r16(object + 4u) | 1u));
     return done ? 1u : 0u;
@@ -1603,7 +1618,7 @@ const Owner kOwners[] = {
     {kGadgetIsOutOfRange, "Gadget::IsOutOfRange", [](X& x) {
          Frame f(x, 0x10u);
          const u32 slot = x.r32(R3 + 0x28u);
-         R3 = (slot != 0u && (x.call(kOutOfRange, kLink8015AC18, {slot}) & 0xFFu) != 0u) ? 1u : 0u;
+         R3 = (slot != 0u && (x.range_call(kOutOfRange, kLink8015AC18, {slot}) & 0xFFu) != 0u) ? 1u : 0u;
      }},
     {kGadgetLeaveRequested, "Gadget::LeaveRequested", [](X& x) {
          Frame f(x, 0x10u);

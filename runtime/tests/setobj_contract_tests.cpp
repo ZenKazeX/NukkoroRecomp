@@ -221,7 +221,10 @@ struct Machine {
             });
         }
         range.install();  // both machines: the game's range owner (the base image has it)
-        if (native) set.install(true);  // every owner, the ones the game keeps as game code included
+        if (native) {
+            set.set_object_range(&range);  // as System does
+            set.install(true);
+        }  // every owner, the ones the game keeps as game code included
     }
 
     void prepare(u32 entry, const u32 args[4], double f1, const u32 saved[18]) {

@@ -35,6 +35,7 @@
 namespace gekko {
 
 class Cpu;
+class NativeObjectRange;
 
 class NativeSetManager {
 public:
@@ -56,6 +57,12 @@ public:
     // Runs the owner of `address` on `c` as if the guest had called it (pc at the entry, arguments in r3..). False when
     // `address` has no owner here. After a true return the caller continues at LR (the owner does not change pc).
     bool serve(u32 address, Cpu& c);
+
+    // The range owner of the game (NativeObjectRange): when set, InRange 0x800CA970 and the leave test 0x800C9D54 are
+    // served by calling its handlers directly from the original call sites (same LR, same result, no dispatch); unset,
+    // they are guest calls through their addresses.
+    void set_object_range(NativeObjectRange* range) noexcept { range_ = range; }
+    NativeObjectRange* object_range() const noexcept { return range_; }
 
     // Far World: the extended range. Unset (always with Far World off) the passes are the original's.
     void set_extended_range(setobj::ExtendedRange* policy) noexcept { extended_ = policy; }
@@ -84,6 +91,7 @@ public:
 private:
     Cpu& cpu_;
     setobj::ExtendedRange* extended_ = nullptr;
+    NativeObjectRange* range_ = nullptr;
     Stats stats_{};
 };
 
