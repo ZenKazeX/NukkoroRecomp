@@ -1031,6 +1031,9 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
     runtime/src/gekko/native_object_range.cpp
+    # ds-setobj: the layout-object manager, native (gekko/native_set_manager.h, installed by System) and its pure model
+    runtime/src/gekko/native_set_manager.cpp
+    runtime/src/setobj/set_objects.cpp
     runtime/src/far_world/entity_range.cpp
     runtime/src/far_world/rng_isolation.cpp
     runtime/src/gekko/native_attached_effects.cpp
@@ -3212,6 +3215,22 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME s1_core_layout_scan_tests COMMAND s1_core_layout_scan_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(s1_core_layout_scan_tests PROPERTIES TIMEOUT 1800 LABELS "reference;native-contract")
+        # ds-setobj: every owner of NativeSetManager against the original words (docs/distance-streaming/setobj/README.md);
+        # the second argument (the disc's files folder) adds the 130 retail set files and setid.bin when it exists.
+        add_executable(setobj_contract_tests runtime/tests/setobj_contract_tests.cpp)
+        target_link_libraries(setobj_contract_tests PRIVATE shadow_lift shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(setobj_contract_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET setobj_contract_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        get_filename_component(_setobj_files "${SHADOW_RECOMP_DOL}" DIRECTORY)
+        get_filename_component(_setobj_files "${_setobj_files}/../files" ABSOLUTE)
+        if(EXISTS "${_setobj_files}/setid.bin")
+            add_test(NAME setobj_contract_tests COMMAND setobj_contract_tests "${SHADOW_RECOMP_DOL}" "${_setobj_files}")
+        else()
+            add_test(NAME setobj_contract_tests COMMAND setobj_contract_tests "${SHADOW_RECOMP_DOL}")
+        endif()
+        set_tests_properties(setobj_contract_tests PROPERTIES TIMEOUT 3600 LABELS "reference;native-contract")
         # s1/target
         add_executable(s1_target2_contract_tests runtime/tests/s1_target2_contract_tests.cpp)
         target_link_libraries(s1_target2_contract_tests PRIVATE shadow_lift shadow_runtime_reference)

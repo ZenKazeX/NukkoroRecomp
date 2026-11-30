@@ -28,6 +28,7 @@
 namespace gekko {
 class Cpu;
 class NativeObjectRange;
+class NativeSetManager;
 }  // namespace gekko
 
 namespace gekko::far_world {
@@ -42,7 +43,9 @@ const Config& config() noexcept;
 
 // Installs the entity range (Far World on) or, off, only the read-only trace when SHADOW_FAR_WORLD_TRACE names a
 // file. After NativeObjectRange::install and s1_core::install.
-void install(Cpu& cpu, NativeObjectRange& range);
+// `set`: the native layout manager when the game installed it (its pass reports orig_seen through
+// setobj::ExtendedRange); null keeps the pre-pass hooks on 0x800CAC08 / 0x800CAA2C.
+void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set = nullptr);
 
 struct Stats {
     u64 far_spawns = 0;           // spawns admitted by the far range only

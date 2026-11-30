@@ -41,6 +41,7 @@
 #include "gekko/native_sound_banks.h"
 #include "gekko/native_stream_ring.h"
 #include "gekko/native_object_range.h"
+#include "gekko/native_set_manager.h"
 #include "gekko/native_gx_sync.h"
 #if !defined(SHADOW_RENDER_LIFTED)  // G5
 #include "gekko/native_immediate.h"
@@ -186,6 +187,7 @@ public:
     NativeAudio& audio() noexcept { return *audio_; }
     NativeFrameLimiter& frame_limiter() noexcept { return *frame_limiter_; }
     NativeObjectRange& object_range() noexcept { return *object_range_; }
+    NativeSetManager& set_manager() noexcept { return *set_manager_; }
     NativeMotionStore& motion_store() noexcept { return *motion_store_; }
     MotionBankStore& motion_banks() noexcept { return *motion_banks_; }
     NativeSoundBanks& sound_banks() noexcept { return *sound_banks_; }
@@ -933,6 +935,7 @@ private:
     std::unique_ptr<NativeAudio> audio_;
     std::unique_ptr<NativeFrameLimiter> frame_limiter_;
     std::unique_ptr<NativeObjectRange> object_range_;
+    std::unique_ptr<NativeSetManager> set_manager_;  // ds-setobj: the layout-object manager (docs/distance-streaming/setobj)
     std::unique_ptr<NativeMotionStore> motion_store_;
     std::unique_ptr<MotionBankStore> motion_banks_;
     std::unique_ptr<NativeSoundBanks> sound_banks_;
