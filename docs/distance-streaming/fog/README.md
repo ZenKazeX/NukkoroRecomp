@@ -69,10 +69,9 @@ original's word), E5 reaches the authored (0, 50, 150) and the +0x20 end 3500; t
 
 ## 3. What is installed
 
-`SHADOW_NATIVE_FOG=1` installs the 12 owners (system.cpp, after the shoe jets). **Default: not installed.** Installed, the
-tape gate passes 12/12; the A/B timing shows no cost in cycles but CPU seconds lean +0.5 %, so the default stays off
-(section 6). Nothing else changes with the switch off: the guest runs its own code,
-E5 steps from the read-back as in W-C.
+**Installed by default** (system.cpp, after the shoe jets): the 12 owners. `SHADOW_NATIVE_FOG=0` leaves the original
+guest code (the A/B baseline); then E5 steps from the read-back as in W-C. Default image: tape gate 12/12; not slower
+(the game thread spends 27 % less on the fog than with the original code; section 6).
 
 ## 4. Errata and switches
 
@@ -80,7 +79,7 @@ E5 steps from the read-back as in W-C.
 |---|---|---|
 | `SHADOW_ERRATA_E5` | E5 (D1 channel order, D2 no stall, D3 the +0x20 end) renderer-only, from the active entries of each gated run | on with `--far-world`; `=1` alone; `=0` / `SHADOW_ERRATA=0` off (W-C, unchanged) |
 | `SHADOW_ERRATA_E6` | E6 = D4: the authored event far planes (event8001 50000, event8004 15000) | on with `--far-world` (W-C's behaviour, kept), off otherwise; `=0` / `=1` override either way; `SHADOW_ERRATA=0` all off. It changes guest state (camera far -> frustum, on-screen tests), so it is never on in the default game. |
-| `SHADOW_NATIVE_FOG` | the native owners | off |
+| `SHADOW_NATIVE_FOG` | the native owners | **on**; `=0` runs the original guest code |
 | `SHADOW_FAR_HAZE_CAP`, `SHADOW_FAR_HAZE_BLACK_CAP`, `SHADOW_FAR_HAZE_START_MAX` | the haze policy hooks (`far_world/haze.h` HazePolicy): cap at the horizon (clamped to 0.95), the cap for black-fog stages, the latest start share | unset = W-C's values (0.35, 0.35, 0.9): no change |
 
 E6 inside the native owner: the owner of 0x8017438C applies `errata::event_script_loaded_entry` before its swaps (one
@@ -126,18 +125,40 @@ repository's copy lacks `tools\behaviour_layout.txt` - with `-Env SHADOW_RETAIL_
 
 | run | result |
 |---|---|
-| owners off (default) | PASS 12/12 (`.build\gate\fog-off`) |
+| owners off (`SHADOW_NATIVE_FOG=0` today; the default then) | PASS 12/12 (`.build\gate\fog-off`) |
 | owners on, first build (Init hooked) | FAIL: startup refuses a hook on 0x8016A734, an inlined leaf -> Init carried by the getter |
 | owners on, `guest_call` version | 10/12: behaviour, audio, screenshots equal; both state digests differ in ONE word, 0x80F4E7F8 (the game thread's stack: no LR save word, guest_call's extra frame) -> every frame word reproduced |
 | owners on, frames reproduced, calls through s1 `call_guest` | FAIL: execution fault at 1.3 s (no production entry rearm) -> `guest_bl` |
 | **owners on, final (`eedd119`)** | **PASS 12/12** (`.build\gate\fog-on4`): Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd + exact diff, screenshots 5ff173d70e8e, Final Haunt state 46e94ea3142c, audio fa2abc800651039e |
 
-**A/B timing** (`ab_tape.ps1`, Westopolis, 5 rounds ABBA, exclusive; same exe, A `SHADOW_NATIVE_FOG=0`, B `=1`; shoe
-jets default): every run's state e0a60c4f3296 (ON = OFF). Medians: CPU 19.953 s (A) vs 20.063 s (B), +0.55 %, B
-higher in 5 of 5 rounds; cycles 59.85 G vs 59.83 G (-0.03 %, B lower in 2 of 5); wall 20.29 s vs 20.29 s. The exec
-runs once per frame, too little to measure, but the CPU-seconds lean is one-sided. **Decision: not installed by
-default** ("nothing gets slower" is not shown). `SHADOW_NATIVE_FOG=1` installs it and is gate-clean. To make it the
-default: a longer A/B or a game-thread profile showing no cost.
+**A/B timing** (`ab_tape.ps1`, exclusive, interleaved ABBA; the same exe, A `SHADOW_NATIVE_FOG=0`, B `=1`; shoe jets
+default). ON and OFF produce the same state in every run (Westopolis e0a60c4f3296, Final Haunt f95128aae2d3).
+Medians, B vs A:
+
+| image | tape, rounds | CPU s | cycles | wall |
+|---|---|---|---|---|
+| eedd119 (getter hooked) | Westopolis x5 | +0.55 % (B higher 5/5) | -0.03 % (2/5) | 0.00 % |
+| eedd119 (getter hooked) | Westopolis x10 | -0.31 % (3/10) | +0.00 % (6/10) | -0.05 % (4/10) |
+| eedd119 (getter hooked) | Final Haunt x10 | -0.30 % (3/10) | +0.26 % (5/10) | +0.32 % (6/10) |
+| **e3e9f39 (final)** | Westopolis x10 | +0.39 % (6/10) | +0.15 % (7/10) | +0.32 % (7/10) |
+| **e3e9f39 (final)** | Final Haunt x10 | -1.42 % (5/10) | -0.20 % (5/10) | -0.25 % (5/10) |
+
+The sign flips between runs of the same code: the scatter is the machine's (about +-0.4 %), not the fog. The first
+run's one-sided +0.55 % did not repeat.
+
+**Game-thread profile** (GEKKO_SELF_SAMPLE, 100 us, Westopolis, one exclusive run per arm, final image; a sample counts
+when any frame of its stack is a `gekko::fog` function or one of the original fog functions `fn_8016A4EC .. 8016AD3C`,
+`fn_8017438C / 80174480 / 80174500`, callees included): **ON 87 of 40,479 samples (0.215 %), OFF 120 of 40,520
+(0.296 %)**. The owners cost the game thread about 27 % less than the code they replace (fewer calls: the area test,
+the getters and memset are native; the stack writes are a few dozen stores).
+
+One cost was found and removed on the way. Hooking FogMgr_Get 0x8016A8AC put it into the same HLE filter slot as
+PIXELTORGB 0x80492F10 (`Cpu::hle_slot_of`; the run's "HLE filter: 22 of 827 hooked slots shared" line). A shared slot
+sends every call that hashes there to the slow lookup. Get is no longer hooked (every owner runs it natively), and the
+final image has the baseline's 21 shared slots.
+
+**Decision: installed by default** (`e3e9f39`). Gate of the default image: **PASS 12/12** (`.build\gate\fog-default`),
+with the same reference hashes as above.
 
 Open:
 - The RW driver scaffold's fog cases are a transcription reviewed equal to `GxFogDevice`, not wired to it (R5 deletes
