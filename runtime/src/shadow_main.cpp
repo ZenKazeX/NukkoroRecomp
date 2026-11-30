@@ -4138,6 +4138,8 @@ int run(Options options) {
     }
     std::cout << "\nExecuting the original PAL game image from its entry point...\n";
     gekko::assets::pf_load_stamp("guest_start");
+    // The storage's background file opens start now, after the renderer's start-up (docs/io/io-core/README.md 6).
+    shadow::backends::start_background_opens(system.assets().storage());
     // Game time: where this session started and where the budget ends it.
     const gekko::u64 initial_game_ticks = system.game_ticks();
     const gekko::u64 budget_end_ticks =

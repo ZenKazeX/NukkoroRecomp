@@ -51,11 +51,15 @@ class NioBacked {
 public:
     virtual const nio::Vfs& vfs() const noexcept = 0;
     virtual nio::Engine& engine() const noexcept = 0;
+    // Starts the background opens of every file (once; armed at enumeration unless GEKKO_ASSET_PREOPEN=0). The game
+    // calls it when the guest starts, after the renderer's start-up.
+    virtual void start_background_opens() const noexcept = 0;
 
 protected:
     ~NioBacked() = default;
 };
 const NioBacked* nio_backed(const runtime::v1::Storage* storage) noexcept;
+void start_background_opens(const runtime::v1::Storage* storage) noexcept;
 
 // The names create_storage accepts, in registry order.
 std::vector<std::string_view> storage_backend_names();

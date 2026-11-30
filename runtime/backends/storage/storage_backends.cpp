@@ -4,6 +4,7 @@
 #include "shadow/backends/storage_backends.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -112,10 +113,12 @@ protected:
         if (!converted_) {
             vfs_.seal();
             converted_ = true;
-            // the host's file opens move off the game thread's reads (GEKKO_ASSET_PREOPEN=0 is the control, as for
-            // the mapped provider before nio) - host timing only
+            // The host's file opens move off the game thread's reads (GEKKO_ASSET_PREOPEN=0 is the control, as for the
+            // mapped provider before nio) - host timing only. Armed here, STARTED by start_background_opens() when the
+            // guest starts: mapping ~3,600 files at once contends with the renderer's start-up for the process's
+            // memory-manager locks (measured: +10..20 ms of renderer start-up on a warm boot).
             const char* setting = std::getenv("GEKKO_ASSET_PREOPEN");
-            if (setting == nullptr || setting[0] != '0') (void)vfs_.preopen(*engine_);
+            preopen_armed_.store(setting == nullptr || setting[0] != '0', std::memory_order_release);
         }
         return Status::Ok;
     }
@@ -124,6 +127,17 @@ protected:
     nio::Engine* engine_ = &nio::Engine::shared();
     std::mutex enumerate_lock_;
     bool converted_ = false;
+    mutable std::atomic<bool> preopen_armed_{false};
+
+public:
+    void start_background_opens() const noexcept override {
+        if (preopen_armed_.load(std::memory_order_relaxed) && preopen_armed_.exchange(false)) {
+            try {
+                (void)vfs_.preopen(*engine_);
+            } catch (...) {
+            }
+        }
+    }
 };
 
 // ---- host-directory ----------------------------------------------------------------------------------------------
@@ -235,6 +249,10 @@ private:
 
 const NioBacked* nio_backed(const runtime::v1::Storage* storage) noexcept {
     return dynamic_cast<const NioBacked*>(storage);
+}
+
+void start_background_opens(const runtime::v1::Storage* storage) noexcept {
+    if (const NioBacked* nio = nio_backed(storage)) nio->start_background_opens();
 }
 
 std::vector<std::string_view> storage_backend_names() { return {"host-directory", "gamecube-disc"}; }

@@ -231,20 +231,28 @@ public:
             const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
             n = std::min(4u, std::max(2u, hw / 4u));
         }
-        workers_.reserve(n);
-        for (unsigned i = 0; i < n; ++i) {
-            workers_.emplace_back([this, i] {
-                name_thread(config_.name + " io " + std::to_string(i));
-                worker();
-            });
-        }
+        worker_count_ = n;
+    }
+
+    // The workers start with the first queued request, not with the engine: a process whose start-up only reads
+    // inline (the game's boot) creates no thread until it queues work.
+    void ensure_workers() {
+        std::call_once(workers_once_, [this] {
+            workers_.reserve(worker_count_);
+            for (unsigned i = 0; i < worker_count_; ++i) {
+                workers_.emplace_back([this, i] {
+                    name_thread(config_.name + " io " + std::to_string(i));
+                    worker();
+                });
+            }
+        });
     }
 
     ~Core() { shutdown(); }
 
     const Engine::Config& config() const noexcept { return config_; }
     Backend backend() const noexcept { return backend_; }
-    unsigned workers() const noexcept { return static_cast<unsigned>(workers_.size()); }
+    unsigned workers() const noexcept { return worker_count_; }
 
     // ---- submission ----
 
@@ -259,6 +267,7 @@ public:
     }
 
     void enqueue(const std::shared_ptr<RequestState>& state) {
+        ensure_workers();
         counters_.submitted.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> hold(queue_mutex_);
@@ -768,6 +777,7 @@ public:
     }
 
     void shutdown() {
+        std::call_once(workers_once_, [] {});  // no worker may start after this
         std::vector<std::shared_ptr<RequestState>> abandoned;
         {
             std::lock_guard<std::mutex> hold(queue_mutex_);
@@ -863,6 +873,8 @@ private:
     std::atomic<std::uint64_t> inflight_{0};
     bool stopping_ = false;
     std::vector<std::thread> workers_;
+    unsigned worker_count_ = 0;
+    std::once_flag workers_once_;
 #ifdef _WIN32
     HANDLE port_ = nullptr;
     std::mutex assoc_mutex_;
