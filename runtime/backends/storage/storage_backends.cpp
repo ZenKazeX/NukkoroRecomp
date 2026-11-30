@@ -113,12 +113,13 @@ protected:
         if (!converted_) {
             vfs_.seal();
             converted_ = true;
-            // The host's file opens move off the game thread's reads (GEKKO_ASSET_PREOPEN=0 is the control, as for the
-            // mapped provider before nio) - host timing only. Armed here, STARTED by start_background_opens() when the
-            // guest starts: mapping ~3,600 files at once contends with the renderer's start-up for the process's
-            // memory-manager locks (measured: +10..20 ms of renderer start-up on a warm boot).
+            // Background opens of every file are OPT-IN (GEKKO_ASSET_PREOPEN=1; started by start_background_opens() when
+            // the guest starts). Measured (docs/io/io-core/README.md 6): mapping ~3,600 files at once contends with the
+            // process's start-up for the memory manager - at mount it cost the renderer's start-up 10..20 ms on a warm
+            // boot, at guest start the stage load 50 ms - and a cold boot gained nothing from it. Files open on first
+            // use instead (one CreateFile + mapping per file the game actually reads; the asyncio page-in follows).
             const char* setting = std::getenv("GEKKO_ASSET_PREOPEN");
-            preopen_armed_.store(setting == nullptr || setting[0] != '0', std::memory_order_release);
+            preopen_armed_.store(setting != nullptr && setting[0] == '1', std::memory_order_release);
         }
         return Status::Ok;
     }
