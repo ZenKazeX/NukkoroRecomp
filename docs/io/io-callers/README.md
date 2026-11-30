@@ -86,14 +86,19 @@ file resident (the OS reads it in large requests, then one touch per page), off 
 The game thread never waits at the open.
 
 **The rule.** The guest sees a file's bytes only through the copy the original makes, at the original point (the
-RtGCNFS read's transfer, `device_read`). Right before the FIRST copy out of a file, the transfer gate settles its host
-request:
-- complete -> the copy proceeds (no wait);
-- running on a worker -> the game thread blocks there until it completes;
-- still queued -> it is dropped and the copy reads the bytes itself.
+RtGCNFS read's transfer, `device_read`), in the original order. Right before the FIRST copy out of a file, the transfer
+gate settles its host request, and never blocks:
+- complete -> Ready, the copy proceeds;
+- still queued or running -> InFlight: raised to the front of the queue and left to finish beside the copy (the copy
+  and the worker bring the same pages in; whichever touches a page first takes the fault).
 
-The copy then comes from the same host file in every case, so guest memory, registers and timing-visible state are a
-function of game state alone, never of host timing; host I/O only decides how long the game thread waits. A file
+The copy comes from the same host file in every case, so guest memory, registers and timing-visible state are a
+function of game state alone, never of host timing; host I/O only changes how many page faults the game thread takes.
+
+A blocking variant (wait for a running request, drop a queued one - the literal "block at the publication point"
+reading of the brief) was built first (image a625e69d): gate 12/12, but +0.70 % game-thread cycles on the exclusive
+Westopolis A/B (every one of 5 pairs slower): dropping the queued requests made the game thread fault most pages itself
+(2.3 MB made resident instead of 11 MB). The non-blocking rule replaced it (image 47df1290). A file
 closed before any copy drops its request (`closed_unread`). For TBGRead the copy is at the reaper of the pass after the
 spawn: a full pass of lead for the host read. For the sync loads (0x800450C4, ONE Open) the copy follows the open at
 once: the rule degenerates to "the copy reads it" unless a worker was already on it.
@@ -109,7 +114,7 @@ build; it is not vendored (no copy of nio headers in this branch, so the merge h
 
 `runtime/tests/io_callers_tests.cpp` (CTest `io_callers_tests`, labels reference / native-runtime): ORIGINAL runs the
 functions as original words in the reference interpreter, NATIVE runs the production installer (`IoCallers::install`,
-with the port and the gate). The same script of 100+ calls covers every path: every RwFopen mode, the device scan
+with the port and the gate). The same script of 84 calls per configuration covers every path: every RwFopen mode, the device scan
 (found / unknown device / no device), the default file system and its absence, the manager's error callback (codes 4,
 6, 8), every record busy, reads of every chunk shape (cache fill / serve, direct, past the end, size 0), every seek
 origin (and the refused ones), an async record's seek preset, setPosition's methods 0..4, isEOF at -1, getStatus,
@@ -153,6 +158,20 @@ Results: see section 7.
 - `extract/liveness-roots*.txt` must be regenerated after the merge (tools/ppcrecomp/liveness_roots.py --out, three
   files; the native_liveness_roots tests refuse stale files).
 
-## 7. Results
+## 7. Results (2026-11-30)
 
-(Filled from the runs: section 8 of the final report.)
+| what | result |
+|---|---|
+| `io_callers_tests` | 252 calls against the original (84 x configurations A, A1, B), 0 failures; config A: 28 real yields (continuation entries exercised), A1: inline; 5/5 negative controls detected; port host tests (1 and 4 workers, 400 requests, cancellation, settle) pass |
+| `native_rtgcnfs_tests` (open observer signature, transfer gate, close observer) | 35 calls, 0 failures |
+| `ds_asyncio_tests` (switches removed) | 18,110 exists cases, 72,647 checks, 0 failures |
+| tape gate, image 47df1290 (io-callers default, no switch) | **PASS 12/12** (`.build/gate/img-2/result.json`); the blocking variant a625e69d also passed 12/12 |
+| owners hit in the gate's Westopolis run | RwFopen 94, RwFclose 94, RwFread 191, RwFgets 162, setPosition 160, TBGRead request 15, completion Task 15 (its continuation entry 0x80045868 once: a requester callback that left), RtFSManagerFOpen 15, RwFexist 2, fExists 2 |
+| exclusive A/B, Westopolis x5, base e81416bf (ds-asyncio's 11abaf1 image, gate 12/12) vs 47df1290 | game-thread cycles 59.81 G vs 59.86 G (+0.09 %, pairs mixed: noise); CPU 20.02 s vs 19.97 s; state hash equal every run |
+| stage load, warm (GEKKO_PF_LOAD_STAMP, the same 10 runs) | state0 -> init_done: A 28.98 ms, B 28.92 ms (means); guest start -> first gameplay frame: medians A 85.9 ms, B 87.8 ms (one B outlier at 97.0 ms) |
+| stage load, cold | not measured: flushing the system file cache needs administrator rights (standby-list purge); the tapes always run warm |
+| host I/O per Westopolis run | 109 opens queued, 83 first copies (15 found complete, 68 in flight), 26 closed unread; 10.75 MB made resident in 2 ms of worker time; the game thread never waited |
+
+Still guest code in scope and why: `INVENTORY.md` (44 rows: boot-once constructors and registration, RtFS manager
+bookkeeping, path helpers of the RW stream layer, glue wrappers whose calls are owners now, the read-pause setter and
+the registry entry kept as guest calls for state identity, the disc-error screen remnants).
