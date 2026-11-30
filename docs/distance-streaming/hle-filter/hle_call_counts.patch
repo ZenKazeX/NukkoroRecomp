@@ -1,8 +1,8 @@
 diff --git a/runtime/include/gekko/cpu.h b/runtime/include/gekko/cpu.h
-index 3420eb2..2c62d04 100644
+index 43fe3bb..a3a2100 100644
 --- a/runtime/include/gekko/cpu.h
 +++ b/runtime/include/gekko/cpu.h
-@@ -1054,6 +1054,7 @@ public:
+@@ -1053,6 +1053,7 @@ public:
      // Calls that got past the inline filter. Counted on the out-of-line side
      // only, so the reject path stays call- and write-free.
      u64 hle_slow_calls() const noexcept { return hle_slow_calls_; }
@@ -11,7 +11,7 @@ index 3420eb2..2c62d04 100644
      // ---- lowered call sites (gekko/lift_sites.h, extract/lift-sites.txt) ------
      //
 diff --git a/runtime/src/gekko/cpu.cpp b/runtime/src/gekko/cpu.cpp
-index e837e37..07372e1 100644
+index ab81488..f98bfdd 100644
 --- a/runtime/src/gekko/cpu.cpp
 +++ b/runtime/src/gekko/cpu.cpp
 @@ -579,7 +579,11 @@ void Cpu::rebuild_hle_slots() noexcept {
@@ -26,8 +26,8 @@ index e837e37..07372e1 100644
 +    const bool all = verifying_ || memory_fault_.latched || count_calls;
      hle_slots_all_ = all;
      hle_shared_.clear();
-     hle_shared_groups_.clear();
-@@ -759,6 +763,10 @@ bool Cpu::try_hle_slow(u32 address) {
+     std::fill(std::begin(hle_slots_), std::end(hle_slots_), all ? kHleSlotAll : kHleSlotEmpty);
+@@ -753,6 +757,10 @@ bool Cpu::try_hle_slow(u32 address) {
      // exactly once outside the oracle and verifies a declined call's
      // translated body as its own segment.
      ++hle_slow_calls_;
