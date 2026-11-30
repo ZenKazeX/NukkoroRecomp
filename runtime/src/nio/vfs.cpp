@@ -134,6 +134,7 @@ struct Vfs::Impl {
         Node* node = walk(parts, true, true, error, path, created);
         if (node == nullptr) return false;
         const std::uint64_t size = source->size();
+        node->size = size;
         if (created) {
             Entry e;
             e.id = FileId{static_cast<std::uint32_t>(entries.size())};
@@ -160,21 +161,29 @@ struct Vfs::Impl {
     // The lookup maps (folded path -> file, directory, index in the parent) are built on first need: a lookup, or a
     // replacement during the build. A mount that only enumerates (the game's storage) never pays for them.
     std::once_flag index_once;
+    bool indexed = false;
     void ensure_index() {
-        std::call_once(index_once, [this] { index_node(root, std::string()); });
+        std::call_once(index_once, [this] {
+            index_node(root, std::string(), std::string());
+            indexed = true;
+        });
     }
-    void index_node(const Node& node, const std::string& folded_prefix) {
+    // Also gives each entry its full path (scan_fast leaves it empty: the boot path never asks for it).
+    void index_node(const Node& node, const std::string& folded_prefix, const std::string& prefix) {
         for (std::size_t i = 0; i < node.children.size(); ++i) {
             const Node& c = node.children[i];
             std::string folded = folded_prefix;
             if (!folded.empty()) folded.push_back('/');
             for (const char ch : c.name) folded.push_back(lower(ch));
+            std::string path = prefix.empty() ? c.name : prefix + "/" + c.name;
             child_index.emplace(folded, i);
             if (c.directory) {
                 directories[folded] = true;
-                index_node(c, folded);
+                index_node(c, folded, path);
             } else {
                 files[folded] = c.file;
+                Entry& e = entries[c.file.value];
+                if (e.path.empty()) e.path = std::move(path);
             }
         }
     }
@@ -190,8 +199,8 @@ struct Vfs::Impl {
         std::error_code ec;
         for (const auto& item : std::filesystem::directory_iterator(dir, ec)) {
             std::string name = utf8(item.path().filename());
-            std::string path = prefix.empty() ? name : prefix + "/" + name;
             if (item.is_directory(ec)) {
+                const std::string path = prefix.empty() ? name : prefix + "/" + name;
                 Node made;
                 made.name = std::move(name);
                 made.directory = true;
@@ -209,10 +218,10 @@ struct Vfs::Impl {
                 e.size = size;
                 e.layer = layer;
                 e.source = lazy_host_file(item.path(), size, options);
-                e.path = std::move(path);
                 Node made;
                 made.name = std::move(name);
                 made.file = e.id;
+                made.size = size;
                 node.children.push_back(std::move(made));
                 entries.push_back(std::move(e));
                 stats.bytes += size;
@@ -296,7 +305,25 @@ bool Vfs::add_extra_file(const std::filesystem::path& host, std::string name) {
     if (!std::filesystem::is_regular_file(host, ec)) return false;
     const std::uint64_t size = std::filesystem::file_size(host, ec);
     if (ec) return false;
-    if (!impl_->place(name, lazy_host_file(host, size), Layer::Extra, nullptr)) return false;
+    // a new root file: appended directly (no lookup index needed on the boot path)
+    Impl& m = *impl_;
+    Entry e;
+    e.id = FileId{static_cast<std::uint32_t>(m.entries.size())};
+    e.path = name;
+    e.size = size;
+    e.layer = Layer::Extra;
+    e.source = lazy_host_file(host, size);
+    Node made;
+    made.name = name;
+    made.file = e.id;
+    made.size = size;
+    if (m.indexed) {
+        m.child_index.emplace(fold(name), m.root.children.size());
+        m.files[fold(name)] = e.id;
+    }
+    m.root.children.push_back(std::move(made));
+    m.entries.push_back(std::move(e));
+    m.stats.bytes += size;
     return true;
 }
 
@@ -364,17 +391,21 @@ bool Vfs::is_directory(std::string_view path) const noexcept {
 }
 
 const Vfs::Entry* Vfs::entry(FileId id) const noexcept {
+    impl_->ensure_index();  // fills the entries' paths
     return id.valid() && id.value < impl_->entries.size() ? &impl_->entries[id.value] : nullptr;
 }
 
 SourcePtr Vfs::source(FileId id) const noexcept {
-    const Entry* e = entry(id);
-    return e ? e->source : nullptr;
+    // no index needed: the boot path's reads come here
+    return id.valid() && id.value < impl_->entries.size() ? impl_->entries[id.value].source : nullptr;
 }
 
 std::size_t Vfs::file_count() const noexcept { return impl_->entries.size(); }
 const Vfs::Node& Vfs::root() const noexcept { return impl_->root; }
-std::span<const Vfs::Entry> Vfs::entries() const noexcept { return impl_->entries; }
+std::span<const Vfs::Entry> Vfs::entries() const noexcept {
+    impl_->ensure_index();
+    return impl_->entries;
+}
 
 Vfs::Stats Vfs::stats() const noexcept {
     Stats st = impl_->stats;

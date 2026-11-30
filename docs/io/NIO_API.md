@@ -133,3 +133,6 @@ This makes the guest-visible trace a function of the game state alone; the tape 
 - 1.0 (2026-11-29): first version.
 - 1.1 (2026-11-30, addition): `Engine::Config::max_prefetch_running` (default 1): Prefetch-priority work runs at most
   this many at a time. Source-compatible.
+- 1.2 (2026-11-30, addition): `Vfs::Node::size` (a file node's size, so a tree walk needs no entry lookup). Lookup
+  indexes and `Entry::path` are now filled on first need (any of `find`, `is_directory`, `entry`, `entries`); `source`
+  and `root` never build them. Source-compatible; thread-safe as before.

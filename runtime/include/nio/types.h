@@ -17,7 +17,7 @@ namespace nio {
 
 // The API version: major changes only with an entry in docs/io/NIO_API.md "Changes".
 inline constexpr int kApiMajor = 1;
-inline constexpr int kApiMinor = 1;
+inline constexpr int kApiMinor = 2;
 
 enum class Status : std::uint8_t {
     Ok = 0,

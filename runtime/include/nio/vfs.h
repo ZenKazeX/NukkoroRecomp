@@ -65,6 +65,7 @@ public:
         std::string name;        // empty for the root
         bool directory = false;
         FileId file;             // files only
+        std::uint64_t size = 0;  // files: the serving entry's size (API 1.2)
         std::vector<Node> children;  // directories only, in creation order
     };
 

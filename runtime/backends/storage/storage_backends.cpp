@@ -43,8 +43,7 @@ Status to_storage(const nio::Vfs& vfs, const nio::Vfs::Node& node, StorageNode& 
     out.name = node.name;
     out.directory = node.directory;
     if (!node.directory) {
-        const nio::Vfs::Entry* e = vfs.entry(node.file);
-        out.size = e ? e->size : 0u;
+        out.size = node.size;
         out.key = node.file.value;
         return Status::Ok;
     }
@@ -143,6 +142,7 @@ public:
     // The host tree is scanned once; later calls return the same tree (and the same keys).
     Status enumerate(StorageNode& root, std::string& message) override {
         std::lock_guard<std::mutex> hold(enumerate_lock_);
+        gekko::assets::pf_load_stamp("enumerate_begin");  // GEKKO_PF_LOAD_STAMP=1 only (measurement)
         if (!converted_) {
             std::error_code ec;
             if (!std::filesystem::is_directory(root_, ec)) {
@@ -183,7 +183,9 @@ public:
                 }
             }
         }
-        return publish(root, message);
+        const Status published = publish(root, message);
+        gekko::assets::pf_load_stamp("enumerate_end");
+        return published;
     }
 
 private:
