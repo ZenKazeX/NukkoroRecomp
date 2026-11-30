@@ -97,7 +97,7 @@ Results of the run: section 6.
 ## 3. What is installed (second round, 2026-11-30)
 
 **Owners** (`runtime/src/landdisp/install.cpp`, installed by `LiftedRender::install_owners` in the lifted build;
-**opt-in: `SHADOW_NATIVE_LANDDISP=1`**, default off - reason below):
+**on by default; `SHADOW_NATIVE_LANDDISP=0` turns them off**):
 
 | entry | owner | what runs natively |
 |---|---|---|
@@ -131,25 +131,27 @@ With the owners off, the old detection runs (recipe size there corrected to 0x43
 worlds' +-1e7 box; read-only; proven equal to the guest walk at the guest far). Draws, recipe and haze unchanged.
 Not re-measured with Far World on (no ON screenshots or state-identity run was made in this round).
 
-**Blocker 3 (gate) - NOT cleared.** Image L1 (owners on by default, md5 a33b2baf): 10 of 12 checks equal - Westopolis
-behaviour (+ `behaviour_diff --exact` PASS), both audio dumps, the 10 screenshots - but both state digests differ:
-Westopolis b22d65c676f9 (expected 6d9d956eec70), Final Haunt c2da1359b373 (expected 46e94ea3142c). `state_diff.py`
-against the reference run: exactly 2 of 500 64 KiB blocks per tape, 0x805B0000 and 0x80600000. Peeking both blocks
-(`--report-peek`) in Final Haunt, owners off vs on: 161 bytes differ in 0x8060C238..0x8060C462, the main thread's stack
-BELOW its live r1, and the same 0x22A-byte window again at 0x805B3468..0x805B3692 (a copy of that stack window). The
-original's bytes there are dead frames of the last world sync (return addresses 0x804626E0 / 0x80488310 inside
-WorldSyncCamera / RwFrameGetLTM, its 0x170-byte frame); with the owners on those frames are never written (the walk
-runs on the host stack) and other calls' leftovers remain. No live guest byte differs (everything else, 498 blocks,
-is equal; behaviour and audio are equal). Making the dead stack equal would mean writing every replaced function's
-stack frame image (saved registers with the original's register values, LR slots, back chains, locals such as the
-walk's 76-entry traversal stack) at the original depths - emulating the PowerPC stack, the opposite of a native rewrite.
-This holds for any native owner that replaces non-leaf guest code whose frames are the deepest of a frame. Resolution
-needs a gate decision (coordinator / user): digest guest memory with each thread's dead stack (below its saved r1)
-excluded or zeroed, then this image gates as is. Until then the owners are opt-in; image L2 (this branch's default,
-owners off) passes the gate **12/12** (Westopolis state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd
-+ --exact PASS, 10 shots 5ff173d70e8e; Final Haunt state 46e94ea3142c, audio fa2abc800651039e).
+**Blocker 3 (gate) - cleared (third round, 2026-11-30).** The first installed image (L1) failed only the two state
+digests: 161 bytes of DEAD stack below r1 (0x8060C238..0x8060C462, mirrored at 0x805B3468..0x805B3692) held other
+leftovers than the original's (its WorldSyncCamera / RwFrameGetLTM frames). The owners are now faithful to the guest
+stack (`runtime/src/landdisp/owners.cpp`): every frame they replace is written word for word at the original depth -
+prologues, saved registers with the original's values, LR slots, back chains, the walk's locals (+8 .. +0x3C) and
+traversal stack (+0x40 ..), _rwSqrt's word - including the callees they run natively (AddCamera, the recipe,
+RpWorldRender, ForAll, the sector loop and sector draw, the sphere, RwFrameGetLTM), and the game's callees are entered
+with `guest_bl` (a marked copy of rewrite/ds-fog eedd119: r1 unchanged, the original LR, the non-volatile registers
+holding the original's values). The frames are listed at the top of owners.cpp. Proof: three owner suites in
+`landdisp_tests` (sync + walk 1,500 cases, recipe 2,000, exec 1,500) compare the 0x3000 bytes below the caller's r1
+(pre-filled with the same random bytes), r1, LR, r13..r31 and all memory with the originals: PASS. Known approximation
+outside the proven domain: the walk's allocation-FAILURE path calls the variadic _rwerror with cr1eq cleared, as the
+original, but with the FPRs as they are (the original's f1..f8 are spilled by that callee); a failed RwRealloc / RwMalloc
+never happens on the tapes.
 
-Timing (owners on vs off, same image L2, exclusive A/B): section 7.
+Result, image L3 (owners ON by default; `SHADOW_NATIVE_LANDDISP=0` turns them off): gate **PASS 12/12** - Westopolis
+state 6d9d956eec70, audio c64ee7883f980f73, behaviour 1c58e3df08dd + `behaviour_diff --exact` PASS, 10 shots
+5ff173d70e8e; Final Haunt state 46e94ea3142c, audio fa2abc800651039e (owner hits in the run: exec 283,050, recipe
+169,875, sync 375,270).
+
+Timing (owners on vs off, same image, exclusive A/B): section 7.
 
 ## 4. Contracts that differ on purpose
 
@@ -211,18 +213,18 @@ Not run: the tape gate and A/B timing (nothing is installed, section 3).
 
 ## 7. Timing of the owners (2026-11-30)
 
-Same image L2, owners off (A, `SHADOW_NATIVE_LANDDISP=0`) vs on (B, `=1`), `wt-fix-shoes\tools\native\ab_tape.ps1`, 4
-interleaved rounds per tape under one exclusive reservation, headless (runs in `.build\ab\west`, `.build\ab\fh`):
+Same image, owners off (A, `SHADOW_NATIVE_LANDDISP=0`) vs on (B, `=1`), `wt-fix-shoes\tools\native\ab_tape.ps1`, 4
+interleaved rounds per tape under one exclusive reservation, headless; one environment variable per arm (`ab_tape.ps1`
+passes two `-Env` pairs to run_tape as one string, `A=1,B=1` becoming A = "1,B=1").
 
-| tape | game thread CPU A median | B median | B vs A | game cycles B vs A | verdict |
+Image L3 (faithful owners; runs in `.build\ab\west3`, `.build\ab\fh3`). The state hashes of both arms are equal:
+
+| tape | game thread CPU, A median | B median | B vs A | game cycles B vs A | verdict |
 |---|---|---|---:|---:|---|
-| Westopolis | 20.133 s | 19.867 s | -1.32 % (lower in 3/4) | -0.33 % | inside the run-to-run spread: not slower |
-| Final Haunt | 7.586 s | 7.562 s | -0.31 % (lower in 3/4) | -0.01 % | inside the run-to-run spread: not slower |
+| Westopolis | 20.023 s | 19.820 s | -1.01 % (lower in 4/4) | -0.77 % (4/4, outside the spread) | faster |
+| Final Haunt | 7.656 s | 7.602 s | -0.71 % (2/4) | -1.17 % (4/4, inside the spread) | not slower |
 
-The B runs list the three owners with their hits (Westopolis exec 283,050, recipe 169,875, sync 375,270 in the gate run).
-The state hashes of the arms differ (the dead-stack window of section 3). Note: `ab_tape.ps1` passes two `-Env` pairs to
-run_tape as one string (`A=1,B=1` becomes A = "1,B=1"): a first A/B with two variables per arm never turned the owners on;
-these runs use one variable per arm (the shoe-jet variable is unset in both, which does not change the comparison).
+Earlier image L2 (owners without the stack frames): Westopolis -1.32 % / Final Haunt -0.31 % CPU, inside the spread.
 
 ## 8. Corrections to the RE record
 
