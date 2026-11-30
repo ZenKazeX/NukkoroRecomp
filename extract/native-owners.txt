@@ -865,3 +865,132 @@
 0x80046418 LandALoad ColiLoaded
 0x800463A8 LandALoad TexDictLoaded
 0x80046A60 LandALoadMananger::~LandALoadMananger
+# runtime/src/stageload/guest_owners.cpp (stageload::guest::install; docs/distance-streaming/stageload/README.md
+# "Installed"): the stage-load flow. Must equal stageload::guest::installed_owners() (native_file_api_tests). The
+# "entry:" rows are the return sites of the resumable owners (build, StageManager update, ResourceManager update,
+# ResourceManagerTask exec): a callee that yields returns there and the owner resumes. SHADOW_NATIVE_STAGELOAD=OFF
+# drops every "stageload:" row (the A/B baseline). Proven but not installed: 0x800CA7F0 (setid marks) and the stage-table
+# / record leaves and singletons (installed_in_game).
+0x800127F8 stageload: ResourceManager::remove
+0x800128D8 stageload: ResourceManager::addDynamic
+0x8001299C stageload: ResourceManager::add
+0x801773CC stageload: TStageInitalizeTask::blocksReady
+0x80177510 stageload: TStageInitalizeTask::exec
+0x80177684 stageload: TStageInitalizeTask::ctor
+0x80177868 stageload: StageManager::requestDat
+0x801781B8 stageload: StageManager::teardown
+0x8017837C stageload: StageManager::retryDat
+0x80178B38 stageload: StageManager::requestEnd
+0x80178C2C stageload: StageManager::ctor
+0x80203BC4 stageload: StageRecord::set
+0x802046BC stageload: StageAction::ContinueAction::update
+0x802062AC stageload: StageAction::RestartAction::update
+0x801783D4 stageload: StageManager::build
+0x801783F4 stageload: entry: StageManager::build, a call returned
+0x801783FC stageload: entry: StageManager::build, a call returned
+0x80178400 stageload: entry: StageManager::build, a call returned
+0x80178408 stageload: entry: StageManager::build, a call returned
+0x80178418 stageload: entry: StageManager::build, a call returned
+0x80178428 stageload: entry: StageManager::build, a call returned
+0x80178430 stageload: entry: StageManager::build, a call returned
+0x80178444 stageload: entry: StageManager::build, a call returned
+0x8017844C stageload: entry: StageManager::build, a call returned
+0x80178454 stageload: entry: StageManager::build, a call returned
+0x8017845C stageload: entry: StageManager::build, a call returned
+0x801784C0 stageload: entry: StageManager::build, a call returned
+0x801784C4 stageload: entry: StageManager::build, a call returned
+0x801784CC stageload: entry: StageManager::build, a call returned
+0x801784D4 stageload: entry: StageManager::build, a call returned
+0x801784D8 stageload: entry: StageManager::build, a call returned
+0x801784E0 stageload: entry: StageManager::build, a call returned
+0x801784F0 stageload: entry: StageManager::build, a call returned
+0x801784F4 stageload: entry: StageManager::build, a call returned
+0x801784FC stageload: entry: StageManager::build, a call returned
+0x8017850C stageload: entry: StageManager::build, a call returned
+0x8017851C stageload: entry: StageManager::build, a call returned
+0x80178520 stageload: entry: StageManager::build, a call returned
+0x80178528 stageload: entry: StageManager::build, a call returned
+0x80178538 stageload: entry: StageManager::build, a call returned
+0x8017854C stageload: entry: StageManager::build, a call returned
+0x80178570 stageload: entry: StageManager::build, a call returned
+0x80178584 stageload: entry: StageManager::build, a call returned
+0x80178588 stageload: entry: StageManager::build, a call returned
+0x8017858C stageload: entry: StageManager::build, a call returned
+0x80178594 stageload: entry: StageManager::build, a call returned
+0x80178598 stageload: entry: StageManager::build, a call returned
+0x801785A8 stageload: entry: StageManager::build, a call returned
+0x801785C4 stageload: entry: StageManager::build, a call returned
+0x801785CC stageload: entry: StageManager::build, a call returned
+0x801785DC stageload: entry: StageManager::build, a call returned
+0x801785E0 stageload: entry: StageManager::build, a call returned
+0x801785E8 stageload: entry: StageManager::build, a call returned
+0x801785F0 stageload: entry: StageManager::build, a call returned
+0x801785F8 stageload: entry: StageManager::build, a call returned
+0x801785FC stageload: entry: StageManager::build, a call returned
+0x80178608 stageload: entry: StageManager::build, a call returned
+0x80178610 stageload: entry: StageManager::build, a call returned
+0x80178614 stageload: entry: StageManager::build, a call returned
+0x8017861C stageload: entry: StageManager::build, a call returned
+0x80178634 stageload: entry: StageManager::build, a call returned
+0x8017864C stageload: entry: StageManager::build, a call returned
+0x80178670 stageload: entry: StageManager::build, a call returned
+0x80178674 stageload: entry: StageManager::build, a call returned
+0x80178688 stageload: entry: StageManager::build, a call returned
+0x80178690 stageload: entry: StageManager::build, a call returned
+0x801786A4 stageload: entry: StageManager::build, a call returned
+0x801786B0 stageload: entry: StageManager::build, a call returned
+0x801786BC stageload: entry: StageManager::build, a call returned
+0x801786C8 stageload: entry: StageManager::build, a call returned
+0x801786D4 stageload: entry: StageManager::build, a call returned
+0x801786D8 stageload: entry: StageManager::build, a call returned
+0x801786E0 stageload: entry: StageManager::build, a call returned
+0x801786EC stageload: entry: StageManager::build, a call returned
+0x801786F8 stageload: entry: StageManager::build, a call returned
+0x801786FC stageload: entry: StageManager::build, a call returned
+0x80178704 stageload: entry: StageManager::build, a call returned
+0x80178710 stageload: entry: StageManager::build, a call returned
+0x80178714 stageload: entry: StageManager::build, a call returned
+0x80178720 stageload: entry: StageManager::build, a call returned
+0x80178724 stageload: entry: StageManager::build, a call returned
+0x80178728 stageload: entry: StageManager::build, a call returned
+0x8017872C stageload: entry: StageManager::build, a call returned
+0x80178730 stageload: entry: StageManager::build, a call returned
+0x80178734 stageload: entry: StageManager::build, a call returned
+0x8017873C stageload: entry: StageManager::build, a call returned
+0x80178740 stageload: entry: StageManager::build, a call returned
+0x80178748 stageload: entry: StageManager::build, a call returned
+0x8017874C stageload: entry: StageManager::build, a call returned
+0x80178750 stageload: entry: StageManager::build, a call returned
+0x80178754 stageload: entry: StageManager::build, a call returned
+0x80178758 stageload: entry: StageManager::build, a call returned
+0x8017875C stageload: entry: StageManager::build, a call returned
+0x80178784 stageload: entry: StageManager::build, a call returned
+0x80178788 stageload: entry: StageManager::build, a call returned
+0x80178790 stageload: entry: StageManager::build, a call returned
+0x8017879C stageload: entry: StageManager::build, a call returned
+0x801787B0 stageload: entry: StageManager::build, a call returned
+0x801787C0 stageload: entry: StageManager::build, a call returned
+0x801787CC stageload: entry: StageManager::build, a call returned
+0x801787D8 stageload: entry: StageManager::build, a call returned
+0x801787E4 stageload: entry: StageManager::build, a call returned
+0x8017880C stageload: entry: StageManager::build, a call returned
+0x80178A48 stageload: StageManager::update
+0x80178A8C stageload: entry: StageManager::update, a call returned
+0x80178AA0 stageload: entry: StageManager::update, a call returned
+0x80178AAC stageload: entry: StageManager::update, a call returned
+0x80178AB8 stageload: entry: StageManager::update, a call returned
+0x80178ACC stageload: entry: StageManager::update, a call returned
+0x80178AE0 stageload: entry: StageManager::update, a call returned
+0x80178AEC stageload: entry: StageManager::update, a call returned
+0x80178AF8 stageload: entry: StageManager::update, a call returned
+0x80178B00 stageload: entry: StageManager::update, a call returned
+0x80178B08 stageload: entry: StageManager::update, a call returned
+0x80178B0C stageload: entry: StageManager::update, a call returned
+0x80012A30 stageload: ResourceManager::update
+0x80012A58 stageload: entry: ResourceManager::update, a call returned
+0x80012ABC stageload: entry: ResourceManager::update, a call returned
+0x80012A7C stageload: entry: ResourceManager::update, a call returned
+0x80012A9C stageload: entry: ResourceManager::update, a call returned
+0x800122A0 stageload: ResourceManagerTask::exec
+0x800122B8 stageload: entry: ResourceManagerTask::exec, a call returned
+0x800122C0 stageload: entry: ResourceManagerTask::exec, a call returned

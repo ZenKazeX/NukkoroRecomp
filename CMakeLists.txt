@@ -133,6 +133,7 @@ option(SHADOW_RENDER_LIFTED "Lower the RenderWare driver into the native rendere
 # ---------------------------------------------------------------------------
 set(SHADOW_RECOMP_DOL "" CACHE FILEPATH "main.dol to statically recompile (optional)")
 option(SHADOW_NATIVE_LANDSTREAM "Own the landscape streamer's group-10 pass natively (docs/distance-streaming/landstream); OFF = the A/B baseline" ON)
+option(SHADOW_NATIVE_STAGELOAD "Own the stage-load flow natively (docs/distance-streaming/stageload); OFF = the A/B baseline with the guest bodies" ON)
 set(SHADOW_RECOMP_FUNCTIONS "${CMAKE_CURRENT_SOURCE_DIR}/extract/functions.csv"
     CACHE FILEPATH "Function address/size table driving the recompiler")
 # Code-mod variant (docs/mods/codemods/RECOMPILE.md): the retail PAL main.dol that SHADOW_RECOMP_DOL is an in-place
@@ -579,6 +580,27 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(shadow_far_world PUBLIC Threads::Threads)
 endif()
+
+# ---- Distance + streaming rewrite, piece stageload (docs/distance-streaming/stageload/README.md) ----
+# Host-side modules, pure C++20 (no guest memory, no gekko/ header): the stage table as typed data, setid.bin, the stage
+# manifest and loader plan, the host prefetch cache and the Far World whole-stage preload planner. The guest owners
+# (runtime/src/stageload/guest_owners.cpp) are compiled into their oracle only: they are not installed in the game.
+add_library(shadow_stageload STATIC
+    runtime/src/stageload/stage_table.cpp
+    runtime/src/stageload/setid.cpp
+    runtime/src/stageload/stage_manifest.cpp
+    runtime/src/stageload/prefetch_cache.cpp
+    runtime/src/stageload/far_preload.cpp)
+target_include_directories(shadow_stageload PUBLIC runtime/src)
+target_compile_features(shadow_stageload PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(shadow_stageload PRIVATE /W4 /permissive-)
+    set_property(TARGET shadow_stageload PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    target_compile_options(shadow_stageload PRIVATE -Wall -Wextra -Wpedantic)
+    find_package(Threads REQUIRED)
+    target_link_libraries(shadow_stageload PUBLIC Threads::Threads)
+endif()
 # The cache on a stage straight from the disc, without the game (inventory, every block's parse, collision, budget and
 # eviction): far_world_probe <files folder> <stage> [budget MiB]. Built on request only.
 add_executable(far_world_probe EXCLUDE_FROM_ALL tools/far_world/far_world_probe.cpp)
@@ -1003,6 +1025,8 @@ add_library(shadow_runtime_common OBJECT
     # SubQ batch B003: the motion bank registry, native (docs/NATIVE_WINDOWS_MIGRATION.md section 8).
     runtime/src/gekko/native_motion_bank_store.cpp
     runtime/src/gekko/native_landstream.cpp
+    # Distance + streaming piece stageload: the stage-load flow's native owners (docs/distance-streaming/stageload).
+    runtime/src/stageload/guest_owners.cpp
     runtime/src/gekko/native_sound_banks.cpp
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
@@ -1171,9 +1195,12 @@ if(SHADOW_RW_ALLOC)
     target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_RW_ALLOC_DEFAULT=1)
 endif()
 target_compile_features(shadow_runtime_common PUBLIC cxx_std_20)
-target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods shadow_landstream)
+target_link_libraries(shadow_runtime_common PUBLIC shadow_host_isa shadow_native_execution shadow_native_memory shadow_native_gameplay shadow_lift shadow_assets shadow_mods shadow_landstream shadow_stageload)
 if(NOT SHADOW_NATIVE_LANDSTREAM)
     target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_NATIVE_LANDSTREAM=0)
+endif()
+if(NOT SHADOW_NATIVE_STAGELOAD)
+    target_compile_definitions(shadow_runtime_common PRIVATE SHADOW_NATIVE_STAGELOAD=0)
 endif()
 # The development link (gekko/dev_link.h) connects to the comparison workstation over loopback TCP.
 if(WIN32 AND NOT SHADOW_SHIPPING)  # ES: the dev link is compiled out of the shipping exe
@@ -1432,6 +1459,15 @@ else()
         string(REGEX REPLACE "\n0x(8003AAE8|800466B4|80046438|80046418|800463A8|80046A60) [^\n]*" "" _ls_owners "${_ls_owners}")
         set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_BINARY_DIR}/native-owners-no-landstream.txt")
         file(CONFIGURE OUTPUT "${SHADOW_RECOMP_NATIVE_OWNERS}" CONTENT "${_ls_owners}" @ONLY NEWLINE_STYLE UNIX)
+    endif()
+    if(NOT SHADOW_NATIVE_STAGELOAD)
+        # The A/B baseline: the stageload owners (runtime/src/stageload/guest_owners.cpp) left out, the guest bodies kept.
+        file(READ "${SHADOW_RECOMP_NATIVE_OWNERS}" _sl_owners)
+        string(REGEX REPLACE "
+0x[0-9A-Fa-f]+ stageload: [^
+]*" "" _sl_owners "${_sl_owners}")
+        set(SHADOW_RECOMP_NATIVE_OWNERS "${CMAKE_CURRENT_BINARY_DIR}/native-owners-no-stageload.txt")
+        file(CONFIGURE OUTPUT "${SHADOW_RECOMP_NATIVE_OWNERS}" CONTENT "${_sl_owners}" @ONLY NEWLINE_STYLE UNIX)
     endif()
     list(APPEND SHADOW_RECOMP_ARGS --native-owners "${SHADOW_RECOMP_NATIVE_OWNERS}")
     # Side-effect-free polling loops: their taken back edge waits for an event,
@@ -3012,6 +3048,32 @@ if(SHADOW_BUILD_TESTS)
                 set_tests_properties(${motion_banks_name} PROPERTIES WILL_FAIL TRUE)
             endif()
         endforeach()
+        # Distance + streaming piece stageload: the native stage-load owners against the original words, with controls,
+        # and the host-side modules (docs/distance-streaming/stageload/README.md).
+        foreach(stageload_control "" "--control-countdown" "--control-key-order" "--control-alloc-size" "--control-record" "--control-restart-group")
+            set(stageload_name stageload_oracle_tests${stageload_control})
+            if(stageload_control STREQUAL "")
+                add_executable(stageload_oracle_tests runtime/tests/stageload_oracle_tests.cpp)
+                target_link_libraries(stageload_oracle_tests PRIVATE shadow_stageload shadow_runtime_reference)
+                if(MSVC)
+                    target_compile_options(stageload_oracle_tests PRIVATE /W4 /permissive-)
+                    set_property(TARGET stageload_oracle_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+                endif()
+            endif()
+            add_test(NAME ${stageload_name} COMMAND stageload_oracle_tests "${SHADOW_RECOMP_DOL}" ${stageload_control})
+            set_tests_properties(${stageload_name} PROPERTIES TIMEOUT 1800 LABELS "reference;native-contract")
+            if(NOT stageload_control STREQUAL "")
+                set_tests_properties(${stageload_name} PROPERTIES WILL_FAIL TRUE)
+            endif()
+        endforeach()
+        add_executable(stageload_native_tests runtime/tests/stageload_native_tests.cpp)
+        target_link_libraries(stageload_native_tests PRIVATE shadow_stageload)
+        if(MSVC)
+            target_compile_options(stageload_native_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET stageload_native_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME stageload_native_tests COMMAND stageload_native_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(stageload_native_tests PROPERTIES TIMEOUT 600 LABELS "native-runtime")
         add_executable(im2d_prims_tests runtime/tests/im2d_prims_tests.cpp runtime/scaffold/rw_driver/im2d_prims.cpp)
         target_include_directories(im2d_prims_tests PRIVATE runtime/scaffold)
         target_link_libraries(im2d_prims_tests PRIVATE shadow_lift shadow_runtime_reference shadow_rwim)

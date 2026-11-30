@@ -86,4 +86,11 @@ bool guest_bl(Cpu& c, u32 target, u32 link, u64 step_bound = kGuestCallStepBound
 bool guest_call(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
                 u64 step_bound = kGuestCallStepBound);
 
+// guest_call without the 16-byte frame: the callee runs with r1 exactly as the caller has it (the caller has built the
+// original's own frame there - its back chain and the LR word the callee saves into it). An owner that reproduces its
+// original's frame calls this so the callee's frames land where the original's callees put theirs: the game's stacks
+// are only 8-byte aligned, and guest_call's 16-byte rounding would move every nested frame by 8 bytes.
+bool guest_call_in_frame(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result,
+                         u64 step_bound = kGuestCallStepBound);
+
 }  // namespace gekko

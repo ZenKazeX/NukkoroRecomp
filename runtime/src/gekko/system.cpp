@@ -40,6 +40,7 @@
 #include "gekko/voice_trace.h"
 #include "gekko/native_message_voice_owner.h"
 #include "gekko/native_landstream.h"
+#include "stageload/guest_owners.h"
 #include "gekko/profiling.h"
 #include "gekko/process_profile.h"
 #include "render/view.h"
@@ -3010,6 +3011,11 @@ void System::start() {
     // The landscape block streamer: the whole group-10 pass and its loaders' callbacks (gekko/native_landstream.h).
 #if !defined(SHADOW_NATIVE_LANDSTREAM) || SHADOW_NATIVE_LANDSTREAM
     landstream_owner::install(cpu_);
+#endif
+    // The stage-load flow: build / teardown / update, TStageInitalizeTask, ResourceManager, Restart / Continue, the
+    // stage table (stageload/guest_owners.h; docs/distance-streaming/stageload/README.md "Installed").
+#if !defined(SHADOW_NATIVE_STAGELOAD) || SHADOW_NATIVE_STAGELOAD
+    ::stageload::guest::install(cpu_);
 #endif
     s1_core::install(cpu_);  // s1/core: the layout manager's one-player scan (gekko/native_s1_core.h, docs/re/core.md)
     sound_ampdb::install(cpu_);  // the GCAX dB -> amplitude search 0x8043C3F0 (gekko/native_sound_ampdb.h, docs/re/sound.md)
