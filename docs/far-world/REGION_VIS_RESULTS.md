@@ -108,12 +108,108 @@ Deterministic counters equal in every run of both arms (OFF state 6d9d956eec70; 
 step 14's ON state). Far World ON cost of the rule: not measurable on Westopolis (151 foreign triangles in the stage);
 the rule's work is one AND per split submesh per draw and the load-time grouping on the worker threads.
 
+## 6. V5 / V6: the hub glow from the corridors (2026-12-01, second pass)
+
+User decision: hide the far hub glow viewed from the Mad Matrix corridors through a general region-aware rule; keep
+the corridor's original colours, the hub's own view, all legitimate far scenery; no fog, fade-in, stand-in or pop-in;
+Far World OFF bit for bit; pictures at 1920x1080. Design and the rejected candidates: `REGION_VIS.md` 4a. Exe
+`.build\rv3\ShadowTheHedgehog.exe`, md5 398b5588dd1e11291fc6cbb1c761d994 (commit 928c4c0). Everything below MEASURED
+unless marked.
+
+### 6.1 Far World OFF
+
+Gate (`-Env SHADOW_RETAIL_SHOE_JETS=1`): **PASS, 12 of 12** (state 6d9d956eec70, behaviour 1c58e3df08dd, shots
+5ff173d70e8e, Final Haunt state 46e94ea3142c, audio c64ee7883f980f73 / fa2abc800651039e; `.build\gate\rv3`).
+
+### 6.2 Mad Matrix, rec-play1, 1920x1080 (`region_vis/madmatrix_arena_v6_1080p.jpg`)
+
+| Run | Checkpoints | Exit report |
+|---|---|---|
+| rule on (V1-V6) | 398 / 398 | co-located block-layer draws withheld 17,816; placeless / light glare draws withheld 48,152 |
+| rule off (`SHADOW_FAR_WORLD_REGION=0`, step 14's drawing) | 398 / 398 | 0 |
+| cache off | 398 / 398 | - |
+| show | 398 / 398 | the withheld geometry drawn over everything |
+
+Share of sampled pixels that differ from the cache-off picture (the original's look) in the arena, frames 20,160 ..
+22,800 (`region_vis/recplay1_shotdiff_v6_1080p.tsv`): step 14 / V1 only (first pass) / V1-V6:
+
+| Frame | step 14 drawing | rule V1-V4 (rv1, 720p) | rule V1-V6 (1080p) |
+|---|---|---|---|
+| 20,400 | slab + glow | 0.338 | 0.069 |
+| 21,600 | slab + glow | 0.336 | 0.087 |
+| 22,560 | slab + glow | 0.358 | 0.071 |
+| arena range | - | 0.16 .. 0.36 | 0.006 .. 0.087 |
+
+The corridor walls are green again, the slab is gone, the crystals and the bridge are visible. The residual
+(0.6-8.7 %) is glare (MEASURED on the V5-only build at 720p with the diagnostic switches: skipping every glare layer
+brings it to 0.4-1.0 %), INFERRED to be the cards of the hub blocks 26-35, which stand inside their own regions beside
+the corridor; those regions are shown with the corridor in the original's box graph, so no data-driven rule found here
+separates them from legitimate glare (Open).
+
+Before Mad Matrix (Sky Troops, stg0602) every capture is identical with the rule on and off (0 of 161 captures differ),
+while the cache still adds up to 13.4 % there: the far islands stay.
+
+**The hub's own view (VERIFIED from the boxes, `ana\hubeye.py`):** from every one of 94 hub eye points (each hub box
+centre at floor height), block 54 (the glow) and at least one of 55-57 are in the current mask, so the guest draws them
+and no host rule applies; V5 never hides 55-59 from a hub eye (their co-located areas are corridor blocks, never in a
+hub mask). The tape does not enter the hub (no live picture).
+
+**The corridor start** (stage start, block 60; `--boot-stage stg0403`, 1080p): rule on vs rule off 19.3 % of the
+picture (the glow ahead, V6). Against the cache-off picture: 21.2 % with step 14's drawing, 7.4 % with V1-V6
+(INFERRED: the hub structure 55-57 far ahead, which V5 hides only once a corridor block it reaches into is in the mask;
+not separated per block, Open).
+
+### 6.3 Every census and teleport stage, 1920x1080 boot captures and the static census
+
+Boot captures (`--boot-stage --tv-format ntsc`, 80 s, captures every 300 frames from 1,200), rule on vs rule off:
+identical on 0201, 0202, 0501, 0603, 0300, 0301, 0200, 0404, 0503, 0601, 0100, 0604, 0402 (max 0.0000); 0403 19.3 % (the
+corridor start, above). stg0700 cannot be booted (`--boot-stage` refuses: not a Select Mode stage): static only.
+
+Static (every eye = every region box centre; C++ census `region_vis/region_census.log` and Python `ana\v5v6b.py`
+agree on every co-located pair). Share of the far (non-mask, non-backdrop) area the new rules withhold for the worst
+eye, and the classification:
+
+| Stage | V5 co-located (B > C) | Worst eye V5 | V6 (placeless glare / light-only blocks) | Classification |
+|---|---|---|---|---|
+| 0403 Mad Matrix | 55-59 > corridors 63-67, 76, 81-86, 92-94; 98 > 94-96 | 79.7 % (inside a corridor: the hub) | 54, 55, 83, 97, 98 placeless; 54 / 64 / 77 light-only | intended: the hub does not exist from its corridors (user decision) |
+| 0501 Air Fleet | 1 > 7, 9, 11, 17 | 16.3 % | - | co-located: the areas inside the carrier 1 do not see the carrier's hull around them (INFERRED from the bounds; no tape) |
+| 0300 Cryptic Castle | 44 > 9, 10, 22, 33; 41 > 22; 6 > 3 | 31.4 % | - | co-located variants (41 / 44 hold the same triangles for exclusive areas, INFERRED) |
+| 0401 The Doom | 26 > 7 | 15.0 % | 25 (0.1 %) | co-located; no tape |
+| 0504 Lost Impact | 29 > 34, 42, 46 | 32.2 % | 29 / 30 / 32 (0.2 %) | co-located; no tape |
+| 0604 Final Haunt | - | - | 1 / 3 / 20 (up to 16.5 % of far area, glare cards) | region light; no change in the 10 tape captures (6.4) |
+| 0601 Black Comet | - | - | 11 / 20 (23.6 %) | region light; no change at the boot view |
+| 0700 The Last Way | - | - | 9 / 18 / 20 (38.2 %) | region light; static only |
+| 0301 Prison Island | - | - | 16 (13.5 %) | region light (the sea block's glare); no change at the boot view |
+| 0600, 0906 | - | - | 24; 1, 4 (<= 2.5 %) | region light |
+| 0200 Digital Circuit, 0400 Central City, 0510 | - | - | light-only blocks 45-48; 29; 4 | region light; 0200 identical at the boot view |
+| every other stage | none | 0 | none | unchanged |
+
+Westopolis, Final Haunt, Cosmic Fall (towers 15 / 17 / 24 kept), Glyphic Canyon (backdrops kept, V4), Sky Troops
+(islands kept), Lethal Highway and Prison Island have no co-located area. The shares count glare cards by their area,
+which overstates what is visible (a card is a bloom source, not a surface).
+
+**Teleport-joined stages** (WARP_HOLE / ELEC_ENTRANCE / ELEC_EXIT in the layout, 01 `range_census.tsv`): 0200 (7 + 4 + 4),
+0403 (37 + 32 + 6), 0404 (2), 0503 (4), 0601 (6), 0700 (2). Covered: the box-graph test (`ana\components.py`: every one
+is a single component, so connectivity cannot separate them), the static census above, and 1080p boot captures of
+0200, 0404, 0503, 0601 (identical rule on / off at the start), 0403 (rec-play1 and boot). 0700: static only.
+
+### 6.4 Westopolis and Final Haunt, Far World ON, 1920x1080 (new references)
+
+| Tape | State (rule on = rule off = step 14 ON) | Shots md5, rule on (10 captures) | Withheld | Rule on vs rule off |
+|---|---|---|---|---|
+| Westopolis | a19a7734a80a | e610baac5cbd (= rule off) | nothing (176 foreign triangles never in a withholding eye) | 0.0000 on all 10 |
+| Final Haunt | 895a18932181 | c9de6f0d63df (= rule off) | 4,026 V1 submesh draws, 15,604 V6 glare draws | 0.0000 on all 10 |
+
+Final Haunt's withheld glare (blocks 1 / 3 / 20, cards in no region box) is not in view at the ten capture frames.
+
 ## Open
 
-- The arena's remaining cache picture (2.): far hub structure and glare seen through the corridor's translucent walls.
-  It is outside the corridor's boxes, so V1 keeps it, and it changes the corridor's look (yellow-white instead of the
-  walls' green). Whether the original's designers meant it to be invisible from the corridor cannot be told from the
-  boxes; a per-layer A/B (`_G_` vs `_OS_`) is the next step if the user wants it gone. Not a gameplay effect.
+- (First pass, resolved by V5 / V6 in section 6.) The arena's remaining cache picture: the hub's glow and underside
+  around the corridor. Remaining after V5 / V6: 0.6-8.7 % of the arena picture (glare of hub blocks 26-35 inside their
+  own regions, INFERRED) and 7.4 % at the corridor start (hub structure far ahead, INFERRED); see 6.2.
+- V5's co-located areas in Air Fleet, Cryptic Castle, The Doom and Lost Impact, and V6's region light in Final Haunt,
+  Black Comet, stg0700 and Prison Island are classified from the data, not from pictures along a route (no tapes there;
+  boot views and Final Haunt's ten captures show no change).
 - Air Fleet, Cryptic Castle, Cosmic Fall, Final Haunt withheld groups were classified from the geometry and the boxes,
   not from pictures along a route (no tapes).
 - V3 (BlockChange) is exercised by no tape; the hook and its fallback are covered by code reading only.
