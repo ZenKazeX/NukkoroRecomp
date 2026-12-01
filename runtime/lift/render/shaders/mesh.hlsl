@@ -54,6 +54,10 @@ cbuffer Draw : register(b2)
     uint fog_colour;           // RGBA8, R in the lowest byte
     uint fog_enabled;
     float dissolve;            // the fade-in: share of pixels hidden (0 = all drawn)
+    float void_start;          // Far World V10a: the original GX fog curve (start .. far) and its share of the factor
+    float void_end;
+    float void_weight;
+    float void_pad;
 };
 // view_row[i].w (kBumpEnvironment only): [0] the bump scale s, [1] the environment map's descriptor, [2] its sampler.
 
@@ -183,6 +187,13 @@ float3 fogged(float3 rgb, float depth)
         f = f * (float(fog_colour >> 24) / 255.0);
         if (fog_enabled == 3)
             fog = float3(0.0, 0.0, 0.0);
+    }
+    // Far World V10a (frame.h Recipe::void_weight): in a black-void zone the original's own curve, blended by the
+    // zone's weight; 0 everywhere else (the factor above unchanged).
+    if (void_weight > 0.0)
+    {
+        precise const float fv = saturate((depth - void_start) / max(void_end - void_start, 1e-6));
+        f = void_weight * fv + (1.0 - void_weight) * f;
     }
     precise const float3 result = lerp(rgb, fog, f);
     return result;

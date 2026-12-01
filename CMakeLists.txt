@@ -570,6 +570,7 @@ add_library(shadow_far_world STATIC
     runtime/src/far_world/memory_budget.cpp
     runtime/src/far_world/patterns.cpp
     runtime/src/far_world/region_vis.cpp
+    runtime/src/far_world/void_zones.cpp
     runtime/src/far_world/world_collision.cpp
     runtime/src/far_world/world_cache.cpp)
 target_include_directories(shadow_far_world PUBLIC runtime/src runtime/lift)
@@ -4072,6 +4073,16 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME far_world_dual_tests COMMAND far_world_dual_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(far_world_dual_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
+        # Far World V10a (docs/far-world/REGION_VIS.md 4e): the black-void classifier of every stage's .fog entries on the
+        # disc, pinned to r4-02's verdict table 7.3.
+        add_executable(far_world_void_tests runtime/tests/far_world_void_tests.cpp)
+        target_link_libraries(far_world_void_tests PRIVATE shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_void_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_void_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_void_tests COMMAND far_world_void_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(far_world_void_tests PROPERTIES TIMEOUT 900 LABELS "assets;far-world")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

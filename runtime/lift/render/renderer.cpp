@@ -81,7 +81,7 @@ D3D12_RECT to_rect(const PixelBox& box) {
 static_assert(sizeof(PositionVertex) == 24, "PositionVertex layout");
 static_assert(sizeof(AttributeVertex) == 20, "AttributeVertex layout");
 
-static_assert(sizeof(DrawConstants) == 256, "one draw block");
+static_assert(sizeof(DrawConstants) == 272, "one draw block (Far World V10a's fog fields after 256 bytes)");
 
 static_assert(sizeof(ParticleConstants) <= 256, "one batch block");
 static_assert(sizeof(ImmediateConstants) <= 256, "one immediate block");
@@ -2223,6 +2223,9 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.fog_start = draw.recipe.fog_start;
                             constants.fog_end = draw.recipe.fog_end;
                             constants.fog_colour = packed(draw.recipe.fog_colour);
+                            constants.void_start = draw.recipe.void_start;  // Far World V10a
+                            constants.void_end = draw.recipe.void_end;
+                            constants.void_weight = draw.recipe.void_weight;
                             std::memcpy(block.cpu, &constants, sizeof(constants));
                             dump_particle_draw(packet.tick, glare_sources, d - pass->first_draw, colour, base_recipe,
                                                *batch, &packet.particles[batch->first], pass_view_projection);
@@ -2330,6 +2333,9 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.fog_start = base_recipe.fog_start;
                             constants.fog_end = base_recipe.fog_end;
                             constants.fog_colour = packed(base_recipe.fog_colour);
+                            constants.void_start = base_recipe.void_start;  // Far World V10a
+                            constants.void_end = base_recipe.void_end;
+                            constants.void_weight = base_recipe.void_weight;
                             std::memcpy(block.cpu, &constants, sizeof(constants));
                             if (pipeline != bound) {
                                 cl->SetPipelineState(pipeline);
@@ -2414,6 +2420,9 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                         constants.fog_start = draw.recipe.fog_start;
                         constants.fog_end = draw.recipe.fog_end;
                         constants.fog_colour = packed(draw.recipe.fog_colour);
+                        constants.void_start = draw.recipe.void_start;  // Far World V10a
+                        constants.void_end = draw.recipe.void_end;
+                        constants.void_weight = draw.recipe.void_weight;
                         constants.dissolve = material.dissolve;
                         const D3D12_GPU_VIRTUAL_ADDRESS lights =
                             draw.lights < light_blocks.size() ? light_blocks[draw.lights] : no_lights;
@@ -3322,6 +3331,9 @@ bool Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, const
                             constants.fog_start = draw.recipe.fog_start;
                             constants.fog_end = draw.recipe.fog_end;
                             constants.fog_colour = packed(draw.recipe.fog_colour);
+                            constants.void_start = draw.recipe.void_start;  // Far World V10a
+                            constants.void_end = draw.recipe.void_end;
+                            constants.void_weight = draw.recipe.void_weight;
                             std::memcpy(block.cpu, &constants, sizeof(constants));
                             if (pipeline != bound) {
                                 cl->SetPipelineState(pipeline);

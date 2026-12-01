@@ -19,6 +19,10 @@ cbuffer Immediate : register(b2)
     float fog_end;
     uint flags;                // kSkipClear
     float4 uv_row[2];          // u' = r0 . (u, v, 1), v' = r1 . (u, v, 1): a screen image's canvas points placed
+    float void_start;          // Far World V10a (frame.h Recipe::void_weight)
+    float void_end;
+    float void_weight;
+    float void_pad;
 };
 
 static const uint kSkipClear = 64;  // a fragment of alpha exactly 0 is not drawn (frame_math.h)
@@ -75,6 +79,12 @@ GLARE_TILES_ENTRY float4 PSImmediate(ImmediatePixel i) : SV_Target
             f = f * (float(fog_colour >> 24) / 255.0);
             if (fog_enabled == 3)
                 fog = float3(0.0, 0.0, 0.0);
+        }
+        // Far World V10a (frame.h Recipe::void_weight): the original curve's share in a black-void zone.
+        if (void_weight > 0.0)
+        {
+            precise const float fv = saturate((i.depth - void_start) / max(void_end - void_start, 1e-6));
+            f = void_weight * fv + (1.0 - void_weight) * f;
         }
         result.rgb = lerp(result.rgb, fog, f);
     }

@@ -569,6 +569,20 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         r = layer_recipe(c, layer, &layer_cutoff);
         cutoff = layer_cutoff;
     }
+    // V10a (REGION_VIS.md 4e): an unfogged additive layer (_G_, _K_: destination factor One, no fog flag) is scaled by
+    // 1 - w beyond the guest's far plane, as a black fog that is 0 inside the far plane and w beyond it (the haze part
+    // is 0: cap 0) - in a black-void zone the glare does not float in the void; w = 0 elsewhere leaves it untouched.
+    if (!r.fog && r.dst == render::Blend::One && e5_valid_ && e5_.void_weight() > 0.0f && e5_fog_far_ > 0.0f) {
+        r.fog = true;
+        r.fog_mode = render::kFogCapped;
+        r.fog_colour = render::Float4{0.0f, 0.0f, 0.0f, 0.0f};
+        r.fog_start = 0.0f;
+        r.fog_end = 1.0f;
+        r.void_weight = std::min(e5_.void_weight(), 1.0f);
+        r.void_start = e5_fog_far_;
+        r.void_end = e5_fog_far_ * 1.0001f;
+        ++fw_.void_scaled_layers;
+    }
     const ::far_world::Camera view =
         far_camera(bracket_camera_, output_aspect(), far_pixel_height_ > 0.0f ? far_pixel_height_ : 720.0f);
     ::far_world::HostView host_view;
@@ -934,7 +948,11 @@ std::string RwDriver::far_world_report() const {
     char duals[160];
     std::snprintf(duals, sizeof(duals), "[far-world] FW-T2 dual: submesh draws with the MatFX DUAL second pass %llu" "\n",
                   static_cast<unsigned long long>(fw_.dual_draws));
-    return std::string(line) + patterns + duals;
+    char voids[200];
+    std::snprintf(voids, sizeof(voids),
+                  "[far-world] V10a void: weight %.3f; additive layer draws scaled beyond the guest far plane %llu" "\n",
+                  static_cast<double>(e5_.void_weight()), static_cast<unsigned long long>(fw_.void_scaled_layers));
+    return std::string(line) + patterns + duals + voids;
 }
 
 }  // namespace gekko::scaffold

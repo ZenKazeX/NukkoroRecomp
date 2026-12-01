@@ -812,6 +812,7 @@ private:
     u32 e5_stage_ = ~0u;
     bool e5_valid_ = false;
     float e5_fog_start_ = 0.0f;
+    float e5_fog_far_ = 0.0f;  // V10a: the camera's far plane at E5's last run (the original fog curve's end)
     float haze_horizon_ = 0.0f;
     ::far_world::HazePolicy haze_policy_;  // the haze look (far_world/haze.h), copied at set_far_world
     // Far World W-E (far_edge.cpp). edge_view_: the host view of the current in-stage bracket (valid while
@@ -1058,6 +1059,7 @@ private:
         u32 clock_task = 0, clock_slot_word = 0, clock_handle = 0;  // the oldest land set found last (revalidated)
         std::uint64_t pattern_draws = 0;               // submesh draws with a pattern frame, whole run (telemetry)
         std::uint64_t dual_draws = 0;                  // FW-T2: submesh draws with the dual pass, whole run
+        std::uint64_t void_scaled_layers = 0;          // V10a: additive cache layers scaled beyond the far plane
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

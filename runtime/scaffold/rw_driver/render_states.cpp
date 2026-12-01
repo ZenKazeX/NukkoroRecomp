@@ -1,9 +1,11 @@
 // SCAFFOLDING (R2): RwRenderStateSet / Get, the alpha-test entries and the texture LOD entries of the GameCube driver, natively - deleted by R5: the render tree's lift sets draw state on the renderer directly
+#include <array>
 #include <cstdio>
 #include <cstring>
 
 #include "gekko/cpu.h"
 #include "gekko/game_memory_end.h"
+#include "far_world/world_cache.h"
 #include "rw_driver.h"
 #include "gekko/native_fog.h"
 
@@ -392,12 +394,29 @@ void RwDriver::e5_observe(Cpu& c, u32 task, u32 data, const std::uint8_t* active
         e5_.reset();  // a new TFogSet: a new stage (or the same one built again)
         e5_task_ = task;
     }
+    if (far_world_ && world_cache_ && !e5_.has_void_zones()) {
+        // V10a (far_world/void_zones.h): the stage's void flags from the world cache's classifier, before this run's
+        // step (the first ready frame starts w at its target). The cache's stage must be this TFogSet's.
+        char name[16];
+        std::snprintf(name, sizeof(name), "stg%04u", c.mem_read32(layout::kSystemObject + kStageId) % 10000u);
+        std::array<std::uint8_t, ::far_world::kFogEntries> flags{};
+        if (world_cache_->void_zones(name, &flags)) {
+            e5_.set_void_zones(flags.data());
+            unsigned voids = 0;
+            for (const std::uint8_t f : flags)
+                voids += f != 0u ? 1u : 0u;
+            std::fprintf(stderr, "[far-world] V10a %s: %u void zone(s) of %u .fog entries (classifier)\n", name, voids,
+                         ::far_world::kFogEntries);
+        }
+    }
     e5_.step(entries, active, first);
     e5_stage_ = c.mem_read32(layout::kSystemObject + kStageId);
     e5_valid_ = true;
     const u32 camera = c.mem_read32(layout::kInStageCameraHolder);
-    if (camera != 0u)
+    if (camera != 0u) {
         e5_fog_start_ = read_f32(c, camera + layout::kCameraFogPlane);
+        e5_fog_far_ = read_f32(c, camera + layout::kCameraFar);
+    }
     if (e5_logged_task_ != task && e5_.has_colour()) {
         e5_logged_task_ = task;
         std::fprintf(stderr,
@@ -442,6 +461,16 @@ void RwDriver::far_fog(shadow::render::Recipe& r) const {
         r.fog_end = planes.end;
         r.fog_colour.w = ::far_world::haze_cap_for(haze_policy_, r.fog_colour.x * 255.0f, r.fog_colour.y * 255.0f,
                                                    r.fog_colour.z * 255.0f);
+        // V10a (REGION_VIS.md 4e): in a black-void zone the original GX curve (the camera's fog start to its far plane,
+        // as TFogSet eased them; full fog beyond) by the zone weight w, the haze by 1 - w.
+        const float w = e5_valid_ ? e5_.void_weight() : 0.0f;
+        if (w > 0.0f && e5_fog_far_ > e5_fog_start_) {
+            r.void_weight = std::min(w, 1.0f);
+            r.void_start = e5_fog_start_;
+            r.void_end = e5_fog_far_;
+        } else {
+            r.void_weight = 0.0f;
+        }
     } else if (e5_valid_ && e5_.has_end()) {
         r.fog_end = e5_.end();
     }

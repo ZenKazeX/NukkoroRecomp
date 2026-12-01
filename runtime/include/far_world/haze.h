@@ -59,7 +59,20 @@ public:
     float end() const noexcept { return end_; }
     std::uint64_t steps() const noexcept { return steps_; }
 
+    // Far World V10a (docs/far-world/REGION_VIS.md 4e): the void flags of the stage's 24 entries (the classifier,
+    // far_world/void_zones.h; static per stage) and the void weight w, eased exactly like the colour lanes over the m
+    // active fog-on entries: w' = 0.98 w + 0.02 (w + sum void[e]) / (m + 1); the first ready frame (or the first with fog
+    // on, or the first run after the flags arrive) starts at the target sum / m; unchanged while m == 0; frozen with
+    // the task (one step per run that passes its gates). Without flags w stays 0.
+    void set_void_zones(const std::uint8_t* flags) noexcept;
+    bool has_void_zones() const noexcept { return has_void_; }
+    bool void_zone(unsigned entry) const noexcept { return entry < kFogEntries && void_[entry] != 0u; }
+    float void_weight() const noexcept { return w_; }
+
 private:
+    bool has_void_ = false, has_w_ = false;
+    std::uint8_t void_[kFogEntries] = {};
+    float w_ = 0.0f;
     bool has_colour_ = false, has_end_ = false;
     float lane_[3] = {0.0f, 0.0f, 0.0f};  // R, G, B
     float end_ = kFogFirstFar;

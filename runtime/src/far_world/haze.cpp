@@ -13,6 +13,7 @@ void FogErratum::step(const FogEntry* entries, const std::uint8_t* active, bool 
     // Sums seeded with the current values, in entry order, as TFogSet's (0x8016A9D8..0x8016AA4C), in float.
     float end_sum = 0.0f;
     float lane_sum[3] = {0.0f, 0.0f, 0.0f};
+    float void_sum = 0.0f;  // V10a: the active fog-on entries that are void zones
     unsigned n = 0, m = 0;
     if (first_ready || !has_end_) {
         end_ = kFogFirstFar;  // the first ready frame starts the planes at 30000 (0x8016A9C4..0x8016A9D4)
@@ -29,6 +30,7 @@ void FogErratum::step(const FogEntry* entries, const std::uint8_t* active, bool 
             lane_sum[0] += static_cast<float>(e.r);
             lane_sum[1] += static_cast<float>(e.g);
             lane_sum[2] += static_cast<float>(e.b);
+            void_sum += void_[i] != 0u ? 1.0f : 0.0f;
         }
     }
     if (n != 0u) {
@@ -47,7 +49,26 @@ void FogErratum::step(const FogEntry* entries, const std::uint8_t* active, bool 
             for (int k = 0; k < 3; ++k)
                 lane_[k] = std::fma(kFogRetain, lane_[k], kFogAdmit * ((lane_[k] + lane_sum[k]) / d));
         }
+        // V10a: the void weight, the same rule as the lanes (starting at its target when they do, or on the first run
+        // with the flags).
+        if (has_void_) {
+            if (first_ready || !has_w_) {
+                w_ = void_sum / static_cast<float>(m);
+                has_w_ = true;
+            } else {
+                const float d = static_cast<float>(m + 1u);
+                w_ = std::fma(kFogRetain, w_, kFogAdmit * ((w_ + void_sum) / d));
+            }
+        }
     }
+}
+
+void FogErratum::set_void_zones(const std::uint8_t* flags) noexcept {
+    for (unsigned i = 0; i < kFogEntries; ++i)
+        void_[i] = flags != nullptr && flags[i] != 0u ? 1u : 0u;
+    has_void_ = flags != nullptr;
+    has_w_ = false;  // the next run starts at its target
+    w_ = 0.0f;
 }
 
 FogPlanes haze_planes(float fog_start, float fog_end, float horizon, float start_share_max) noexcept {

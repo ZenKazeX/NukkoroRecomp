@@ -737,6 +737,67 @@ void control(const char* name, fog::testing::Fault fault, const std::function<in
     }
 }
 
+// ---- V10a: the void weight (far_world::FogErratum, docs/far-world/REGION_VIS.md 4e) ----------------------------------
+
+int v10a_tests() {
+    int bad = 0;
+    // Two fog-on entries: 0 a void zone (black), 1 a limit zone. The weight must be the colour lanes' rule exactly: a
+    // red lane of 255 for the void entry and 0 for the other runs the same arithmetic in steps of 255.
+    far_world::FogEntry entries[24] = {};
+    entries[0].mask[0] = 1u;
+    entries[0].on = 1u;
+    entries[0].far_plane = 30000.0f;
+    entries[0].end = 30000.0f;
+    entries[1] = entries[0];
+    entries[1].mask[0] = 2u;
+    far_world::FogEntry lanes[24] = {};
+    for (int i = 0; i < 24; ++i)
+        lanes[i] = entries[i];
+    lanes[0].r = 255;  // the reference: lane = 255 x void
+    const std::uint8_t flags[24] = {1, 0};
+    far_world::FogErratum e, ref;
+    e.set_void_zones(flags);
+    // The area sequence: void only (first ready), then both, then the limit zone only, then nothing active (m = 0),
+    // then void again.
+    struct Phase {
+        std::uint8_t a0, a1;
+        int frames;
+    };
+    const Phase phases[] = {{1, 0, 50}, {1, 1, 300}, {0, 1, 400}, {0, 0, 20}, {1, 0, 500}};
+    bool first = true;
+    float worst = 0.0f, largest_step = 0.0f, prev = 0.0f;
+    bool ranged = true;
+    for (const Phase& ph : phases)
+        for (int f = 0; f < ph.frames; ++f) {
+            const std::uint8_t active[24] = {ph.a0, ph.a1};
+            e.step(entries, active, first);
+            ref.step(lanes, active, first);
+            worst = std::max(worst, std::fabs(e.void_weight() * 255.0f - ref.red()));
+            if (!first)
+                largest_step = std::max(largest_step, std::fabs(e.void_weight() - prev));
+            ranged = ranged && e.void_weight() >= 0.0f && e.void_weight() <= 1.0f;
+            prev = e.void_weight();
+            first = false;
+        }
+    bad += !check(worst < 1e-3f, "V10a: the void weight is not the colour lanes' easing (x 255)");
+    bad += !check(largest_step <= 0.02f + 1e-6f && ranged,
+                  "V10a: w moved more than the lanes' 2 % per run (continuity across zone changes) or left [0, 1]");
+    // The first ready frame starts at the target; m == 0 leaves w as it is; no flags: w stays 0.
+    far_world::FogErratum a;
+    a.set_void_zones(flags);
+    const std::uint8_t only_void[24] = {1, 0}, none[24] = {};
+    a.step(entries, only_void, true);
+    bad += !check(a.void_weight() == 1.0f, "V10a: the first ready frame does not start w at its target");
+    a.step(entries, none, false);
+    bad += !check(a.void_weight() == 1.0f, "V10a: a run without an active fog-on entry changed w");
+    far_world::FogErratum b;
+    b.step(entries, only_void, true);
+    bad += !check(b.void_weight() == 0.0f && !b.has_void_zones(), "V10a: w without the classifier's flags is not 0");
+    std::printf("V10a: void weight vs the lanes' easing: worst %.6f (x 255), largest step %.5f\n",
+                static_cast<double>(worst), static_cast<double>(largest_step));
+    return bad;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -760,6 +821,7 @@ int main(int argc, char** argv) {
         device_tests(*driver, 3u, 300, true);
         tick_tests(*original, 4u, 400);
         e5_tests();
+        v10a_tests();
         const int suite_failures = g_failures;
 
         control("UnfusedEase", fog::testing::Fault::UnfusedEase, [&] { return exec_tests(*original, *native, 11u, 400, false); });

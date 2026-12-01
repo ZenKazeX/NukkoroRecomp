@@ -655,7 +655,35 @@ void WorldCache::worker_main() {
         auto result = std::make_unique<Result>();
         result->job = job;
         ArchiveBytes bytes;
-        if (!sources_.read || !sources_.read(job.path, &bytes)) {
+        if (job.kind == JobKind::Void) {
+            // V10a (void_zones.h): the stage's .fog; only when an entry can be void, every block's land.
+            result->verdicts = std::make_unique<std::array<VoidVerdict, kVoidFogEntries>>();
+            std::array<VoidFogEntry, kVoidFogEntries> entries{};
+            ArchiveBytes fog;
+            const bool has_fog = sources_.read && sources_.read(job.path, &fog) &&
+                                 parse_fog_file(fog.data, fog.size, &entries);
+            fog = ArchiveBytes{};
+            VoidStage stage;
+            stage.records = job.records;
+            if (has_fog && stage_void_census_needed(entries)) {
+                const RegionMap map = build_region_map(job.records);
+                for (const auto& [id, path] : job.archives) {
+                    ArchiveBytes block;
+                    if (!sources_.read || !sources_.read(path, &block))
+                        continue;
+                    BlockGeometry geometry;
+                    if (!parse_block_geometry(block, id, &geometry, nullptr))
+                        continue;
+                    const std::vector<Box> none;
+                    const std::vector<Box>& own =
+                        id >= 0 && id < kRegionBlocks ? map.own[static_cast<std::size_t>(id)] : none;
+                    add_void_census(geometry, id, classify_block(geometry, own), &stage);
+                }
+            }
+            if (has_fog)
+                *result->verdicts = classify_void_zones(entries, stage);
+            result->ok = true;
+        } else if (!sources_.read || !sources_.read(job.path, &bytes)) {
             result->error = "cannot read " + job.path;
         } else {
             switch (job.kind) {
@@ -672,6 +700,8 @@ void WorldCache::worker_main() {
                 result->staging_bytes = result->collision->bytes();
                 break;
             }
+            case JobKind::Void:
+                break;  // handled above
             case JobKind::Geometry: {
                 result->geometry = std::make_unique<BlockGeometry>();
                 result->ok = parse_block_geometry(bytes, job.block, result->geometry.get(), job.regions.get());
@@ -802,7 +832,20 @@ void WorldCache::inventory(const FrameInput& input) {
         b.state = sources_.exists && sources_.exists(b.archive) ? BlockState::Absent : BlockState::NoArchive;
         blocks_.push_back(std::move(b));
     }
-    // The stage's textures first, then every block's collision (published whole), then geometry by priority.
+    // V10a: the void classifier first (the game thread waits for it at the stage fog's first run, which comes after the
+    // stage's loading), then the stage's textures, then every block's collision (published whole), then geometry by
+    // priority.
+    {
+        Job job{JobKind::Void, -1, fog_file_path(stage_), epoch_};
+        job.records = records_;
+        for (const BlockInfo& b : blocks_)
+            if (b.state != BlockState::NoArchive)
+                job.archives.push_back({b.id, b.archive});
+        void_job_ = true;
+        void_ready_ = false;
+        void_flags_.fill(0u);
+        submit(std::move(job));
+    }
     const std::string texcm = texcm_archive_path(stage_);
     if (sources_.exists && sources_.exists(texcm))
         submit(Job{JobKind::Textures, -1, texcm, epoch_});
@@ -1052,7 +1095,48 @@ void WorldCache::integrate(Result& result) {
     case JobKind::Geometry:
         integrate_geometry(result);
         break;
+    case JobKind::Void:
+        void_job_ = false;
+        void_ready_ = true;
+        for (unsigned i = 0; i < kVoidFogEntries; ++i) {
+            const VoidVerdict& v = (*result.verdicts)[i];
+            void_flags_[i] = v.is_void ? 1u : 0u;
+            if (v.used && v.fog_on)
+                std::fprintf(stderr,
+                             "[far-world] V10a %s e%u: %s (black %d, horizon %d, beyond far %.3f median / %.3f max over %u "
+                             "eye blocks): %s\n",
+                             stage_.c_str(), i, v.is_void ? "void" : "limit", v.black ? 1 : 0, v.horizon ? 1 : 0,
+                             static_cast<double>(v.hidden_median), static_cast<double>(v.hidden_max), v.eye_blocks,
+                             v.reason.c_str());
+        }
+        break;
     }
+}
+
+bool WorldCache::void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags) {
+    if (stage_.empty() || upper(stage) != upper(stage_))
+        return false;
+    // Wait for the job as publish_collision waits (results integrated in arrival order; geometry that arrives before the
+    // textures is kept for later, as there).
+    while (void_job_ && !void_ready_) {
+        std::unique_ptr<Result> r;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_cv_.wait(lock, [this] { return !results_.empty(); });
+            r = std::move(results_.front());
+            results_.pop_front();
+        }
+        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
+        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
+            waiting_for_textures_.push_back(std::move(r));
+            continue;
+        }
+        integrate(*r);
+    }
+    if (!void_ready_)
+        return false;
+    *flags = void_flags_;
+    return true;
 }
 
 void WorldCache::publish_collision() {
@@ -1298,5 +1382,43 @@ std::string WorldCache::summary() const {
                   static_cast<unsigned long long>(t.evictions), static_cast<unsigned long long>(t.misses_frame));
     return line;
 }
+
+void add_void_census(const BlockGeometry& geometry, int block, const std::array<LayerClass, kLayerCount>& classes,
+                     VoidStage* out) {
+    bool horizon = false;
+    for (int layer = 0; layer < kLayerCount; ++layer) {
+        const auto l = static_cast<std::size_t>(layer);
+        const std::unique_ptr<LayerGeometry>& lg = geometry.layers[l];
+        if (!lg)
+            continue;
+        if (layer == kLayerN || layer == kLayerD) {
+            horizon = horizon || classes[l] == LayerClass::Backdrop;
+            continue;  // unfogged: the backdrop / local detail layers (flags 0x28)
+        }
+        if (layer == kLayerG || layer == kLayerG + 1)
+            continue;  // glare: unfogged (flags 0x98)
+        const std::vector<float>& p = lg->mesh.positions;
+        const std::size_t indices = std::min(lg->base_index_count, lg->mesh.indices.size());
+        for (std::size_t i = 0; i + 2u < indices + 0u && i + 2u < lg->mesh.indices.size(); i += 3u) {
+            const std::uint32_t t[3] = {lg->mesh.indices[i], lg->mesh.indices[i + 1u], lg->mesh.indices[i + 2u]};
+            if (std::size_t{t[0]} * 3u + 2u >= p.size() || std::size_t{t[1]} * 3u + 2u >= p.size() ||
+                std::size_t{t[2]} * 3u + 2u >= p.size())
+                continue;
+            const float* a = p.data() + std::size_t{t[0]} * 3u;
+            const float* b = p.data() + std::size_t{t[1]} * 3u;
+            const float* c = p.data() + std::size_t{t[2]} * 3u;
+            const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            const float x = u[1] * v[2] - u[2] * v[1], y = u[2] * v[0] - u[0] * v[2], z = u[0] * v[1] - u[1] * v[0];
+            out->areas.push_back(0.5f * std::sqrt(x * x + y * y + z * z));
+            for (int k = 0; k < 3; ++k)
+                out->centroids.push_back((a[k] + b[k] + c[k]) / 3.0f);
+        }
+    }
+    if (horizon)
+        out->horizon_blocks.push_back(block);
+}
+
+std::string fog_file_path(const std::string& stage) { return stage + "/" + stage + ".fog"; }
 
 }  // namespace far_world

@@ -274,6 +274,60 @@ sectors of the census; the blend pairs are listed (MEASURED: 5/6 x107, 5/2 x88, 
 the second textures missing from texCM (one: stg0603 `stg0603tn038`, drawn without its second texture, the cache
 having only texCM; INFERRED: the guest finds it in a layer's own `_TEX` set).
 
+## 4e. Black-void zones: the original fog up to the original far plane (V10a), added 2026-12-01
+
+User decision (2026-12-01): in GENUINE black-void regions only, the original GX fog curve up to the original far plane
+and nothing drawn beyond it; never disable Far World for a whole stage; no fog to hide geometry or region bugs; no stage
+lists; no pop-in. Record and rule: `distance-streaming-re\r4-02-stage-specific-visibility\README.md` E1 / E2 and sections
+7.1-7.4. The haze (cap 0.35) showed fogged far land at 65 % or more in Mad Matrix, where the original fades everything
+to black at its far plane against a black background; unfogged glare floated beyond it.
+
+**The classifier (`far_world/void_zones.*`; static per .fog entry; data only):** a fog-on entry is a VOID zone when
+1. its authored colour (+0x24..+0x26) is (0, 0, 0) (the clear colour is the fog colour in every fog-on zone: TFogSet
+   writes the same lanes to 0x8057E760, so the background is black too);
+2. no block of its area mask has a backdrop-class `_N_` / `_D_` layer (`backdrop_class.h`; a local detail is not a
+   horizon);
+3. its far plane hides no authored land: for each eye block of the zone (its BDT boxes that span less than 90 % of the
+   stage on x and z), the share of the stage's fogged land area (every layer but `_N_`, `_D_`, `_G_`, `_GL_`; triangle
+   centroids) farther than the entry's far plane from the block's boxes; median <= 2 % and max <= 25 % over the zone's
+   eye blocks (blocks with only whole-stage boxes: the union of the zone's boxes, 0).
+
+**Deliberate spec change (MEASURED reason; for the user to confirm):** r4-02 7.2 bounds the max at 20 %, just above Mad
+Matrix's 19.7 %, which r4-02 measured on land without block 68 (its RW 3.6 world, `.RP2`, is missing from r2-06's
+`geo.pkl`: 342 fogged triangles, 0.36e7 units^2). The world cache parses block 68 (as the guest's loader does, r4-02
+8.3), and with it Mad Matrix's worst eye block hides 20.6 %: under 20 % Mad Matrix would be a limit zone, against the
+user's verdict list. The bound is 25 % here. It decides no other zone: every other black zone without a horizon layer
+has a median above 2 % (0200 69 %, 0501 e0 9 %, 0501 e1 48 %, 0601 e0 87 %, 0602 85 / 89 %, 0604 e1 81 %).
+Every other fog-on zone is a limit zone (normal Far World). The world cache runs it on a worker at the stage's inventory
+(the .fog, then every block's land only when an entry can be void); the game thread waits for it at the stage fog's
+first run (as it waits for the collision publication), so the flags never depend on worker speed.
+
+**The weight (`far_world::FogErratum`, include/far_world/haze.h):** per TFogSet run past its gates (the runs E5 already
+mirrors), w' = 0.98 w + 0.02 (w + sum over the active fog-on entries of void[e]) / (m + 1), exactly the colour lanes'
+rule; the first ready frame (or the first run with fog on, or with the flags) starts at the target; unchanged while
+m == 0; frozen with the task. w is 1 inside a void zone and 0 elsewhere, and moves at the original's own easing rate
+when the eye's area set changes.
+
+**The draw:**
+- Fogged draws (`RwDriver::far_fog`, every guest and cache draw the guest fogs): the factor is w x the original GX
+  curve (the camera's fog start to its far plane, as TFogSet eased them; 1 beyond) + (1 - w) x the capped haze, in the
+  stage's fog colour (black in a void zone). Carried as `Recipe::void_weight / void_start / void_end` into the mesh,
+  immediate and particle shaders (`fogged()`; 0 leaves the factor exactly as before).
+- Unfogged additive cache layers (`_G_`, `_K_`: destination factor One, no fog flag) are scaled by 1 - w beyond the
+  guest far plane (a black fog that is 0 inside the far plane and w beyond it), so the glare does not float in the void.
+  Inside the far plane they are untouched, as the original's.
+- Limit zones (w = 0) and every stage without a void zone: Far World exactly as before (haze, V1-V7, FW-T1, FW-T2).
+  Far World OFF: nothing of this runs (the guest's own fog).
+
+**Verdict on the disc (`far_world_void_tests`, r4-02 table 7.3 pinned):** void = Mad Matrix 0403 e0, the arenas 0610 /
+0611 / 0614 / 0617 / 0618 e0, 2P 0800 / 0802 e0; every other fog-on entry is a limit zone with r4-02's reason (coloured;
+an authored horizon: 0201 e1, 0302, 0402 e1, 0601 e1, 0604 e0, 0612, 0613, 0700; the far plane hides land: 0200 Digital
+Circuit, 0501 e0 / e1, 0601 e0, 0602, 0604 e1).
+
+**Not concealment:** w comes from fog data only, before any visibility rule, and never depends on what the cache draws.
+D1 / D2 still need V7 / V8: in the Mad Matrix interior the hub towers lie within 30,000 and still show, fogged as the
+original fogs them. Nothing else changes: no stage list, Far World stays on in every stage, no geometry is removed.
+
 ## 5. The eye when camera and player are in different regions
 
 The eye region is the original's: player 0's point (or TBlockManage +0x3C), never the camera. When the camera stands

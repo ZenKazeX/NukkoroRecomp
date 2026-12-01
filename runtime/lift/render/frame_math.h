@@ -39,8 +39,12 @@ struct DrawConstants {
     std::uint32_t fog_colour;
     std::uint32_t fog_enabled;
     float dissolve;  // the fade-in (gekko/appear_fade.h): share of pixels the ordered dither hides (0 = all drawn)
+    float void_start;   // Far World V10a (Recipe::void_weight): the original fog curve's planes and its share
+    float void_end;
+    float void_weight;
+    float void_pad;
 };
-static_assert(sizeof(DrawConstants) == 256, "one draw block");
+static_assert(sizeof(DrawConstants) == 272, "one draw block (allocated at a 256-byte boundary)");
 
 // cbuffer Particles (b2) in shaders/particles.hlsl; one 256-byte block per batch.
 struct ParticleConstants {
@@ -56,6 +60,10 @@ struct ParticleConstants {
     float fog_start;
     float fog_end;
     std::uint32_t fog_enabled;
+    float void_start;  // Far World V10a (Recipe::void_weight)
+    float void_end;
+    float void_weight;
+    float void_pad;
 };
 static_assert(sizeof(ParticleConstants) <= 256, "one batch block");
 inline constexpr std::uint32_t kParticleColours = 1;
@@ -86,6 +94,10 @@ struct ImmediateConstants {
     float fog_end;
     std::uint32_t flags;  // kSkipClear
     float uv_row[2][4];  // u' = r0 . (u, v, 1), v' = r1 . (u, v, 1)
+    float void_start;    // Far World V10a (Recipe::void_weight)
+    float void_end;
+    float void_weight;
+    float void_pad;
 };
 static_assert(sizeof(ImmediateConstants) <= 256, "one immediate block");
 

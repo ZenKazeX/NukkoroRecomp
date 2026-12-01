@@ -44,6 +44,7 @@
 #include "far_world/patterns.h"
 #include "far_world/region_vis.h"
 #include "far_world/types.h"
+#include "far_world/void_zones.h"
 #include "far_world/world_collision.h"
 
 namespace far_world {
@@ -171,6 +172,11 @@ bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry*
                           const RegionMap* regions = nullptr);
 bool parse_block_collision(const ArchiveBytes& archive, int block, BlockCollision* out, std::string* error);
 bool parse_texture_set(const ArchiveBytes& archive, TextureSet* out);
+// V10a (void_zones.h): a parsed block's share of the classifier's input - its fogged land triangles (every layer but
+// _N_, _D_, _G_, _GL_, the plain set) and whether it has a backdrop-class _N_ / _D_ layer (`classes`: classify_block's).
+void add_void_census(const BlockGeometry& geometry, int block, const std::array<LayerClass, kLayerCount>& classes,
+                     VoidStage* out);
+std::string fog_file_path(const std::string& stage);                     // stg0100/stg0100.fog
 // A parsed block's layer classes (far_world/backdrop_class.h) against its own BDT region boxes.
 std::array<LayerClass, kLayerCount> classify_block(const BlockGeometry& geometry, const std::vector<Box>& region_boxes);
 std::string block_archive_path(const std::string& stage, int block);    // "stg0100/stg0100_05.one"
@@ -324,6 +330,10 @@ public:
     // The dictionary's spelling of a texture name (the name a guest material's resolved texture carries), or the name
     // itself when the dictionary does not hold it.
     const std::string& dictionary_name(const std::string& name) const;
+    // V10a: the classifier's void flags of the stage's 24 .fog entries (void_zones.h), computed by a worker job at the
+    // stage's inventory. `stage` must be the cache's stage (else false). While the job runs the game thread waits for
+    // it (as publish_collision does): the flags never depend on how fast the workers were. False without a job.
+    bool void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags);
     // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
     const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }
@@ -333,7 +343,7 @@ public:
     std::string summary() const;
 
 private:
-    enum class JobKind : std::uint8_t { Textures, Collision, Geometry };
+    enum class JobKind : std::uint8_t { Textures, Collision, Geometry, Void };
     struct Job {
         JobKind kind = JobKind::Geometry;
         int block = -1;
@@ -341,6 +351,9 @@ private:
         std::uint64_t epoch = 0;
         std::vector<Box> boxes;  // geometry: the block's BDT boxes, for its layer classes (backdrop_class.h)
         std::shared_ptr<const RegionMap> regions;  // geometry: the stage's region map, for the foreign sets
+        // void (V10a): the stage's BDT records and every block archive {id, path}; `path` is the .fog.
+        std::vector<std::pair<int, Box>> records;
+        std::vector<std::pair<int, std::string>> archives;
     };
     struct Result {
         Job job;
@@ -349,6 +362,7 @@ private:
         std::unique_ptr<BlockGeometry> geometry;
         std::unique_ptr<BlockCollision> collision;
         std::unique_ptr<TextureSet> textures;
+        std::unique_ptr<std::array<VoidVerdict, kVoidFogEntries>> verdicts;  // void (V10a)
         std::string error;
         std::size_t staging_bytes = 0;
     };
@@ -387,6 +401,9 @@ private:
         std::string name;  // as the dictionary spells it (the RwTexture's +0x10 name the guest's materials carry)
     };
     std::map<std::string, StageTexture> textures_;
+    // V10a: the classifier's result for this stage (void_job_ while its job is queued or running).
+    bool void_job_ = false, void_ready_ = false;
+    std::array<std::uint8_t, kVoidFogEntries> void_flags_{};
     bool textures_ready_ = false;
     std::vector<std::unique_ptr<Result>> waiting_for_textures_;
     // Collision: every block's `_COLI` world, published whole once (world_collision.h "Determinism").
