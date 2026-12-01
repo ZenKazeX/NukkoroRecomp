@@ -330,10 +330,19 @@ bool g_malloc_passthrough = false;
 // the OS heap) is filled with this byte when it is handed out (-1: left with its stale bytes). Two runs whose allocation
 // histories differ then read the same contents from memory they did not write.
 int g_heap_fill = -1;
+// Bisecting a reader of unwritten memory (docs/far-world/ACTIVATION.md, erratum E7): SHADOW_HEAP_FILL_RANGE=<a>-<b>
+// fills only the allocations numbered [a, b) in the order they are made (MSL malloc and the OS heap together, from 0);
+// SHADOW_HEAP_FILL_BYTES=<a>-<b> only the bytes [a, b) of each filled block.
+u64 g_fill_ordinal = 0, g_fill_from = 0, g_fill_to = ~0ull;
+u32 g_fill_byte_from = 0, g_fill_byte_to = ~0u;
 void fill_block(Cpu& c, u32 pointer, u32 size) {
     if (g_heap_fill < 0 || pointer == 0u || size == 0u || size > (64u << 20)) return;
-    std::vector<u8> bytes(size, static_cast<u8>(g_heap_fill));
-    c.guest_memory().write_block(pointer, bytes.data(), bytes.size());
+    const u64 ordinal = g_fill_ordinal++;
+    if (ordinal < g_fill_from || ordinal >= g_fill_to) return;
+    const u32 first = std::min(g_fill_byte_from, size), end = std::min(g_fill_byte_to, size);
+    if (end <= first) return;
+    std::vector<u8> bytes(end - first, static_cast<u8>(g_heap_fill));
+    c.guest_memory().write_block(pointer + first, bytes.data(), bytes.size());
 }
 
 // MSL malloc / free, hooked once for both users: a far life's allocations come from the far arena (Far World on), and
@@ -1488,6 +1497,20 @@ void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     const bool log = heap_log != nullptr && heap_log[0] != '\0';
     if (const char* f = std::getenv("SHADOW_HEAP_FILL"); f != nullptr && f[0] != '\0')
         g_heap_fill = static_cast<int>(std::strtol(f, nullptr, 0) & 0xFF);
+    if (const char* r = std::getenv("SHADOW_HEAP_FILL_RANGE"); r != nullptr) {
+        unsigned long long a = 0, b = 0;
+        if (std::sscanf(r, "%llu-%llu", &a, &b) == 2) {
+            g_fill_from = a;
+            g_fill_to = b;
+        }
+    }
+    if (const char* r = std::getenv("SHADOW_HEAP_FILL_BYTES"); r != nullptr) {
+        unsigned a = 0, b = 0;
+        if (std::sscanf(r, "%u-%u", &a, &b) == 2) {
+            g_fill_byte_from = a;
+            g_fill_byte_to = b;
+        }
+    }
     if (!enabled() && !log && g_heap_fill < 0) return;
     // The function-local statics at_exit uses are made first, so they are destroyed after it runs.
     (void)EntityRange::instance();

@@ -125,6 +125,28 @@ bool install_event_far_erratum(Cpu& cpu, Stats& stats, bool far_world) {
     return true;
 }
 
+bool bk_soldier_constructor_entry(Cpu& c, Stats& stats) {
+    const u32 flag = c.gpr[3] + kBkSoldierLookOffset;
+    ++stats.soldiers_constructed;
+    if (c.mem_read8(flag) != 0u) {
+        ++stats.soldier_look_cleared;
+        c.mem_write8(flag, 0u);
+    }
+    return false;
+}
+
+bool install_soldier_look_erratum(Cpu& cpu, Stats& stats, bool far_world) {
+    const char* env = std::getenv("SHADOW_ERRATA");
+    if (env != nullptr && env[0] == '0') return false;
+    const char* e7 = std::getenv("SHADOW_ERRATA_E7");
+    const bool on = e7 != nullptr && (e7[0] == '0' || e7[0] == '1') ? e7[0] == '1' : far_world;
+    if (!on || cpu.has_hle(kBkSoldierConstructor)) return false;
+    cpu.install_hle(
+        kBkSoldierConstructor, [&stats](Cpu& c) { return bk_soldier_constructor_entry(c, stats); },
+        "errata E7: BK_SOLDIER look-at flag +0x359 initialised to 0 (declines)");
+    return true;
+}
+
 bool install(Cpu& cpu, Stats& stats) {
     const char* env = std::getenv("SHADOW_ERRATA");
     if (env != nullptr && env[0] == '0') return false;

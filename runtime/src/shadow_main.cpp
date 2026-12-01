@@ -3497,6 +3497,9 @@ int run(Options options) {
     // (docs/GAME_ERRATA.md E6).
     if (system.install_event_far_erratum(options.far_world))
         std::cerr << "[errata] E6 on: event script far planes as authored\n";
+    // Erratum E7 (Far World): BK_SOLDIER's look-at flag initialised (docs/GAME_ERRATA.md E7).
+    if (system.install_soldier_look_erratum(options.far_world))
+        std::cerr << "[errata] E7 on: BK_SOLDIER look-at flag initialised\n";
     // The generated code has no original body for a native owner: every one
     // must be installed before recompiled code runs.
     if (options.recompiled && gekko::recomp::kFunctionCount != 0) {
@@ -9057,7 +9060,8 @@ int run(Options options) {
                       << "; E2 PlayerMotion constructed " << errata.motion_constructed << ", counter garbage cleared "
                       << errata.motion_counter_cleared << "; E3 land layers loaded " << errata.land_layers_ready
                       << ", land pattern sets seen " << errata.land_pattern_sets << ", clocks aligned "
-                      << errata.land_clocks_aligned << '\n';
+                      << errata.land_clocks_aligned << "; E7 BK_SOLDIER constructed " << errata.soldiers_constructed
+                      << ", look-at garbage cleared " << errata.soldier_look_cleared << '\n';
             gekko::message_voice_owner::print_report(stdout);
             const auto& exit_stats = system.main_menu_exit_stats();
             std::cout << "main menu EXIT (gekko/main_menu_exit.h): " << (gekko::main_menu_exit::enabled() ? "on" : "off")
