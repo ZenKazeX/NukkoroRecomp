@@ -81,6 +81,22 @@
 //   (the user's decision): the byte is 0 - the value the states store when the soldier does not aim - when the base
 //   constructor starts (no constructor in the chain writes it). SHADOW_ERRATA_E7=0 leaves it out; SHADOW_ERRATA=0
 //   keeps every erratum off.
+//
+// E8 (2026-12-01) GUN Fortress's plasma lamps ("torches") go dark one frame in five.
+//   The lamps' glow is the Particle3D template "plasmalight" (id 72) of the stage bank stg0600_fx (STG0600_FX.EFD):
+//   one particle at a time (max particles 1), emission rate 1.0 per frame, particle life 4.0 frames. The element
+//   update (0x804341D0 -> 0x80427E2C) emits first (0x80428338: nothing while count == max) and steps after
+//   (0x80428044: age += dt, the unit is removed when age > life + 0.0001). So on the frame the particle reaches age 5
+//   nothing is emitted and the particle is removed: the draw (0x80433DA8) finds an empty list and the lamp is dark for
+//   that frame; the next frame emits again. Period 5 at 60 Hz: 4 lit frames (ages 1..4) and 1 dark one, a 12 Hz
+//   flicker. Fix, in the draw only (guest state after the draw is the original's bit for bit, the emission - which
+//   draws the gameplay random generator - keeps its frames): on the dark frame the element's quad record 0, which
+//   still holds the age-4 quad the update wrote on the previous frame, is drawn again; on every frame of such an
+//   element the quad's vertex colours are scaled by kTorchScale so the lamp's light averaged over the cycle stays the
+//   original's (4 lit frames + 1 dark = 5 lit frames at the scale; Talbot-Plateau). Only elements whose template is
+//   exactly that one are touched (name, type, id, the stage bank named by its texture block, and the parameters the
+//   flicker comes from); the other banks' copies of the template (stg0501, stg0610, stg0611, stg0800, stg0801) and
+//   every other effect are left alone. SHADOW_ERRATA_E8=0 leaves it out; SHADOW_ERRATA=0 keeps every erratum off.
 
 #include "gekko/types.h"
 
@@ -117,6 +133,32 @@ constexpr u32 kObjLandLayerStride = 0x0Cu;
 constexpr u32 kBkSoldierConstructor = 0x8018CDB0u;  // BK_SOLDIER's base constructor (r3 = this)
 constexpr u32 kBkSoldierLookOffset = 0x359u;         // the look-at flag the head-bone callback 0x8018F9E4 reads
 
+// E8.
+constexpr u32 kParticle3DDraw = 0x80433DA8u;      // EffectParticle3DPJS draw (r3 = the element)
+constexpr u32 kEffectLaunch = 0x80426680u;        // EffectManagerPJS Launch (trace only)
+constexpr u32 kElementFlags = 0x18u;              // bit 0 alive, bit 3 drawing guard
+constexpr u32 kElementListHead = 0xFCu;           // the first live particle (unit), 0 when none
+constexpr u32 kElementCapacity = 0x10Cu;          // s32 max particles (the draw's loop bound)
+constexpr u32 kElementCount = 0x110u;             // live particles
+constexpr u32 kElementBlock = 0x120u;             // -> the template's particle block (template + 0x60)
+constexpr u32 kElementCommon = 0x124u;            // -> the template's common block (template + 0x2C)
+constexpr u32 kElementRecords = 0x13Cu;           // quad records, 0x98 bytes per particle: 4 RwIm3DVertex of 0x24
+constexpr u32 kElementAtomicMode = 0x140u;        // nonzero: one RpAtomic per particle (not this template)
+constexpr u32 kQuadVertexStride = 0x24u;
+constexpr u32 kQuadVertexColour = 0x18u;          // R, G, B, A bytes
+constexpr u32 kTemplateFromCommon = 0x2Cu;
+constexpr u32 kTemplateType = 0x20u;              // s16: 5 Particle3D
+constexpr u32 kTemplateId = 0x24u;                // the Launch key
+constexpr u32 kTemplateTexture = 0x58u;           // -> {char texture[0x20], char archive[0x20]}
+constexpr u32 kTorchTemplateId = 72u;
+constexpr char kTorchTemplateName[] = "plasmalight";
+constexpr char kTorchTexture[] = "bs0000spark01";
+constexpr char kTorchArchive[] = "stg0600_fx";    // GUN Fortress's stage effect archive
+constexpr u32 kTorchParticleLife = 0x40800000u;   // 4.0f (common + 0x0C)
+constexpr u32 kTorchRate = 0x3F800000u;           // 1.0f (block + 0x10)
+// The vertex colour scale: the lamp lit on 5 frames of 5 instead of 4 keeps its cycle-averaged light at the original's.
+constexpr u32 kTorchScaleNum = 4u, kTorchScaleDen = 5u;
+
 // E6.
 constexpr u32 kEventScriptLoaded = 0x8017438Cu;   // the .scr read's completion (r3 = the request: +4 the buffer)
 constexpr u32 kEventRequestBuffer = 0x04u;
@@ -139,6 +181,8 @@ struct Stats {
     u64 event_far_fixed = 0;         // ... far-plane fields stored in the order the tick reads
     u64 soldiers_constructed = 0;    // BK_SOLDIER base constructors entered (E7)
     u64 soldier_look_cleared = 0;    // ... whose +0x359 held garbage (nonzero) and was cleared
+    u64 torch_draws = 0;             // E8: draws of GUN Fortress plasma-lamp elements served (scaled)
+    u64 torch_dark_filled = 0;       // ... of which dark frames drawn with the held age-4 quad
 };
 
 // The fix's effect at the constructor's entry (r3 = this): the lock byte becomes 0. Declines (false): the
@@ -164,6 +208,17 @@ bool install_event_far_erratum(Cpu& cpu, Stats& stats, bool far_world);
 // E7 at BK_SOLDIER's base constructor entry (r3 = this): +0x359 becomes 0. Declines. Installed by install()
 // (SHADOW_ERRATA_E7=0 leaves it out).
 bool bk_soldier_constructor_entry(Cpu& c, Stats& stats);
+// E8: whether `element` (a Particle3D element) is a GUN Fortress plasma lamp: its template is exactly
+// stg0600_fx's "plasmalight" (name, type 5, id 72, texture bs0000spark01 of archive stg0600_fx, particle life 4.0,
+// max particles 1, rate 1.0). Reads guest memory only.
+bool torch_element(Cpu& c, u32 element) noexcept;
+// E8 at the Particle3D draw's entry (r3 = the element). Any other element, or one E8 does not apply to (not alive,
+// guarded, atomic mode, neither one live particle nor the dark frame): declines. A lamp: draws it through the original
+// draw (nested, in the caller's own frame) with its quad colours scaled and, on the dark frame, record 0 held, then
+// restores every word it changed, and serves the call.
+bool particle3d_draw_entry(Cpu& c, Stats& stats);
+// E8 on unless SHADOW_ERRATA_E8=0 or SHADOW_ERRATA=0.
+bool e8_requested() noexcept;
 // E4 is installed with the native message system (native_message_voice_owner.cpp), not here: it needs the owner.
 
 }  // namespace errata

@@ -361,6 +361,170 @@ bool holds_word(const std::vector<u8>& dol, u32 start, u32 size, u32 w) {
     throw std::runtime_error("function outside the DOL's sections");
 }
 
+// ---- E8 --------------------------------------------------------------------------------------------------------
+// The real Particle3D draw 0x80433DA8 (Im3D branch) on an element whose template is GUN Fortress's "plasmalight" (or a
+// look-alike that is not), with stand-ins for the RenderWare engine's render-state Set / Get and the Im3D calls.
+constexpr u32 kE8Element = 0x81720000u, kE8Records = 0x81721000u, kE8Template = 0x81722000u;
+constexpr u32 kE8Texture = 0x81723000u, kE8Engine = 0x81724000u, kE8Unit = 0x81725000u;
+constexpr u32 kE8StateSet = 0x81726000u, kE8StateGet = 0x81726010u;
+constexpr u32 kRwEngineInstance = 0x805F265Cu;  // the draw's render-state calls: [[this] + 0x20] Set, [+0x24] Get
+constexpr u32 kIm3DTransform = 0x8049B87Cu, kIm3DRenderPrimitive = 0x8049BB48u, kIm3DEnd = 0x8049B95Cu;
+constexpr u32 kDrawReturn = 0x804262A8u;  // the bucket walk 0x804261C0, right after its element draw call
+constexpr u8 kE8Colour[4] = {0xFFu, 0xC8u, 0x64u, 0xFFu};  // R, G, B, A of every vertex of the quad
+
+struct Im3dCall {
+    u32 vertices = 0, count = 0;
+    u8 rgba[4][4] = {};
+};
+std::vector<Im3dCall> g_im3d;
+u32 g_primitives = 0;
+
+void state_set(Cpu& c) {
+    c.gpr[3] = 1u;
+    c.pc = c.lr;
+}
+void state_get(Cpu& c) {
+    c.mem_write32(c.gpr[4], 0u);
+    c.gpr[3] = 1u;
+    c.pc = c.lr;
+}
+
+struct LampCase {
+    const char* name = "plasmalight";
+    u32 id = 72u;
+    const char* archive = "stg0600_fx";
+    u32 count = 1u;  // 1: a lit frame (one live particle); 0: the dark frame (the particle was just removed)
+};
+
+struct LampDraw {
+    bool returned = false;
+    std::vector<Im3dCall> calls;
+    u32 primitives = 0;
+    std::vector<u8> element, records, stack;  // guest bytes after the draw
+    errata::Stats stats;
+};
+
+std::vector<u8> bytes(GuestMemory& bus, u32 address, u32 size) {
+    std::vector<u8> out(size);
+    for (u32 i = 0; i < size; ++i) out[i] = bus.read8(address + i);
+    return out;
+}
+
+LampDraw draw_lamp(const std::vector<u8>& dol, const LampCase& lamp, bool e8) {
+    GuestMemory bus;
+    Cpu cpu{bus};
+    const auto word = [&](std::size_t offset) { return load_be32(dol.data() + offset); };
+    for (u32 i = 0; i < 18u; ++i) {
+        const u32 offset = word(i * 4u), address = word(0x48u + i * 4u), size = word(0x90u + i * 4u);
+        if (!size) continue;
+        require(std::uint64_t(offset) + size <= dol.size(), "invalid DOL extent");
+        bus.write_block(address, dol.data() + offset, size);
+    }
+    require(bus.read32(errata::kParticle3DDraw) == 0x9421FFD0u, "unexpected Particle3D draw words");
+    RecompiledCode code;
+    std::vector<RecompiledCode::Entry> entries = {{kE8StateSet, 4u, state_set, "RwRenderStateSet stand-in"},
+                                                  {kE8StateGet, 4u, state_get, "RwRenderStateGet stand-in"}};
+    code.install(entries.data(), entries.size());
+    cpu.attach_recompiled(&code);
+    cpu.reset();
+    cpu.gpr[2] = kR2;
+    cpu.gpr[13] = kR13;
+    cpu.set_msr(cpu.msr() | kMsrDR | kMsrIR | kMsrFP);
+    g_im3d.clear();
+    g_primitives = 0;
+    cpu.install_hle(kIm3DTransform, [](Cpu& c) {
+        Im3dCall call;
+        call.vertices = c.gpr[3];
+        call.count = c.gpr[4];
+        for (u32 v = 0; v < 4u; ++v)
+            for (u32 k = 0; k < 4u; ++k) call.rgba[v][k] = c.mem_read8(c.gpr[3] + v * 0x24u + 0x18u + k);
+        g_im3d.push_back(call);
+        return true;  // r3 stays the vertices: non-zero, "transformed"
+    }, "RwIm3DTransform stand-in");
+    cpu.install_hle(kIm3DRenderPrimitive, [](Cpu& c) {
+        ++g_primitives;
+        c.gpr[3] = 1u;
+        return true;
+    }, "RwIm3DRenderPrimitive stand-in");
+    cpu.install_hle(kIm3DEnd, [](Cpu& c) {
+        c.gpr[3] = 1u;
+        return true;
+    }, "RwIm3DEnd stand-in");
+    bus.write32(kRwEngineInstance, kE8Engine);
+    bus.write32(kE8Engine + 0x20u, kE8StateSet);
+    bus.write32(kE8Engine + 0x24u, kE8StateGet);
+
+    // The template (an EFD Particle3D template as the bank's relocation leaves it) and its texture block.
+    for (u32 i = 0; i < 0x80u; i += 4u) bus.write32(kE8Template + i, 0u);
+    for (u32 i = 0; lamp.name[i] != '\0'; ++i) bus.write8(kE8Template + i, static_cast<u8>(lamp.name[i]));
+    bus.write32(kE8Template + 0x20u, 0x00050000u);    // type 5
+    bus.write32(kE8Template + 0x24u, lamp.id);
+    bus.write32(kE8Template + 0x2Cu, 0x00000800u);    // common flags: local space
+    bus.write32(kE8Template + 0x38u, 0x40800000u);    // particle life 4.0
+    bus.write32(kE8Template + 0x58u, kE8Texture);
+    bus.write32(kE8Template + 0x60u, 1u);             // block flags
+    bus.write32(kE8Template + 0x64u, 0x00010000u);    // max particles 1
+    bus.write32(kE8Template + 0x68u, 0x42700000u);    // element life 60
+    bus.write32(kE8Template + 0x70u, 0x3F800000u);    // rate 1.0
+    for (u32 i = 0; i < 0x40u; i += 4u) bus.write32(kE8Texture + i, 0u);
+    const char texture[] = "bs0000spark01";
+    for (u32 i = 0; texture[i] != '\0'; ++i) bus.write8(kE8Texture + i, static_cast<u8>(texture[i]));
+    for (u32 i = 0; lamp.archive[i] != '\0'; ++i) bus.write8(kE8Texture + 0x20u + i, static_cast<u8>(lamp.archive[i]));
+    // The element (alive, Im3D mode, one particle at most) and its quad record 0 (the update's last write).
+    for (u32 i = 0; i < 0x160u; i += 4u) bus.write32(kE8Element + i, 0u);
+    bus.write32(kE8Element + 0x00u, 0x8053DA8Cu);
+    bus.write32(kE8Element + errata::kElementFlags, 1u);
+    bus.write32(kE8Element + 0x30u, 5u);
+    bus.write32(kE8Element + 0x108u, 0x00000800u);
+    bus.write32(kE8Element + errata::kElementCapacity, 1u);
+    bus.write32(kE8Element + errata::kElementCount, lamp.count);
+    bus.write32(kE8Element + errata::kElementListHead, lamp.count != 0u ? kE8Unit : 0u);
+    bus.write32(kE8Element + errata::kElementBlock, kE8Template + 0x60u);
+    bus.write32(kE8Element + errata::kElementCommon, kE8Template + 0x2Cu);
+    bus.write32(kE8Element + errata::kElementRecords, kE8Records);
+    for (u32 i = 0; i < 0x100u; i += 4u) bus.write32(kE8Unit + i, 0u);
+    for (u32 v = 0; v < 4u; ++v) {
+        const u32 at = kE8Records + v * 0x24u;
+        bus.write32(at + 0u, 0x44000000u + v);    // x, y, z
+        bus.write32(at + 4u, 0x43000000u);
+        bus.write32(at + 8u, 0xC4000000u);
+        for (u32 k = 0; k < 4u; ++k) bus.write8(at + 0x18u + k, kE8Colour[k]);
+        bus.write32(at + 0x1Cu, (v & 1u) != 0u ? 0x3F000000u : 0u);  // u, v
+        bus.write32(at + 0x20u, (v & 2u) != 0u ? 0x3F000000u : 0u);
+    }
+    for (u32 i = kStack - 0x400u; i < kStack + 0x40u; i += 4u) bus.write32(i, 0x5A5A5A5Au);
+
+    LampDraw out;
+    if (e8) check(errata::install(cpu, out.stats), "E8: install");
+    cpu.gpr[3] = kE8Element;
+    cpu.gpr[4] = 5u;
+    cpu.gpr[1] = kStack;
+    cpu.lr = kDrawReturn;
+    cpu.pc = errata::kParticle3DDraw;
+    u64 steps = 0;
+    while (cpu.pc != kDrawReturn && !cpu.stopped() && steps++ < 1'000'000ull) cpu.run_steps(1u);
+    out.returned = cpu.pc == kDrawReturn && !cpu.stopped() && cpu.gpr[1] == kStack;
+    out.calls = g_im3d;
+    out.primitives = g_primitives;
+    out.element = bytes(bus, kE8Element, 0x160u);
+    out.records = bytes(bus, kE8Records, 0x98u);
+    out.stack = bytes(bus, kStack - 0x400u, 0x440u);
+    return out;
+}
+
+u8 scaled(u8 b) {
+    return static_cast<u8>((b * errata::kTorchScaleNum + errata::kTorchScaleDen / 2u) / errata::kTorchScaleDen);
+}
+
+bool colours_are(const Im3dCall& call, bool scale) {
+    for (u32 v = 0; v < 4u; ++v) {
+        for (u32 k = 0; k < 3u; ++k)
+            if (call.rgba[v][k] != (scale ? scaled(kE8Colour[k]) : kE8Colour[k])) return false;
+        if (call.rgba[v][3] != kE8Colour[3]) return false;  // alpha is never scaled
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -474,6 +638,67 @@ int main(int argc, char** argv) {
             (void)errata::bk_soldier_constructor_entry(cpu, stats);
             check(stats.soldiers_constructed == 2u && stats.soldier_look_cleared == 1u,
                   "E7 stats: two constructions, one garbage byte cleared");
+        }
+        {
+            // E8: the real Particle3D draw. Original: the lamp's lit frame draws its quad, the dark frame draws nothing
+            // (the bug). E8: both frames draw the quad with R, G, B scaled 4/5 (the dark frame holds record 0), and every
+            // guest byte of the element, its record and the stack is afterwards what the original draw leaves.
+            const LampCase lit{}, dark{"plasmalight", 72u, "stg0600_fx", 0u};
+            const LampDraw orig_lit = draw_lamp(dol, lit, false), orig_dark = draw_lamp(dol, dark, false);
+            const LampDraw e8_lit = draw_lamp(dol, lit, true), e8_dark = draw_lamp(dol, dark, true);
+            std::printf("E8 lamp: original lit %zu quad(s), dark %zu | E8 lit %zu (%02X %02X %02X), dark %zu, draws %llu held %llu\n",
+                        orig_lit.calls.size(), orig_dark.calls.size(), e8_lit.calls.size(),
+                        e8_lit.calls.empty() ? 0 : e8_lit.calls[0].rgba[0][0], e8_lit.calls.empty() ? 0 : e8_lit.calls[0].rgba[0][1],
+                        e8_lit.calls.empty() ? 0 : e8_lit.calls[0].rgba[0][2], e8_dark.calls.size(),
+                        static_cast<unsigned long long>(e8_lit.stats.torch_draws + e8_dark.stats.torch_draws),
+                        static_cast<unsigned long long>(e8_dark.stats.torch_dark_filled));
+            check(orig_lit.returned && orig_dark.returned && e8_lit.returned && e8_dark.returned, "E8: the draw returned");
+            check(orig_lit.calls.size() == 1u && orig_lit.primitives == 1u && colours_are(orig_lit.calls[0], false),
+                  "E8 original: the lit frame draws the quad unscaled");
+            check(orig_dark.calls.empty() && orig_dark.primitives == 0u, "E8 original: the dark frame draws nothing (the bug)");
+            check(e8_lit.calls.size() == 1u && e8_lit.primitives == 1u && colours_are(e8_lit.calls[0], true) &&
+                      e8_lit.calls[0].vertices == kE8Records && e8_lit.calls[0].count == 4u,
+                  "E8: the lit frame draws the quad scaled 4/5");
+            check(e8_dark.calls.size() == 1u && e8_dark.primitives == 1u && colours_are(e8_dark.calls[0], true) &&
+                      e8_dark.calls[0].vertices == kE8Records,
+                  "E8: the dark frame draws record 0 (the age-4 quad) scaled 4/5");
+            check(e8_lit.element == orig_lit.element && e8_lit.records == orig_lit.records && e8_lit.stack == orig_lit.stack,
+                  "E8 lit: element, record and stack bytes equal the original draw's");
+            check(e8_dark.element == orig_dark.element && e8_dark.records == orig_dark.records &&
+                      e8_dark.stack == orig_dark.stack,
+                  "E8 dark: element (list head 0 again), record and stack bytes equal the original draw's");
+            check(e8_lit.stats.torch_draws == 1u && e8_lit.stats.torch_dark_filled == 0u && e8_dark.stats.torch_draws == 1u &&
+                      e8_dark.stats.torch_dark_filled == 1u,
+                  "E8 stats: one lamp draw each, the dark one held");
+            // Identity: Air Fleet's copy of the same template (archive stg0501_fx), another template id and another name
+            // are drawn exactly as the original draws them.
+            for (const LampCase& other : {LampCase{"plasmalight", 72u, "stg0501_fx", 1u}, LampCase{"plasmalight", 72u, "stg0501_fx", 0u},
+                                          LampCase{"energywall", 36u, "stg0600_fx", 1u}, LampCase{"plasmalighT", 72u, "stg0600_fx", 0u},
+                                          LampCase{"plasmalight", 73u, "stg0600_fx", 1u}}) {
+                const LampDraw original = draw_lamp(dol, other, false), fixed = draw_lamp(dol, other, true);
+                check(fixed.returned && fixed.calls.size() == original.calls.size() &&
+                          (fixed.calls.empty() || colours_are(fixed.calls[0], false)) && fixed.element == original.element &&
+                          fixed.records == original.records && fixed.stack == original.stack && fixed.stats.torch_draws == 0u,
+                      std::string("E8 leaves a non-lamp element alone: ") + other.name + " " + other.archive + " id " +
+                          std::to_string(other.id) + " count " + std::to_string(other.count));
+            }
+        }
+        {
+            _putenv_s("SHADOW_ERRATA_E8", "0");
+            GuestMemory bus;
+            Cpu cpu{bus};
+            errata::Stats stats;
+            bool hooked_e8 = false;
+            check(errata::install(cpu, stats), "install without E8");
+            for (const auto& entry : cpu.hle_entries()) hooked_e8 |= entry.address == errata::kParticle3DDraw;
+            check(!hooked_e8, "SHADOW_ERRATA_E8=0 leaves E8 out");
+            _putenv_s("SHADOW_ERRATA_E8", "");
+            GuestMemory bus2;
+            Cpu cpu2{bus2};
+            hooked_e8 = false;
+            check(errata::install(cpu2, stats), "install with E8");
+            for (const auto& entry : cpu2.hle_entries()) hooked_e8 |= entry.address == errata::kParticle3DDraw;
+            check(hooked_e8, "E8 is hooked at the Particle3D draw");
         }
         {
             _putenv_s("SHADOW_ERRATA_E3", "0");

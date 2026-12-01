@@ -255,3 +255,30 @@ OFF 239 / 239 with 3 jets and with 4 jets; Westopolis, Final Haunt and `rec-play
 E7-with-Far-World-only build. With 3 jets and Far World off the
 run now differs from the original from 178 s (the soldier no longer aims from the stale byte) - the intended change.
 Code: `game_errata.h` / `game_errata.cpp`; tests: `game_errata_tests` (E7 checks).
+
+## E8 - GUN Fortress's torches (plasma lamps) dark one frame in five (user request 2026-12-01; draw only, guest state unchanged)
+
+**Bug.** The torches' glow is the Particle3D template `plasmalight` (id 72) of `stg0600_fx`: max particles 1, rate
+1.0, particle life 4.0. The base element update 0x80427E2C emits (0x80428338) before it steps (0x80428044), so on the
+frame the particle reaches age 5 nothing is emitted and the particle is removed: the draw 0x80433DA8 finds an empty
+list. 4 lit frames, 1 dark, at 60 Hz (a 12 Hz flicker). Measured: 18 elements (6 torch instances x 3 quads), each dark
+on 1 frame in 5; the glow region's luma 40-41 lit, 25 dark. The console does the same (INFERRED: the order and the
+data are the original's).
+
+**Fix.** At the draw's entry, for exactly that template (name, type, id, texture `bs0000spark01` of archive
+`stg0600_fx`, life 4, max 1, rate 1; the copies in stg0501, stg0610, stg0611, stg0800, stg0801 name another archive and
+are not touched): on the dark frame quad record 0 (the age-4 quad the update wrote on the previous frame) is drawn
+once; on every frame the quad's R, G, B are scaled 4/5, so the light averaged over the 5-frame cycle stays the
+original's. The original draw runs nested in the caller's own frame; the list head and the colour bytes are restored
+after it, so guest memory after the draw is the original's, and the emission (which draws the gameplay random
+generator) keeps its frames. `SHADOW_ERRATA_E8=0` leaves it out, `SHADOW_ERRATA=0` too. Counted in the errata line
+(`E8 on, plasma-lamp draws N, dark frames held N`).
+
+**Regression test.** `game_errata_tests` runs the real draw on its DOL words: the bug reproduces without E8 (the dark
+frame draws nothing); with E8 both frames draw the quad scaled; the element, record and stack bytes after the draw
+equal the original's; look-alikes (the stg0501_fx copy, energywall, another name or id) are drawn exactly as the
+original draws them.
+
+**In-game result** (1080p, 80 consecutive frames, the user's savestate): only the torch's glow pixels differ (41,060
+of 2,073,600); glow mean luma 37.43 before, 37.48 after (+0.14 %); per frame 25.4-41.5 before, 36.95-38.15 after.
+Details and pictures: `docs/GUN_FORTRESS_TORCHES.md`. Code: `game_errata.h` / `game_errata.cpp`.
