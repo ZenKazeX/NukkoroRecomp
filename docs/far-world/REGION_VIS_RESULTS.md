@@ -94,7 +94,7 @@ Final Haunt from 600 every 600), rule on and rule off (`SHADOW_FAR_WORLD_REGION=
 | Final Haunt | 895a18932181 | 88b20f250002 | 4,026 submesh draws (glare cards of 1 / 3) | 0.0000 / 0.0000, all 10 |
 
 The far scenery of both stages is unchanged; Final Haunt's withheld glare cards are not in view at the ten capture
-frames. Captures: `.buildarworld\png-{wp,fh}-{on,r0}-rv1`.
+frames. Captures: `.build\farworld\png-{wp,fh}-{on,r0}-rv1`.
 
 ## 5. Speed (exclusive A/B against step 14, e3c2d198; MEASURED, `ab_summary.py`)
 
