@@ -202,6 +202,27 @@ is a single component, so connectivity cannot separate them), the static census 
 
 Final Haunt's withheld glare (blocks 1 / 3 / 20, cards in no region box) is not in view at the ten capture frames.
 
+### 6.5 Speed and memory (exclusive interleaved A/B against step 14 e3c2d198; `ab_summary.py`, median [min .. max])
+
+| A/B | Game-thread CPU, step 14 -> rv3 | Game-thread cycles | Verdict |
+|---|---|---|---|
+| Westopolis x10, Far World OFF | 20.844 [20.562 .. 22.641] -> 20.781 [20.531 .. 20.969] s (-0.30 %, B lower 7/10) | 62.340 -> 62.183 G (-0.25 %) | inside the spread |
+| Final Haunt x5, Far World OFF | 7.797 [7.719 .. 7.875] -> 7.828 [7.719 .. 7.891] s (+0.40 %, 1/5) | 23.373 -> 23.318 G (-0.24 %, 4/5) | inside the spread |
+| Westopolis x5, Far World ON, 1920x1080 | 38.750 [37.891 .. 39.109] -> 38.219 [37.812 .. 47.219] s (-1.37 %, 4/5) | 115.717 -> 114.393 G (-1.14 %) | inside the spread (one B outlier at 47.2 s) |
+| Final Haunt x5, Far World ON, 1920x1080 | 15.125 [15.000 .. 15.281] -> 14.984 [14.844 .. 15.281] s (-0.93 %, 4/5) | 45.119 -> 44.999 G (-0.27 %) | inside the spread |
+
+No gain is claimed: every range overlaps. Deterministic counters equal in every run of both arms (OFF state 6d9d956eec70 /
+46e94ea3142c, ON state a19a7734a80a / 895a18932181). Peak working set, Far World ON 1080p: Westopolis 452.6-454.9 MiB
+(step 14) vs 454.0-454.7 MiB (rv3), Final Haunt 453.0-454.4 vs 452.1-455.0 MiB: equal within the spread. The cost the
+rule adds per frame: one 168-bit AND per split submesh, one test per co-located candidate per pass, one flag test per
+glare submesh; at load, one placeless test per glare triangle on the worker threads.
+
+Not measured here: retired instructions (no hardware-counter access in this environment without administrator rights;
+the exe reports cycles via QueryThreadCycleTime only). Render-thread time, GPU frame time and frame-time stability need a
+windowed run: the 1920x1080 windowed A/B (`.build\rd-scratch\perf_window.ps1`) was started and stopped because the user
+began a live play session (its partial data is discarded, `.build\ab\perf-window-rv3-DISCARDED-user-session`); it is
+queued to run once no game has run for five minutes (`perf_when_idle.ps1`, output `.build\ab\perf-window-rv3`).
+
 ## Open
 
 - (First pass, resolved by V5 / V6 in section 6.) The arena's remaining cache picture: the hub's glow and underside
