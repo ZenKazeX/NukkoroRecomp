@@ -74,6 +74,11 @@ struct Stats {
     u64 fades_skipped = 0;        // spawn fade-ins started at full alpha (far ART GADGET holders)
     u64 sounds_held = 0;          // sound-effect requests of a far life before orig_seen, held (sound fix, B13)
     u64 sounds_held_beyond = 0;   // ... of a far-class life the original would have released (out of range)
+    // The randomness owner rule (B10): effects made for a far-class object, their draws taken out of the global
+    // generator while the original does not have the object, and effect draws made outside any effect update.
+    u64 effects_owned = 0;
+    u64 effect_draws_far = 0;
+    u64 effect_draws_outside_update = 0;
 };
 const Stats& stats() noexcept;
 
