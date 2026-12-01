@@ -781,6 +781,8 @@ private:
                         const shadow::render::Recipe& recipe);
     // The lights the current world gives an atomic now (ambient sum, directional lights with flags & 1).
     shadow::render::LightSetId light_set(Cpu& c, bool* lit, bool* ambient, shadow::render::LightSet* out = nullptr);
+    // Far World hand-over measuring (gekko/far_life_hook.h): the renderer frame last announced (+1, 0 = never).
+    u64 handover_asked_frame_ = 0;
     // The lights a far proxy's part gets where the game draws it: its display layer's (none unless the layer is
     // lit) with the light manager's two lights set to its light group (pipelines.cpp).
     shadow::render::LightSetId layer_lights(Cpu& c, s32 layer, s32 light_group, bool* lit, bool* ambient,

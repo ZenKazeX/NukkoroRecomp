@@ -74,6 +74,8 @@ u32 FarArena::alloc(u32 size) {
     memory_->write32(cell + 4u, 0u);
     memory_->write32(cell + 8u, need);
     const u32 data = cell + kHeader;
+    if (fill >= 0)
+        for (u32 o = 0; o < need - kHeader; ++o) memory_->write8(data + o, static_cast<u8>(fill));
     used_.emplace(data, need);
     ++stats_.allocs;
     ++stats_.live_blocks;

@@ -12,6 +12,7 @@
 #include "assets/geometry_import.h"
 #include "assets/light_slots.h"
 #include "gekko/cpu.h"
+#include "gekko/far_life_hook.h"
 #include "gekko/gc_addr.h"
 #include "gekko/native_effect_update.h"
 #include "gekko/uv_anim_time.h"
@@ -894,6 +895,11 @@ u32 RwDriver::pipeline_atomic(Cpu& c, u32 pipeline, u32 atomic) {
     }
     const render::Recipe level = recipe();
     const float cutoff = alpha_cutoff();
+    // Measuring (SHADOW_FAR_WORLD_HANDOVER, gekko/far_life_hook.h): the frame's first model draw.
+    if (far_life_hook::handover_frame != nullptr && mesh && handover_asked_frame_ != stats_.frames + 1u) {
+        handover_asked_frame_ = stats_.frames + 1u;
+        (void)far_life_hook::handover_frame(c);
+    }
     // Measuring: a draw inside one of the display layers' worlds has the states layer_recipe gives that layer's
     // proxies (the in-stage camera's draws only; fog compared as on / off).
     if (far_.validating() && mesh && current_camera_ != 0u &&
@@ -960,6 +966,7 @@ u32 RwDriver::pipeline_atomic(Cpu& c, u32 pipeline, u32 atomic) {
     }
     if (dissolve > 0.0f)
         ++stats_.dissolving_draws;
+    float drawn_alpha = 1.0f, drawn_uv[2] = {0.0f, 0.0f};  // measuring only (handover_drawn below)
     for (u32 j = 0; j < mesh_count; ++j) {
         const u32 material = c.mem_read32(mesh_header + layout::kMeshFirst + j * layout::kMeshStride + layout::kMeshMaterial);
         const u32 rw_texture = textured && material != 0u ? c.mem_read32(material + layout::kMaterialTexture) : 0u;
@@ -1005,6 +1012,8 @@ u32 RwDriver::pipeline_atomic(Cpu& c, u32 pipeline, u32 atomic) {
         m.combine = effects ? render::Combine::OneStage
                     : (!textured || (m.vertex_colours && m.ambient)) ? render::Combine::TwoStage
                                                                     : render::Combine::OneStage;
+        if (m.modulate)
+            drawn_alpha = std::min(drawn_alpha, m.colour.w);
         render::Recipe r = level;
         r.alpha_cutoff = has_alpha && fx_kind != kEffectEnvironment && fx_kind != kEffectBumpEnvironment ? cutoff : 0.0f;
         matfx_layers(c, fx, fx_kind, flags, cutoff, &m);
@@ -1026,10 +1035,29 @@ u32 RwDriver::pipeline_atomic(Cpu& c, u32 pipeline, u32 atomic) {
                          m.ambient ? 1 : 0, m.ka, static_cast<unsigned>(m.extra.kind), m.extra.coefficient);
         }
         m.dissolve = dissolve;
+        if (j == 0u) {
+            drawn_uv[0] = m.uv_transform[0][2];
+            drawn_uv[1] = m.uv_transform[1][2];
+        }
         builder_.draw(mesh, j, m, world, r, lights, bones, morph);
         ++stats_.model_draws;
         if (bones.count != 0u)
             ++stats_.skinned_draws;
+    }
+    // Measuring (SHADOW_FAR_WORLD_HANDOVER): the draw as made, for the hand-over trace.
+    if (far_life_hook::handover_drawn != nullptr && mesh) {
+        far_life_hook::DrawnModel d;
+        d.atomic = atomic;
+        d.render_frame = stats_.frames;
+        const u32 frame = c.mem_read32(atomic + layout::kAtomicFrame);
+        const render::Float3x4 at = frame != 0u ? frame_ltm(c, frame) : render::Float3x4{};
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col)
+                d.world[row * 4 + col] = at.m[row][col];
+        d.alpha = drawn_alpha;
+        d.uv[0] = drawn_uv[0];
+        d.uv[1] = drawn_uv[1];
+        far_life_hook::handover_drawn(c, d);
     }
     return pipeline;
 }

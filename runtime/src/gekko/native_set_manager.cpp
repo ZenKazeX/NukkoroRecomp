@@ -1716,8 +1716,9 @@ const Owner kOwners[] = {
              x.w32(object + 0x18u, kGadgetVtable);
              const u32 slot = x.r32(object + 0x28u);
              u32 released = 0u, flags_before = 0u;
-             if (far_life_hook::in_arena(object)) {
-                 // A far life (gekko/far_life_hook.h) was never bound to its slot: nothing to release.
+             if (far_life_hook::active) {
+                 // An inactive far entity ends (gekko/far_life_hook.h): it is not bound to its slot (never bound, or
+                 // its deactivation released the slot already): nothing to release.
                  x.w32(object + 0x28u, 0u);
              } else if (slot != 0u) {
                  released = slot;
@@ -1750,8 +1751,10 @@ const Owner kOwners[] = {
          if (slot != 0u) {
              x.w32(object + 0x28u, slot);
              if (!far) slot_bind(x, x.r32(object + 0x28u), object);
-             else if (slot == far_life_hook::constructing_slot && far_life_hook::constructed_object == 0u)
+             else if (slot == far_life_hook::constructing_slot && far_life_hook::constructed_object == 0u) {
                  far_life_hook::constructed_object = object;
+                 far_life_hook::constructed_parent = parent;  // the task parent its activation links it under
+             }
          }
          R3 = object;
      }},
@@ -1833,10 +1836,15 @@ bool serve_far_life(X& x, u32 address) {
         case kFlagsClear: case kFlagsSet: case kCommitKills: case kGadgetKill: case kGadgetRemove:
         case kGadgetRemoveRespawnable: case kGadgetSetDataError:
             ++x.m.mutable_stats().far_life_writes_suppressed;
+            // Held for the entity's activation, which makes it at orig_seen (gekko/far_life_hook.h).
+            if (far_life_hook::write_observed != nullptr)
+                far_life_hook::write_observed(x.c, address, x.c.gpr[3], x.c.gpr[4], x.c.gpr[5], x.c.gpr[6], true);
             return true;
         case kWriteMisc: {
             const u32 e = entry_of(x, x.c.gpr[3]);
             ++x.m.mutable_stats().far_life_writes_suppressed;
+            if (far_life_hook::write_observed != nullptr)
+                far_life_hook::write_observed(x.c, address, x.c.gpr[3], x.c.gpr[4], x.c.gpr[5], x.c.gpr[6], true);
             x.c.gpr[3] = x.r32(e + kEntryMisc);
             return true;
         }
@@ -1869,6 +1877,16 @@ void run_owner(NativeSetManager& manager, const Owner& owner, Cpu& c) {
     try {
         if (far_life_hook::active && serve_far_life(x, owner.address)) return;
         if (far_life_hook::layout_reset != nullptr && resets_layout(owner.address)) far_life_hook::layout_reset(c);
+        // Far World: a layout-state write an original construction makes is noted for the entity's reactivations
+        // (the original game makes it again at every spawn; gekko/far_life_hook.h).
+        if (far_life_hook::recording && far_life_hook::write_observed != nullptr &&
+            (owner.address == kFlagsClear || owner.address == kFlagsSet || owner.address == kSetAux ||
+             owner.address == kWriteMisc)) {
+            const u32 r3 = c.gpr[3], r4 = c.gpr[4], r5 = c.gpr[5], r6 = c.gpr[6];
+            owner.serve(x);
+            far_life_hook::write_observed(c, owner.address, r3, r4, r5, r6, false);
+            return;
+        }
         owner.serve(x);
     } catch (const Stopped&) {
         // The run is stopped (guest_call or a bounds stop); nothing more is written.

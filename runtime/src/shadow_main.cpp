@@ -3881,8 +3881,23 @@ int run(Options options) {
         static gekko::u64 next_check_log = 0;
         if (check_log != nullptr && tape_check_ticks != 0u && tick >= next_check_log) {
             if (next_check_log != 0u) {
-                std::fprintf(check_log, "%llu %s\n", static_cast<unsigned long long>(tick - input_tape.start_tick()),
+                std::fprintf(check_log, "%llu %s", static_cast<unsigned long long>(tick - input_tape.start_tick()),
                              checkpoint().c_str());
+                // SHADOW_CHECK_LOG_WORDS=1: the mission group's words too (which of them differ between two runs).
+                static const bool words = [] {
+                    const char* w = std::getenv("SHADOW_CHECK_LOG_WORDS");
+                    return w != nullptr && w[0] == '1';
+                }();
+                if (words) {
+                    std::fputs(" words=", check_log);
+                    const std::pair<gekko::u32, gekko::u32> ranges[] = {
+                        {0x80576FBCu, 0x40u}, {0x80577788u, 24u}, {0x8057707Cu, 4u}, {0x80580C0Cu, 16u}};
+                    for (const auto& [base, bytes] : ranges)
+                        for (gekko::u32 o = 0; o < bytes; o += 4u)
+                            std::fprintf(check_log, "%08X%s", system.guest_memory().read32(base + o),
+                                         o + 4u < bytes ? "," : "|");
+                }
+                std::fputc('\n', check_log);
                 std::fflush(check_log);
             }
             next_check_log = tick + tape_check_ticks;

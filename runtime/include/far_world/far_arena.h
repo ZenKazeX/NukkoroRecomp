@@ -53,6 +53,10 @@ public:
     };
     const Stats& stats() const noexcept { return stats_; }
 
+    // Measuring (SHADOW_FAR_ARENA_FILL=<byte>): every block alloc hands out is filled with this byte (-1: left as it
+    // is). Two runs with different fills show whether anything built far reads memory it did not write.
+    int fill = -1;
+
 private:
     bool grow_to(u32 end);
 

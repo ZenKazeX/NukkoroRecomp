@@ -1,22 +1,23 @@
 #pragma once
 
-// Far World entity range: inert far lives (docs/far-world/ACTIVATION.md; classification: ENEMY_SPLIT.md).
+// Far World entity range: one persistent entity per far-class entry (docs/far-world/ACTIVATION.md; classification:
+// ENEMY_SPLIT.md).
 //
-// The original game decides every original object's life alone - the original range, pass, order, constructor and
-// destructor; Far World changes none of it. Beside it, a layout entry of a far class (far_class() below) has a FAR
-// LIFE whenever the camera is within its far range (props_scale x the authored range) and the original game does not
-// have the entry's object: the REAL object, built by the class's own factory and constructor from its own entry, but
-//  * in the far arena, a guest-addressable region outside the game's heap (far_world/far_arena.h), so every original
-//    allocation keeps its address and its stale bytes;
-//  * inert: its task joins no part of the task tree (no update, no gate, no callback is ever run), its slot is not
-//    bound, no collider is registered, no layout state (entry flags, misc, aux, switches, kills) is written, no sound is
-//    requested; the registers, the random generator and the task counter are as before (gekko/far_life_hook.h).
-// It is drawn: its constructor puts the model into its layer world and places it from the entry.
-//
-// It ends at orig_seen (the original TrySpawn admits the entry: the far life is destroyed right before the factory
-// builds the original object, which then lives exactly as without Far World), when the camera leaves the far range
-// plus the margin, or when the layout is reset. When the original object releases its slot (orig_out), the far life is
-// built again in that moment.
+// A layout entry of a far class (far_class() below) has ONE real object of its class, built by the class's own factory
+// and constructor from its own entry when the camera first comes within its far range (props_scale x the authored
+// range), and kept for one continuous lifetime:
+//  * INACTIVE while the original game would not have the object: its task joins no part of the task tree (no update,
+//    gate or callback runs), its slot is not bound, no collider is registered, no layout state is written, no sound is
+//    requested (gekko/far_life_hook.h). It is drawn: its constructor put the model into its layer world, placed from
+//    the entry. Built far, it lives in the far arena (far_world/far_arena.h).
+//  * ACTIVATED at orig_seen, in the original pass and order, in place of the factory's create: its task is linked, its
+//    slot bound, its colliders registered and its constructor's layout writes made - what the original construction
+//    makes then. From then on it is the original game's object: updated, gated, collided with.
+//  * DEACTIVATED, not destroyed, when the original game would destroy it because every player left its range: its
+//    colliders removed, what its update made released, its own state put back as its constructor left it, its slot
+//    released and its task unlinked.
+// An original object built where the entry had no entity (the stage's start) becomes the entry's entity. An object the
+// game destroys for good (broken, removed, a layout reset) is destroyed; the entry may get a new entity far.
 //
 // Eligible (from the evidence in ENEMY_SPLIT.md, re-checked against the activation rules in ACTIVATION.md):
 //  * (a) world content: ART WORK, ART WORK ZONE;
@@ -80,6 +81,20 @@ struct Stats {
     u64 far_random_draws = 0;
     u64 random_restored = 0;      // far-life runs after which the random generator was put back
     u64 task_count_restored = 0;  // far-life runs after which the task counter was put back (every one that made a task)
+    // One lifetime (ACTIVATION.md section 2): activations at orig_seen, deactivations at the range leave, originals
+    // built without an entity and kept as the entry's entity, active objects the game destroyed for good (of them
+    // broken ones), what activations made and deactivations removed.
+    u64 activations = 0;
+    u64 deactivations = 0;
+    u64 adopted = 0;
+    u64 destroyed_active = 0;
+    u64 broken_destroyed = 0;
+    u64 colliders_made = 0;
+    u64 colliders_removed = 0;
+    u64 writes_made = 0;
+    u64 fades_kept_visible = 0;   // fade-out alpha applications not made (the entity stays)
+    u64 children_rebuilt = 0;     // SAVEPOINT's constructor child task made again at a deactivation
+    u64 children_lost = 0;        // another class's constructor child destroyed with the object (expected 0)
 };
 const Stats& stats() noexcept;
 

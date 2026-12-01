@@ -49,21 +49,20 @@ namespace {
 constexpr u32 kLayoutLoad = 0x800CBC54u;      // (holder, stage number, stage index): a stage's layout is loaded
 constexpr u32 kSceneReset = 0x801EB624u;      // marks, walks and rebuilds the Scene layer (stage teardown)
 constexpr u32 kHolderFadeIn = 0x80160004u;    // (holder, f1 step): the ART GADGET spawn fade-in
+constexpr u32 kHolderAlphaApply = 0x801601BCu;  // (f1 alpha, holder): parts to _AL_ (first call), alpha into the parts
 constexpr u32 kTaskCtor = 0x8004F014u;        // Task::Task(task, parent)
 constexpr u32 kMalloc = 0x803A3E14u;          // MSL malloc(size) (operator new 0x803A1380 calls it)
 constexpr u32 kFree = 0x803A3DA4u;            // MSL free(p) (operator delete 0x803A1334 calls it)
-constexpr u32 kColliRegister = 0x800C4F74u;   // (world, shared_ptr<collider>*): push_front into the group's list
+constexpr u32 kColliRegister = 0x800C4F74u;   // (world, shared_ptr<collider>*): a weak entry into the group's list
 constexpr u32 kColliUnregister = 0x800C4AC4u; // (world, collider): erase it, expired entries and its contacts
-// Counted inside a far life (nothing of the far classes is expected to reach them).
-// The UV-animation registry (0x8010A840 -> the map at 0x80580B08, keyed by animation, with a use count): the model
-// holder registers its model's animations when it instances the model (0x80162EB4 -> 0x801EB970) and releases them
-// with the model (0x80162BE8 -> 0x801EB860). A first registration inserts a map node; a far life's must not, or the
-// original's own registration later finds the node and allocates none (ACTIVATION.md "Shared registries").
 constexpr u32 kRwFrameSyncHierarchy = 0x8048C258u;  // (root frame): sync its LTMs and objects, clear its dirty bits
-constexpr u32 kUvAnimRegister = 0x801EB970u;
-constexpr u32 kUvAnimRelease = 0x801EB860u;
 constexpr u32 kEffectBaseCtor = 0x80426F8Cu;  // every effect's base constructor
 constexpr u32 kRandomWrappers[] = {0x8040FAE0u, 0x8040FCD0u, 0x8040FD48u, 0x8040FEE0u};
+// Called, not hooked: the layout manager's slot bind / release (native owners), the holder's
+// show-all.
+constexpr u32 kSlotBind = 0x800CA0B8u;        // (slot, object): slot +0x0C, entry flags | 2, & ~4
+constexpr u32 kSlotRelease = 0x800C9FD0u;     // (slot): what Gadget::~Gadget releases
+constexpr u32 kHolderShowAll = 0x80162B00u;   // (holder): atomics drawn, colliders enabled, bit 2 cleared
 
 // ---- return addresses, values only (never fetched): TrySpawn after its factory create; the scheduler walk 0x8004ECAC
 // after its destructor call; inside malloc (the heap log's run of its body) --------------------------------------------------------------------------------------
@@ -73,19 +72,6 @@ constexpr u32 kMallocLink = 0x803A3E18u;  // liveness-roots: value-only
 constexpr u32 kRwSyncDirtyLink = 0x8048C3D0u;  // liveness-roots: value-only
 
 // ---- data ---------------------------------------------------------------------------------------------------------
-// The game's fixed-block pools of list nodes (16-byte singletons {blocks, free head, capacity, used}, made at boot by
-// their getters): std::list nodes of every list whose allocator is a pool come from them, and so do a far life's
-// (its holder's model and collider lists). A far life gets pools of its own, built in the far arena by the pool's own
-// constructor; around every far-life run each singleton holds the far pool's state (ACTIVATION.md "Pools").
-struct PoolRow {
-    u32 singleton;
-    u32 ctor;      // (pool, capacity): the pool constructor its getter calls
-    u32 capacity;  // the far pool's blocks (the game's: 0x200 / 0x80); past them the pool's own fallback, operator new
-};
-constexpr PoolRow kPools[] = {
-    {0x80571D30u, 0x80050AD4u, 0x800u},  // 0x18-byte nodes (getter 0x8005AA44)
-    {0x80571D9Cu, 0x80027284u, 0x400u},  // 0x24-byte nodes (getter 0x800264A8)
-};
 constexpr u32 kFrameCounter = 0x8057E7F0u;
 constexpr u32 kRandomGenerator = 0x805E1894u;  // MT19937: 624 state words, the index, (2504 bytes)
 constexpr u32 kRandomGeneratorBytes = 2504u;
@@ -105,7 +91,62 @@ constexpr u32 kEntryFlags = 0x18u;
 constexpr u32 kEntryLink = 0x22u;
 constexpr u32 kEntryRange = 0x23u;
 constexpr u32 kSdaGlobalLeave = 0x3274u;
-constexpr u32 kTaskFlags = 0x04u, kTaskFirstChild = 0x14u, kTaskVtable = 0x18u, kVtableDtor = 0x08u;
+// Task (0x8004F014 / 0x8004EF18): +4 flags, +8 previous sibling (the first child's is the last), +0xC next sibling,
+// +0x10 parent, +0x14 first child, +0x18 vtable.
+constexpr u32 kTaskFlags = 0x04u, kTaskPrev = 0x08u, kTaskNext = 0x0Cu, kTaskParent = 0x10u, kTaskFirstChild = 0x14u,
+              kTaskVtable = 0x18u, kVtableDtor = 0x08u;
+constexpr u32 kSlotObject = 0x0Cu;  // the slot's live object (0x800CA0B8)
+constexpr u32 kObjectSlot = 0x28u;  // Gadget +0x28: its slot
+constexpr u32 kObjectFresh = 0x2Cu; // the class's own members start here (0x8015AE00 writes up to +0x28)
+
+// ---- the model holder (GadgetModelInfo, object +0x38 in every far class: each constructor assigns it there,
+// 0x800CE7D8(this + 0x38)) ---------------------------------------------------------------------------------------------
+constexpr u32 kObjectHolder = 0x38u;
+constexpr u32 kHolderTimers = 0x38u;      // +0x38 timer, +0x3C bits, +0x40 blink timer, +0x44 fade alpha, +0x48 step
+constexpr u32 kHolderBits = 0x3Cu;        // bit 2 hidden, 4/5 blink, 6 parts in _AL_, 7 fading, 8 out, 9 in, 10 faded
+constexpr u32 kHolderAlpha = 0x44u;
+constexpr u32 kHolderParts = 0x4Cu;       // std::list of parts: the sentinel at +4 (+0x50), its first at +0x54
+constexpr u32 kHolderHidden = 1u << 2, kHolderFadeOut = 1u << 8;
+constexpr u32 kPartNext = 0x04u, kPartClump = 0x08u;  // a part node: its clump
+constexpr u32 kClumpAtomics = 0x08u, kAtomicInClump = 0x40u;  // RpClump's atomic list, RpAtomic's link in it
+
+// ---- the far classes' lives (ACTIVATION.md section 2) ---------------------------------------------------------------
+// Per class: its deleting destructor (vtable +8: where the entity range deactivates instead of destroying), the
+// object's size (its create's operator new), the state word whose values up to `state_max` are an intact object (a
+// broken one is destroyed and its entry built afresh, as the original game builds it afresh), and what its update makes
+// that its destructor releases (member offset, the release function, its second argument) - released at the
+// deactivation, which then puts the object's own bytes back as its constructor left them. DASHPANEL / JUMP_BOARD keep
+// two cool-down timers in a block behind +0x40 (0x80169DF8), put back too. Decompiles: ghidra\decomp.
+struct Release {
+    u32 offset = 0, function = 0, arg2 = 0;
+    bool with_arg2 = false;
+};
+struct ClassLife {
+    std::string_view name;
+    u32 create, dtor, size;   // the factory create (its activation point), the deleting destructor, the object size
+    s32 state;          // offset of the state word, -1 none
+    u32 state_max;
+    Release release[2];
+    bool timers;        // DASHPANEL / JUMP_BOARD: 16 bytes at **(object + 0x40)
+};
+constexpr u32 kEmitterReset = 0x801D48FCu;    // (emitter): stop and clear a sound emitter member
+constexpr u32 kParticlesReset = 0x800CCB80u;  // (shared_ptr<particle set>*): reset to empty
+constexpr u32 kHolderPtrDtor = 0x800CDB44u;   // (shared_ptr<GadgetModelInfo>*, -1): release
+constexpr ClassLife kClassLives[] = {
+    {"ART GADGET", 0x800E4360u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
+    {"ART GADGET ZONE", 0x800E42D0u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
+    {"ART WORK", 0x800E5E70u, 0x800E6460u, 0x90u, 0x68, 1u, {{0x48u, kParticlesReset}, {0x6Cu, kEmitterReset}}, false},
+    {"ART WORK ZONE", 0x800E5DE0u, 0x800E6460u, 0x90u, 0x68, 1u, {{0x48u, kParticlesReset}, {0x6Cu, kEmitterReset}}, false},
+    {"STICK", 0x80121E94u, 0x80122DBCu, 0x88u, 0x4C, 1u, {{0x68u, kEmitterReset}, {0x50u, kParticlesReset}}, false},
+    {"SAVEPOINT", 0x801177D8u, 0x801187E8u, 0x58u, 0x48, 2u, {{0x40u, kHolderPtrDtor, 0xFFFFFFFFu, true}, {}}, false},
+    {"DASHPANEL", 0x800FF3D8u, 0x800FF894u, 0x50u, -1, 0u, {{}, {}}, true},
+    {"JUMP_BOARD", 0x8010E8FCu, 0x8010ED38u, 0x58u, -1, 0u, {{}, {}}, true},
+};
+const ClassLife* class_life(std::string_view name) {
+    for (const ClassLife& c : kClassLives)
+        if (c.name == name) return &c;
+    return nullptr;
+}
 
 // ---- the classification (docs/far-world/ENEMY_SPLIT.md, re-checked in ACTIVATION.md) -------------------------------
 struct ClassRow {
@@ -429,16 +470,26 @@ private:
 class EntityRange final : public NativeObjectRange::FarPolicy, public setobj::ExtendedRange {
 public:
     // ---- NativeObjectRange::FarPolicy: orig_seen ------------------------------------------------------------------
-    // The original admits the entry's spawn: its far life ends now, before the factory builds the original object.
+    // The original admits the entry's spawn. With an inactive entity, the factory's create is about to run: the create
+    // hook activates the entity instead (one lifetime). Without one, the original object is built as without Far
+    // World; its construction is recorded (colliders, layout writes) so that it can be kept as the entry's entity.
     void spawn_admitted(Cpu& c, u32 manager, u32 slot) override {
         manager_ = manager;
+        finish_recording();
+        activating_slot_ = 0u;
         const int index = slot_index(c, slot);
-        if (index < 0) return;
+        if (index < 0 || !candidate_[index]) return;
         Life& l = lives_[index];
-        if (l.object == 0u) return;
-        ++g_stats.orig_seen;
-        trace("{\"e\":\"orig\",\"f\":%u,\"slot\":%d,\"since\":%u}", frame(c), index, l.spawn_frame);
-        end_life(c, static_cast<u32>(index), "orig_seen");
+        if (l.object != 0u && !l.active) {
+            activating_slot_ = slot;
+            activating_index_ = static_cast<u32>(index);
+            return;
+        }
+        if (l.object == 0u) {
+            recording_index_ = index;
+            recording_.clear();
+            far_life_hook::recording = true;
+        }
     }
 
     // ---- setobj::ExtendedRange: the native layout pass ------------------------------------------------------------
@@ -455,19 +506,26 @@ public:
         if (g_trace != nullptr && eye_count_ != 0u)
             trace("{\"e\":\"eye\",\"f\":%u,\"p\":[%.3f,%.3f,%.3f]}", frame(c), static_cast<double>(eyes_[0].x),
                   static_cast<double>(eyes_[0].y), static_cast<double>(eyes_[0].z));
+        // The candidates before the layout's first pass, so that the originals it builds are recorded too.
+        if (!candidates_built_ && !disabled_ && c.mem_read32(manager + kManagerFactories) != 0u) build_candidates(c);
     }
 
-    // After the original pass: far lives begin and end by the far range (never interleaved with original creates).
+    // After the original pass: originals built in it become their entries' entities; inactive entities begin and end
+    // by the far range (never interleaved with original creates).
     void extended_pass(u32 manager, std::span<const u32>) override {
         Cpu& c = *cpu_;
         manager_ = manager;
+        finish_recording();
+        activating_slot_ = 0u;
         if (!hooks_checked_) check_hooks(c);
         if (disabled_ || c.mem_read32(manager + kManagerFactories) == 0u || eye_count_ == 0u) return;
         if (!candidates_built_) build_candidates(c);
+        adopt_pending(c);
         const u32 base = c.mem_read32(manager + kManagerSlots);
         for (const u32 index : candidates_) {
-            const u32 slot = base + index * kSlotSize;
             Life& l = lives_[index];
+            if (l.active) continue;  // the original game's object now
+            const u32 slot = base + index * kSlotSize;
             const bool keep = may_live(c, slot, l.object != 0u);
             if (l.object != 0u && !keep) end_life(c, index, "far_out");
             else if (l.object == 0u && keep && !l.refused) begin_life(c, index, slot);
@@ -475,12 +533,14 @@ public:
     }
 
     // ---- far_life_hook callbacks ----------------------------------------------------------------------------------
-    // An original object released its slot (orig_out, a kill, a removal ...): when the entry may live far now, its far
-    // life begins in this moment, so no frame is drawn without the entity.
+    // An active object was destroyed for good (broken, removed, asked to leave, or a layout reset) and released its
+    // slot: when the entry may have an entity now, it is built far at once.
     void slot_released(Cpu& c, u32 slot, u32 flags_before) {
-        if (disabled_ || teardown_ || far_life_hook::active || manager_ == 0u || eye_count_ == 0u) return;
-        if ((flags_before & setobj::flag::kLeaveRequest) != 0u) return;  // asked to leave: the original's choice
+        if (far_life_hook::active || manager_ == 0u) return;
         const int index = slot_index(c, slot);
+        if (index >= 0 && lives_[index].active) forget(static_cast<u32>(index));  // (the dtor hook forgot it already)
+        if (disabled_ || teardown_ || eye_count_ == 0u) return;
+        if ((flags_before & setobj::flag::kLeaveRequest) != 0u) return;  // asked to leave: the original's choice
         if (index < 0 || !candidate_[index]) return;
         Life& l = lives_[index];
         if (l.object != 0u || l.refused || !may_live(c, slot, false)) return;
@@ -489,24 +549,41 @@ public:
         in_release_ = false;
     }
 
-    // The layout is reset (AllLeave, restart, full reset, unload) or the Scene layer torn down: every far life ends
-    // first, while everything it uses still exists; none begins again before the next layout pass.
+    // The layout is reset (AllLeave, restart, full reset, unload) or the Scene layer torn down: every inactive entity
+    // ends first, while everything it uses still exists; an active one is the game's, which destroys it (its
+    // destructor then runs for good); none begins again before the next layout pass.
     void layout_reset(Cpu& c, const char* why) {
         if (far_life_hook::active) return;
         teardown_ = true;
-        for (u32 index = 0; index < kSlotCount; ++index)
-            if (lives_[index].object != 0u) end_life(c, index, why);
+        finish_recording();
+        for (u32 index = 0; index < kSlotCount; ++index) {
+            if (lives_[index].object == 0u) continue;
+            if (lives_[index].active) forget(index);
+            else end_life(c, index, why);
+        }
+    }
+
+    // A layout-state write of a construction (gekko/far_life_hook.h write_observed).
+    void write_observed(u32 address, u32 r3, u32 r4, u32 r5, u32 r6, bool held) {
+        // Only the writers an activation makes again; a far construction that kills / removes itself is refused.
+        const bool replayed = address == 0x800CA298u || address == 0x800CA284u || address == 0x800C9D18u ||
+                              address == 0x800CA150u;  // FlagsSet, FlagsClear, SetAux, WriteMisc
+        if (held) {
+            if (replayed && far_life_hook::constructing_slot != 0u) construction_.push_back(Event{Event::Write, address, r3, r4, r5, r6});
+            return;
+        }
+        if (replayed && recording_index_ >= 0) recording_.push_back(Event{Event::Write, address, r3, r4, r5, r6});
     }
 
     // ---- install ----------------------------------------------------------------------------------------------------
     bool install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set, const std::vector<u32>& malloc_hooks) {
         cpu_ = &cpu;
         if (set == nullptr) {
-            std::fprintf(stderr, "far world: the native layout manager is not installed; far lives are off\n");
+            std::fprintf(stderr, "far world: the native layout manager is not installed; far entities are off\n");
             return false;
         }
         if (!arena().open(cpu.guest_memory())) {
-            std::fprintf(stderr, "far world: the far arena could not be mapped; far lives are off\n");
+            std::fprintf(stderr, "far world: the far arena could not be mapped; far entities are off\n");
             return false;
         }
         far_life_hook::arena_base = FarArena::kBase;
@@ -515,17 +592,20 @@ public:
         far_life_hook::free = &arena_free;
         far_life_hook::slot_released = [](Cpu& c, u32 slot, u32 flags) { instance().slot_released(c, slot, flags); };
         far_life_hook::layout_reset = [](Cpu& c) { instance().layout_reset(c, "layout_reset"); };
+        far_life_hook::write_observed = [](Cpu&, u32 address, u32 r3, u32 r4, u32 r5, u32 r6, bool held) {
+            instance().write_observed(address, r3, r4, r5, r6, held);
+        };
         range.set_far_policy(this);
         set->set_extended_range(this);
         s1_core::set_enabled(false);  // its scan replaces the native pass, whose seams these are
 
-        // Every hook below must be the only one at its address (install_hle replaces): a far life without one of
-        // them would not be inert, so a clash turns far lives off (checked again at the first pass, after every later
-        // installer ran).
+        // Every hook below must be the only one at its address (install_hle replaces): an entity without one of them
+        // would not be inert or would not activate, so a clash turns far entities off (checked again at the first
+        // pass, after every later installer ran).
         bool clash = false;
         const auto hook = [&](u32 address, auto&& handler, const char* name) {
             if (cpu.has_hle(address)) {
-                std::fprintf(stderr, "far world: 0x%08X is already hooked (%s); far lives are off\n", address,
+                std::fprintf(stderr, "far world: 0x%08X is already hooked (%s); far entities are off\n", address,
                              cpu.hle_name(address) != nullptr ? cpu.hle_name(address)->c_str() : "?");
                 clash = true;
                 return;
@@ -536,14 +616,20 @@ public:
         hook(kLayoutLoad, [this](Cpu& c) {
             reset(c, c.gpr[4]);
             return false;
-        }, "far world: a stage's layout (reset the far lives)");
+        }, "far world: a stage's layout (reset the far entities)");
         hook(kSceneReset, [this](Cpu& c) {
             layout_reset(c, "scene_reset");
             return false;
-        }, "far world: Scene layer reset (end every far life first)");
-        // A far life's model starts opaque: its fade-in would need the holder tick, which an inert object never gets.
-        hook(kHolderFadeIn, [](Cpu&) { return far_life_hook::active; }, "far world: holder fade-in (none for a far life)");
-        // Inside a far life, a task made under a live parent joins no part of the task tree either.
+        }, "far world: Scene layer reset (end every inactive entity first)");
+        // A far-built entity's model starts opaque and stays so: its constructor's fade-in is not run (the holder fade
+        // needs the tick only an update gives, and the entity is there all the time). Its activation builds nothing, so
+        // nothing fades in at orig_seen either.
+        hook(kHolderFadeIn, [](Cpu&) { return far_life_hook::active; }, "far world: holder fade-in (none for a far-built entity)");
+        // The fade-out before the range leave of an entity that is then deactivated (it stays there): the alpha is not
+        // applied - the holder's timing (alpha, bit 10) is the tick's own and runs as in the original.
+        hook(kHolderAlphaApply, [this](Cpu& c) { return !far_life_hook::active && keeps_visible(c, c.gpr[3]); },
+             "far world: holder alpha (an entity that stays is not faded out)");
+        // Inside a far construction, a task made under a live parent joins no part of the task tree either.
         hook(kTaskCtor, [this](Cpu& c) {
             if (far_life_hook::active && c.gpr[4] != 0u && !far_life_hook::in_arena(c.gpr[4])) {
                 c.gpr[4] = 0u;
@@ -551,33 +637,48 @@ public:
                 ++g_stats.orphan_tasks;
             }
             return false;
-        }, "far world: Task::Task (no live parent for a far life's task)");
+        }, "far world: Task::Task (no live parent for a far construction's task)");
         for (const u32 address : malloc_hooks) hooks_.push_back(address);  // install_malloc_hooks
-        hook(kColliRegister, [](Cpu&) {
-            if (!far_life_hook::active) return false;
-            ++g_stats.colliders_held;
-            return true;
-        }, "far world: CharaColli registration (none for a far life)");
-        hook(kColliUnregister, [](Cpu& c) { return far_life_hook::in_arena(c.gpr[4]); },
-             "far world: CharaColli removal (a far life's collider was never registered)");
-        hook(kUvAnimRegister, [](Cpu& c) {
-            if (!far_life_hook::active) return false;
-            ++g_stats.uv_registrations_held;
-            c.gpr[3] = 0u;
-            return true;
-        }, "far world: UV-animation registration (none for a far life)");
-        hook(kUvAnimRelease, [](Cpu&) { return far_life_hook::active; },
-             "far world: UV-animation release (a far life registered none)");
-        // Counted only: nothing of the far classes is expected to reach them inside a far life.
+        // CharaColli registration: held in a far construction (made at the activation); recorded in an original
+        // construction (made again at every reactivation).
+        hook(kColliRegister, [this](Cpu& c) {
+            if (far_life_hook::active) {
+                if (far_life_hook::constructing_slot != 0u) construction_.push_back(collider_event(c));
+                ++g_stats.colliders_held;
+                return true;
+            }
+            if (far_life_hook::recording && recording_index_ >= 0) recording_.push_back(collider_event(c));
+            return false;
+        }, "far world: CharaColli registration (held for the activation)");
+        // An inactive entity's colliders are not registered: its destruction removes none (the removal would also
+        // erase other colliders' expired entries early).
+        hook(kColliUnregister, [](Cpu&) { return far_life_hook::active; },
+             "far world: CharaColli removal (none for an inactive entity)");
+        // Counted only: nothing of the far classes is expected to reach them inside a far run.
         hook(kEffectBaseCtor, [](Cpu&) {
             if (far_life_hook::active) ++g_stats.far_effects;
             return false;
-        }, "far world: effect constructor (counted in a far life)");
+        }, "far world: effect constructor (counted in a far run)");
         for (const u32 a : kRandomWrappers)
             hook(a, [](Cpu&) {
                 if (far_life_hook::active) ++g_stats.far_random_draws;
                 return false;
-            }, "far world: random draw (counted in a far life)");
+            }, "far world: random draw (counted in a far run)");
+        // Activation: the far classes' factory creates (at orig_seen of an entry with an inactive entity, the entity is
+        // activated in place of the create; TrySpawn 0x800CA8D8 has cleared the entry's 0x40 / 0x80000 bits and ignores
+        // the result). Deactivation: their deleting destructors.
+        for (const ClassLife& cls : kClassLives) {
+            if (std::find(hooks_.begin(), hooks_.end(), cls.create) == hooks_.end())
+                hook(cls.create, [this](Cpu& c) {
+                    if (far_life_hook::active || activating_slot_ == 0u || c.gpr[3] != activating_slot_) return false;
+                    activate(c, activating_index_, activating_slot_);
+                    activating_slot_ = 0u;
+                    return true;
+                }, "far world: far-class create (activation at orig_seen)");
+            if (std::find(hooks_.begin(), hooks_.end(), cls.dtor) == hooks_.end())
+                hook(cls.dtor, [this](Cpu& c) { return !far_life_hook::active && deactivate(c, c.gpr[3]); },
+                     "far world: far-class destructor (deactivation at the range leave)");
+        }
         if (clash) disabled_ = true;
         return true;
     }
@@ -592,24 +693,36 @@ public:
     void print_summary() const {
         const FarArena::Stats& a = arena().stats();
         std::fprintf(stderr,
-                     "far world: %llu far lives begun (%llu at the original's release), %llu ended at orig_seen, %llu by "
-                     "the far range, %llu by a layout reset; %llu refused\n",
+                     "far world: %llu entities built far (%llu at the original's release), %llu activations, %llu "
+                     "deactivations, %llu originals kept as entities, %llu destroyed for good while active, %llu ended "
+                     "by the far range, %llu by a layout reset; %llu refused\n",
                      static_cast<unsigned long long>(g_stats.far_spawns),
                      static_cast<unsigned long long>(g_stats.rebuilt_at_release),
-                     static_cast<unsigned long long>(g_stats.orig_seen),
+                     static_cast<unsigned long long>(g_stats.activations),
+                     static_cast<unsigned long long>(g_stats.deactivations),
+                     static_cast<unsigned long long>(g_stats.adopted),
+                     static_cast<unsigned long long>(g_stats.destroyed_active),
                      static_cast<unsigned long long>(g_stats.far_leaves),
                      static_cast<unsigned long long>(g_stats.reset_ends), static_cast<unsigned long long>(g_stats.refused));
         std::fprintf(stderr,
-                     "far world inert: colliders not registered %llu, UV registrations %llu, frames synced %llu, tasks unparented %llu; inside far lives: effects %llu, "
-                     "random draws %llu (generator restored %llu), task count restored %llu\n",
+                     "far world inert: colliders held %llu (made at activations %llu, removed at deactivations %llu), "
+                     "layout writes made at activations %llu, fade-outs kept visible %llu, children rebuilt %llu, "
+                     "children lost %llu, broken objects destroyed %llu; inside far runs: effects %llu, random draws %llu "
+                     "(generator restored %llu), task count restored %llu, frames synced %llu, tasks unparented %llu\n",
                      static_cast<unsigned long long>(g_stats.colliders_held),
-                     static_cast<unsigned long long>(g_stats.uv_registrations_held),
-                     static_cast<unsigned long long>(g_stats.far_frames_synced),
-                     static_cast<unsigned long long>(g_stats.orphan_tasks),
+                     static_cast<unsigned long long>(g_stats.colliders_made),
+                     static_cast<unsigned long long>(g_stats.colliders_removed),
+                     static_cast<unsigned long long>(g_stats.writes_made),
+                     static_cast<unsigned long long>(g_stats.fades_kept_visible),
+                     static_cast<unsigned long long>(g_stats.children_rebuilt),
+                     static_cast<unsigned long long>(g_stats.children_lost),
+                     static_cast<unsigned long long>(g_stats.broken_destroyed),
                      static_cast<unsigned long long>(g_stats.far_effects),
                      static_cast<unsigned long long>(g_stats.far_random_draws),
                      static_cast<unsigned long long>(g_stats.random_restored),
-                     static_cast<unsigned long long>(g_stats.task_count_restored));
+                     static_cast<unsigned long long>(g_stats.task_count_restored),
+                     static_cast<unsigned long long>(g_stats.far_frames_synced),
+                     static_cast<unsigned long long>(g_stats.orphan_tasks));
         std::fprintf(stderr,
                      "far world arena: %llu allocations, %llu frees, %llu failed, %llu foreign frees; live %u blocks / %u "
                      "bytes, peak %u bytes\n",
@@ -618,11 +731,59 @@ public:
                      a.live_blocks, a.live_bytes, a.peak_bytes);
     }
 
+    // ---- measuring the hand-over (SHADOW_FAR_WORLD_HANDOVER=<file>) ------------------------------------------------
+    // Every model draw of a far-class entity, per entry and frame: how many parts it drew, the lowest alpha shown, and
+    // how far each part's pose (by part order) and UV translation moved from the last frame the entry was drawn.
+    // Written from 3 frames before to 30 frames after each activation and deactivation.
+    void open_handover_trace(const char* path) {
+        handover_out_ = std::fopen(path, "wb");
+        if (handover_out_ != nullptr) std::setvbuf(handover_out_, nullptr, _IOFBF, 1u << 20);
+    }
+    void close_handover_trace() {
+        if (handover_out_ == nullptr) return;
+        std::fclose(handover_out_);
+        handover_out_ = nullptr;
+    }
+    u32 trace_frame_start(Cpu& c) {
+        if (handover_out_ != nullptr) trace_frame(c);
+        return 0u;
+    }
+    void drawn(Cpu& c, const far_life_hook::DrawnModel& d) {
+        const auto it = trace_atoms_.find(d.atomic);
+        if (it == trace_atoms_.end()) return;
+        TraceSlot& s = trace_slots_[it->second.index];
+        if (s.now.empty()) {
+            s.now_frame = frame(c);
+            s.now_render = d.render_frame;
+        }
+        TraceDraw t;
+        t.part = it->second.part;
+        t.alpha = d.alpha;
+        std::memcpy(t.world, d.world, sizeof t.world);
+        t.uv[0] = d.uv[0];
+        t.uv[1] = d.uv[1];
+        s.now.push_back(t);
+    }
+
 private:
+    // A construction's side effect that the entity's activation makes (again): a collider registration (world, the
+    // address of an arena copy of the shared_ptr, the collider) or a layout-state write (writer, r3..r6).
+    struct Event {
+        enum Kind : u8 { Collider, Write } kind = Write;
+        u32 a = 0, b = 0, c = 0, d = 0, e = 0;
+    };
     struct Life {
-        u32 object = 0;           // the far life's object (in the far arena), 0 = none
+        u32 object = 0;           // the entity (in the far arena when built far, on the game's heap when kept), 0 = none
+        bool active = false;      // the original game's object now
+        const ClassLife* cls = nullptr;
         u32 spawn_frame = 0;
         bool refused = false;     // the constructor removed itself (data error): not again on this layout
+        u32 parent = 0;           // the task parent its activation links it under
+        std::vector<Event> events;            // made at every activation, in this order
+        std::vector<u8> fresh;                // the object's own bytes [+0x2C, size) as its constructor left them
+        std::array<u32, 5> holder_fresh{};    // holder +0x38..+0x48 (timers, bits, fade) likewise
+        std::array<u8, 16> timers_fresh{};    // DASHPANEL / JUMP_BOARD cool-down timers likewise
+        bool child_task = false;              // SAVEPOINT: its constructor's child task (0x801198A4)
         std::vector<u32> orphans; // tasks it made under a live parent (made parentless)
     };
 
@@ -655,7 +816,8 @@ private:
         return c.mem_read32(table + static_cast<u32>(index) * 4u);
     }
 
-    // The far-class slots of the loaded layout (entries are bound to slots at the load).
+    // The far-class slots of the loaded layout (entries are bound to slots at the load), and the create hooks of their
+    // classes (the activation point).
     void build_candidates(Cpu& c) {
         candidates_built_ = true;
         candidates_.clear();
@@ -665,12 +827,15 @@ private:
             const u32 slot = base + index * kSlotSize;
             const u32 entry = c.mem_read32(slot);
             if (!guest_pointer(entry)) continue;
-            const std::string name = class_name(c, factory_of(c, slot));
-            if (!far_class(name)) continue;
+            const u32 factory = factory_of(c, slot);
+            const std::string name = class_name(c, factory);
+            if (!far_class(name) || class_life(name) == nullptr) continue;
             if (switch_driven(name) && c.mem_read8(entry + kEntryLink) != 0u) {
                 ++g_stats.switch_driven_kept;
                 continue;
             }
+            // Its create must be the class's (hooked at install: the activation point).
+            if (c.mem_read32(factory + kFactoryCreate) != class_life(name)->create) continue;
             candidates_.push_back(index);
             candidate_[index] = true;
             class_names_[index] = name;
@@ -682,22 +847,34 @@ private:
         return 100.0f * static_cast<float>(c.mem_read8(entry + kEntryRange)) * g_config.props_scale;
     }
 
-    // Whether the entry may have a far life now: the original does not have its object and would not build it in this
-    // pass, nothing of the original's rules would keep an object of it away (disabled, held, data error, an event's
-    // restriction, the global leave), and an eye is within the far range (`alive`: within the far range plus the leave
-    // margin, the hysteresis of a life that exists).
+    // Whether the entry may have an inactive entity now: the original does not have its object and would not build it
+    // in this pass, nothing of the original's rules would keep an object of it away (disabled, held, data error, an
+    // event's restriction, the global leave), and an eye is within the far range (`alive`: within the far range plus
+    // the leave margin, the hysteresis of an entity that exists).
     bool may_live(Cpu& c, u32 slot, bool alive) {
         const u32 entry = c.mem_read32(slot);
         if (!guest_pointer(entry)) return false;
         const u32 flags = c.mem_read32(entry + kEntryFlags);
         namespace f = setobj::flag;
-        if ((flags & f::kEnabled) == 0u || (flags & f::kLive) != 0u || (flags & f::kHeld) != 0u) return false;
-        if ((flags & 0x20000000u) != 0u) return false;  // data error
+        if ((flags & f::kLive) != 0u) return false;
+        if (!entry_may_live(c, flags)) return false;
         if (static_cast<s32>(c.mem_read32(slot + kSlotFactoryIndex)) < 0) return false;
+        if (NativeSetManager::original_would_spawn(c, manager_, slot, eye_ptrs_.data(), eye_count_)) return false;
+        return within_far_range(c, entry, alive);
+    }
+
+    // Enabled, not held, not asked to leave, no data error, not restricted by an event or the global leave (non-ds1).
+    bool entry_may_live(Cpu& c, u32 flags) const {
+        namespace f = setobj::flag;
+        if ((flags & f::kEnabled) == 0u || (flags & f::kHeld) != 0u || (flags & f::kLeaveRequest) != 0u) return false;
+        if ((flags & 0x20000000u) != 0u) return false;  // data error
         const bool ds1 = (flags & f::kLayerDs1) != 0u;
         if (!ds1 && (c.mem_read32(manager_ + kManagerMode) & 1u) != 0u) return false;
         if (!ds1 && (c.mem_read32(c.gpr[13] + kSdaGlobalLeave) & 1u) != 0u) return false;
-        if (NativeSetManager::original_would_spawn(c, manager_, slot, eye_ptrs_.data(), eye_count_)) return false;
+        return true;
+    }
+
+    bool within_far_range(Cpu& c, u32 entry, bool alive) const {
         const setobj::Vec3 position = read_vec(c, entry);
         const float radius = far_radius(c, entry);
         const float limit = alive ? radius * (1.0f + g_config.leave_margin) + 50.0f : radius;
@@ -706,7 +883,7 @@ private:
         return false;
     }
 
-    // ---- running guest code as a far life -------------------------------------------------------------------------
+    // ---- running guest code as a far run ------------------------------------------------------------------------
     // `target` with `args`, on the arena's private stack, with far_life_hook::active set; every register, the random
     // generator and the task counter as they were before. False when the run is stopped.
     bool run_far(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32& result, const char* what,
@@ -720,22 +897,11 @@ private:
         const u32 top = arena().stack_top();
         c.mem_write32(top, 0u);
         c.gpr[1] = top;
-        c.set_msr(saved.msr & ~0x8000u);  // MSR[EE] off: no interrupt is taken inside a far life
-        std::array<std::array<u32, 4>, std::size(kPools)> game_pools{};
-        for (std::size_t k = 0; k < std::size(kPools); ++k)
-            for (u32 w = 0; w < 4u; ++w) {
-                game_pools[k][w] = c.mem_read32(kPools[k].singleton + 4u * w);
-                c.mem_write32(kPools[k].singleton + 4u * w, c.mem_read32(far_pools_[k] + 4u * w));
-            }
+        c.set_msr(saved.msr & ~0x8000u);  // MSR[EE] off: no interrupt is taken inside a far run
         far_life_hook::active = true;
         bool ran = guest_call(c, target, link, args, result);
         if (ran) ran = sync_far_frames(c);
         far_life_hook::active = false;
-        for (std::size_t k = 0; k < std::size(kPools); ++k)
-            for (u32 w = 0; w < 4u; ++w) {
-                c.mem_write32(far_pools_[k] + 4u * w, c.mem_read32(kPools[k].singleton + 4u * w));
-                c.mem_write32(kPools[k].singleton + 4u * w, game_pools[k][w]);
-            }
         std::array<u8, kRandomGeneratorBytes> after;
         c.guest_memory().read_block(kRandomGenerator, after.data(), after.size());
         if (after != random) {
@@ -751,12 +917,21 @@ private:
         return ran;
     }
 
+    // A guest call made for the original game (activation, deactivation): its own stack, registers put back.
+    bool call_game(Cpu& c, u32 target, u32 link, std::initializer_list<u32> args, u32* result = nullptr) {
+        CpuState saved;
+        saved.save(c);
+        u32 r = 0;
+        const bool ran = guest_call(c, target, link, args, r);
+        saved.restore(c);
+        if (result != nullptr) *result = r;
+        return ran;
+    }
+
     // RenderWare's dirty-frame list (the engine instance [r13+0x615C] + 0xBC: {next, prev}, a frame's link at +8): a
-    // far life's constructor places its model (RwFrameTransform), which puts the model's root frame on the list. The
-    // game syncs the list once a frame (0x8048C3A4) and the sync of an atomic in a world ties it to the world's
-    // sectors (0x804620B4 -> 0x80461EC4, ties from RenderWare's free lists): done there, the far life's ties would come
-    // from the game's heap, outside the far life. So the far frames are synced here, inside the far life, by the
-    // game's own per-hierarchy sync 0x8048C258, and taken off the list; the original frames stay on it as they were.
+    // far construction places its model (RwFrameTransform), which puts the model's root frame on the list. The frames
+    // are synced here, inside the far run, by the game's own per-hierarchy sync 0x8048C258, and taken off the list, so
+    // that the game's per-frame sync never ties an inactive entity's atomics to the world from outside a far run.
     bool sync_far_frames(Cpu& c) {
         const u32 instance = c.mem_read32(kRwEngineInstance);
         if (!guest_pointer(instance)) return true;
@@ -780,38 +955,48 @@ private:
         return true;
     }
 
-    // The far pools, once (in the far arena, by the pools' own constructors, with the game's pools in place: the
-    // constructors touch no pool). False while a game pool is not made yet: no far life before it is.
-    bool far_pools_ready(Cpu& c) {
-        if (far_pools_built_) return true;
-        for (const PoolRow& p : kPools)
-            if (c.mem_read32(p.singleton) == 0u) return false;
-        for (std::size_t k = 0; k < std::size(kPools); ++k) {
-            far_pools_[k] = arena().alloc(16u);
-            for (u32 w = 0; w < 4u; ++w) c.mem_write32(far_pools_[k] + 4u * w, 0u);
-            CpuState saved;
-            saved.save(c);
-            c.gpr[1] = arena().stack_top();
-            c.mem_write32(c.gpr[1], 0u);
-            c.set_msr(saved.msr & ~0x8000u);
-            far_life_hook::active = true;
-            u32 ignored = 0;
-            const bool ran = guest_call(c, kPools[k].ctor, kTrySpawnCreateLink, {far_pools_[k], kPools[k].capacity}, ignored);
-            far_life_hook::active = false;
-            saved.restore(c);
-            if (!ran || !far_life_hook::in_arena(c.mem_read32(far_pools_[k]))) {
-                std::fprintf(stderr, "far world: the far pool for 0x%08X could not be made; far lives are off\n",
-                             kPools[k].singleton);
-                disabled_ = true;
-                return false;
-            }
+    // A collider registration's arguments, the shared_ptr copied into the arena (the registration keeps a weak entry
+    // made from it; the holder keeps the collider alive for the entity's whole lifetime).
+    Event collider_event(Cpu& c) {
+        Event e;
+        e.kind = Event::Collider;
+        e.a = c.gpr[3];
+        e.b = arena().alloc(8u);
+        e.c = c.mem_read32(c.gpr[4]);
+        if (e.b != 0u) {
+            c.mem_write32(e.b, e.c);
+            c.mem_write32(e.b + 4u, c.mem_read32(c.gpr[4] + 4u));
         }
-        far_pools_built_ = true;
-        return true;
+        return e;
+    }
+    static void free_events(std::vector<Event>& events) {
+        for (const Event& e : events)
+            if (e.kind == Event::Collider && e.b != 0u) arena().free(e.b);
+        events.clear();
+    }
+
+    // The object as its constructor left it: its own bytes, its holder's timers and fade, DASHPANEL / JUMP_BOARD's
+    // cool-down timers, and whether it has a child task (SAVEPOINT's).
+    void note_fresh(Cpu& c, Life& l) {
+        const u32 o = l.object;
+        l.fresh.resize(l.cls->size - kObjectFresh);
+        c.guest_memory().read_block(o + kObjectFresh, l.fresh.data(), l.fresh.size());
+        const u32 holder = c.mem_read32(o + kObjectHolder);
+        for (u32 k = 0; k < 5u; ++k) l.holder_fresh[k] = object_pointer(holder) ? c.mem_read32(holder + kHolderTimers + 4u * k) : 0u;
+        if (l.cls->timers) {
+            const u32 block = timers_block(c, o);
+            if (block != 0u) c.guest_memory().read_block(block, l.timers_fresh.data(), l.timers_fresh.size());
+        }
+        l.child_task = c.mem_read32(o + kTaskFirstChild) != 0u;
+    }
+    static u32 timers_block(Cpu& c, u32 object) {
+        const u32 component = c.mem_read32(object + 0x40u);
+        if (!object_pointer(component)) return 0u;
+        const u32 block = c.mem_read32(component);
+        return object_pointer(block) ? block : 0u;
     }
 
     void begin_life(Cpu& c, u32 index, u32 slot) {
-        if (!far_pools_ready(c)) return;
         Life& l = lives_[index];
         const u32 factory = factory_of(c, slot);
         if (!guest_pointer(factory)) return;
@@ -820,36 +1005,226 @@ private:
         const u32 flags = c.mem_read32(entry + kEntryFlags);
         far_life_hook::constructing_slot = slot;
         far_life_hook::constructed_object = 0u;
+        far_life_hook::constructed_parent = 0u;
         orphans_.clear();
+        construction_.clear();
         u32 ignored = 0;
         const bool ran =
             run_far(c, create, kTrySpawnCreateLink, {slot, factory, eye_ptrs_[0], flags}, ignored, "ctor", class_names_[index]);
         const u32 object = far_life_hook::constructed_object;
         far_life_hook::constructing_slot = 0u;
         far_life_hook::constructed_object = 0u;
-        if (!ran) return;
+        if (!ran) {
+            free_events(construction_);
+            return;
+        }
+        l = Life{};
         l.object = object;
+        l.cls = class_life(class_names_[index]);
+        l.parent = far_life_hook::constructed_parent;
+        l.events.swap(construction_);
         l.orphans = orphans_;
         l.spawn_frame = frame(c);
         if (object == 0u || (c.mem_read16(object + kTaskFlags) & 1u) != 0u) {
             // No object, or it asked for its own removal (a missing model: data error): the original does the same at
-            // its spawn. No far life for this entry on this layout.
+            // its spawn. No entity for this entry on this layout.
             if (object != 0u) end_life(c, index, "refused");
-            l.object = 0u;
+            l = Life{};
             l.refused = true;
             ++g_stats.refused;
             trace("{\"e\":\"refused\",\"f\":%u,\"slot\":%u,\"cls\":\"%s\"}", frame(c), index, class_names_[index].c_str());
             return;
         }
+        note_fresh(c, l);
         ++g_stats.far_spawns;
         if (in_release_) ++g_stats.rebuilt_at_release;
         trace("{\"e\":\"far\",\"f\":%u,\"slot\":%u,\"cls\":\"%s\",\"obj\":%u}", l.spawn_frame, index,
               class_names_[index].c_str(), object);
     }
 
+    // The original construction recorded for the slot admitted last ends (the next admission, or the pass's end).
+    void finish_recording() {
+        if (recording_index_ >= 0) pending_adopt_.push_back({static_cast<u32>(recording_index_), std::move(recording_)});
+        recording_.clear();
+        recording_index_ = -1;
+        far_life_hook::recording = false;
+    }
+
+    // After the pass: an original object built in it for an entry without an entity becomes the entry's entity
+    // (active), with what its construction registered and wrote.
+    void adopt_pending(Cpu& c) {
+        const u32 base = c.mem_read32(manager_ + kManagerSlots);
+        for (auto& [index, events] : pending_adopt_) {
+            Life& l = lives_[index];
+            const u32 object = c.mem_read32(base + index * kSlotSize + kSlotObject);
+            if (l.object != 0u || !guest_pointer(object) || c.mem_read32(object + kObjectSlot) != base + index * kSlotSize) {
+                free_events(events);
+                continue;
+            }
+            l = Life{};
+            l.object = object;
+            l.active = true;
+            l.cls = class_life(class_names_[index]);
+            l.events = std::move(events);
+            l.spawn_frame = frame(c);
+            note_fresh(c, l);
+            ++g_stats.adopted;
+            trace("{\"e\":\"adopt\",\"f\":%u,\"slot\":%u,\"cls\":\"%s\"}", frame(c), index, class_names_[index].c_str());
+        }
+        pending_adopt_.clear();
+    }
+
+    // ---- activation (orig_seen) and deactivation (the original range leave) ----------------------------------------
+    // What the original construction makes at orig_seen and the far construction held: the task linked under its
+    // parent as Task::Task links it (the last child), the slot bound as Gadget::Gadget binds it, the colliders
+    // registered and the layout-state writes made in the constructor's order.
+    void activate(Cpu& c, u32 index, u32 slot) {
+        Life& l = lives_[index];
+        const u32 o = l.object;
+        if (l.parent != 0u) {
+            const u32 first = c.mem_read32(l.parent + kTaskFirstChild);
+            if (first == 0u) {
+                c.mem_write32(o + kTaskPrev, o);
+                c.mem_write32(l.parent + kTaskFirstChild, o);
+            } else {
+                const u32 last = c.mem_read32(first + kTaskPrev);
+                c.mem_write32(o + kTaskPrev, last);
+                c.mem_write32(last + kTaskNext, o);
+                c.mem_write32(first + kTaskPrev, o);
+            }
+            c.mem_write32(o + kTaskNext, 0u);
+            c.mem_write32(o + kTaskParent, l.parent);
+        }
+        c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) + 1u);
+        c.mem_write32(o + kObjectSlot, slot);
+        call_game(c, kSlotBind, kTrySpawnCreateLink, {slot, o});
+        for (const Event& e : l.events) {
+            if (e.kind == Event::Collider) {
+                if (e.b == 0u) continue;
+                call_game(c, kColliRegister, kTrySpawnCreateLink, {e.a, e.b});
+                ++g_stats.colliders_made;
+            } else {
+                call_game(c, e.a, kTrySpawnCreateLink, {e.b, e.c, e.d, e.e});
+                ++g_stats.writes_made;
+            }
+        }
+        l.active = true;
+        ++g_stats.activations;
+        trace("{\"e\":\"act\",\"f\":%u,\"slot\":%u,\"since\":%u}", frame(c), index, l.spawn_frame);
+        if (handover_out_ != nullptr) handover_event(c, index, "act");
+    }
+
+    // The scheduler destroys an active far-class object (its gate marked it done). When the original game destroys it
+    // because every player left its range, and the entry would have an inactive entity then, it is deactivated instead:
+    // its colliders removed, what its update made released (as its destructor releases it), its own bytes put back as
+    // its constructor left them, its slot released (as Gadget::~Gadget releases it) and its task taken out of the tree
+    // (as Task::~Task unlinks it; the scheduler destroyed its children already). Otherwise it is destroyed for good.
+    bool deactivate(Cpu& c, u32 object) {
+        if (disabled_ || manager_ == 0u || !object_pointer(object)) return false;
+        const u32 slot = c.mem_read32(object + kObjectSlot);
+        const int index = slot_index(c, slot);
+        if (index < 0) return false;
+        Life& l = lives_[index];
+        if (l.object != object || !l.active) return false;
+        const u32 entry = c.mem_read32(slot);
+        const u32 flags = c.mem_read32(entry + kEntryFlags);
+        const bool intact = l.cls->state < 0 || c.mem_read32(object + static_cast<u32>(l.cls->state)) <= l.cls->state_max;
+        // Why the gate marked it done (0x8015AC7C, 0x800E43F0): asked to leave (entry flag 4, or the global leave of a
+        // non-ds1 entry), removed / killed (Slot_Remove clears the enabled bit) - or every player out of its range, the
+        // only reason left when the entry may still live.
+        if (teardown_ || !intact || !entry_may_live(c, flags) || !within_far_range(c, entry, false)) {
+            if (!intact) ++g_stats.broken_destroyed;
+            ++g_stats.destroyed_active;
+            forget(static_cast<u32>(index));  // destroyed for good; slot_released builds the entry afresh if it may
+            return false;
+        }
+        // Colliders (reverse order of registration), then what the update made.
+        for (auto it = l.events.rbegin(); it != l.events.rend(); ++it)
+            if (it->kind == Event::Collider) {
+                call_game(c, kColliUnregister, kSchedulerDtorLink, {it->a, it->c});
+                ++g_stats.colliders_removed;
+            }
+        for (const Release& r : l.cls->release) {
+            if (r.function == 0u) continue;
+            if (r.with_arg2) call_game(c, r.function, kSchedulerDtorLink, {object + r.offset, r.arg2});
+            else call_game(c, r.function, kSchedulerDtorLink, {object + r.offset});
+        }
+        const u32 holder = c.mem_read32(object + kObjectHolder);
+        if (object_pointer(holder)) {
+            if ((c.mem_read32(holder + kHolderBits) & kHolderHidden) != 0u && (l.holder_fresh[1] & kHolderHidden) == 0u)
+                call_game(c, kHolderShowAll, kSchedulerDtorLink, {holder});
+            for (u32 k = 0; k < 5u; ++k) c.mem_write32(holder + kHolderTimers + 4u * k, l.holder_fresh[k]);
+        }
+        c.guest_memory().write_block(object + kObjectFresh, l.fresh.data(), l.fresh.size());
+        if (l.cls->timers) {
+            const u32 block = timers_block(c, object);
+            if (block != 0u) c.guest_memory().write_block(block, l.timers_fresh.data(), l.timers_fresh.size());
+        }
+        call_game(c, kSlotRelease, kSchedulerDtorLink, {slot});
+        c.mem_write32(object + kObjectSlot, slot);  // an inactive entity still reads its entry through +0x28
+        // Out of the task tree (Task::~Task's unlink), the parent kept for the next activation.
+        const u32 parent = c.mem_read32(object + kTaskParent);
+        if (parent != 0u) {
+            const u32 prev = c.mem_read32(object + kTaskPrev), next = c.mem_read32(object + kTaskNext);
+            if (prev == object) {
+                c.mem_write32(parent + kTaskFirstChild, 0u);
+            } else if (c.mem_read32(parent + kTaskFirstChild) == object) {
+                c.mem_write32(parent + kTaskFirstChild, next);
+                c.mem_write32(prev + kTaskNext, 0u);
+                if (next != 0u) c.mem_write32(next + kTaskPrev, prev);
+            } else {
+                c.mem_write32(prev + kTaskNext, next);
+                if (next == 0u) c.mem_write32(c.mem_read32(parent + kTaskFirstChild) + kTaskPrev, prev);
+                else c.mem_write32(next + kTaskPrev, prev);
+            }
+            l.parent = parent;
+        }
+        c.mem_write32(object + kTaskParent, 0u);
+        c.mem_write32(object + kTaskPrev, object);
+        c.mem_write32(object + kTaskNext, 0u);
+        c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) - 1u);
+        // SAVEPOINT's constructor made a child task (0x801198A4 under the object); the scheduler destroyed it with the
+        // object's other children: made again as the constructor makes it.
+        if (l.child_task && c.mem_read32(object + kTaskFirstChild) == 0u) {
+            if (l.cls->name == "SAVEPOINT") {
+                u32 child = 0;
+                call_game(c, 0x803A1380u, kSchedulerDtorLink, {0x30u}, &child);
+                if (child != 0u) {
+                    call_game(c, 0x801198A4u, kSchedulerDtorLink, {child, object, object + 0x50u});
+                    ++g_stats.children_rebuilt;
+                }
+            } else {
+                ++g_stats.children_lost;
+            }
+        }
+        l.active = false;
+        ++g_stats.deactivations;
+        trace("{\"e\":\"deact\",\"f\":%u,\"slot\":%d}", frame(c), index);
+        if (handover_out_ != nullptr) handover_event(c, static_cast<u32>(index), "deact");
+        c.gpr[3] = object;
+        return true;
+    }
+
+    // The fade-out alpha of an active entity that will be deactivated (it stays where it is): not applied.
+    bool keeps_visible(Cpu& c, u32 holder) {
+        if (manager_ == 0u || !object_pointer(holder) || (c.mem_read32(holder + kHolderBits) & kHolderFadeOut) == 0u)
+            return false;
+        const u32 base = c.mem_read32(manager_ + kManagerSlots);
+        for (const u32 index : candidates_) {
+            const Life& l = lives_[index];
+            if (!l.active || c.mem_read32(l.object + kObjectHolder) != holder) continue;
+            const u32 slot = base + index * kSlotSize;
+            const u32 entry = c.mem_read32(slot);
+            if (!entry_may_live(c, c.mem_read32(entry + kEntryFlags)) || !within_far_range(c, entry, false)) return false;
+            ++g_stats.fades_kept_visible;
+            return true;
+        }
+        return false;
+    }
+
     // Destroys a task and its subtree as the scheduler does (children first, each with its deleting destructor).
     void destroy_task(Cpu& c, u32 task, int depth, const std::string& cls) {
-        if (depth > 16 || !far_life_hook::in_arena(task)) return;
+        if (depth > 16 || !object_pointer(task)) return;
         for (int guard = 0; guard < 256; ++guard) {
             const u32 child = c.mem_read32(task + kTaskFirstChild);
             if (child == 0u) break;
@@ -861,21 +1236,54 @@ private:
         (void)run_far(c, dtor, kSchedulerDtorLink, {task, 1u}, ignored, "dtor", cls);
     }
 
+    // An inactive entity ends (the far range, a layout reset, a refused construction).
     void end_life(Cpu& c, u32 index, const char* why) {
         Life& l = lives_[index];
-        if (l.object == 0u) return;
+        if (l.object == 0u || l.active) return;
         const u32 object = l.object;
         l.object = 0u;
         destroy_task(c, object, 0, class_names_[index]);
         for (const u32 orphan : l.orphans)
-            if (arena_holds(orphan)) destroy_task(c, orphan, 0, class_names_[index]);
-        l.orphans.clear();
+            if (object_pointer(orphan)) destroy_task(c, orphan, 0, class_names_[index]);
+        free_events(l.events);
+        const bool refused = l.refused;
+        l = Life{};
+        l.refused = refused;
         if (std::strcmp(why, "far_out") == 0) ++g_stats.far_leaves;
-        else if (std::strcmp(why, "orig_seen") != 0 && std::strcmp(why, "refused") != 0) ++g_stats.reset_ends;
+        else if (std::strcmp(why, "refused") != 0) ++g_stats.reset_ends;
         trace("{\"e\":\"end\",\"f\":%u,\"slot\":%u,\"why\":\"%s\"}", frame(c), index, why);
     }
 
-    static bool arena_holds(u32 data) { return far_life_hook::in_arena(data); }
+    // An active entity is the game's to destroy (for good): its record goes.
+    void forget(u32 index) {
+        free_events(lives_[index].events);
+        lives_[index] = Life{};
+    }
+
+    static bool object_pointer(u32 p) { return guest_pointer(p) || (far_life_hook::in_arena(p) && (p & 3u) == 0u); }
+
+    // Every part of a holder's list (node: next +4, clump +8), in list order: f(part, clump).
+    template <class F>
+    static void for_each_part(Cpu& c, u32 holder, F&& f) {
+        const u32 sentinel = holder + kHolderParts + 4u;
+        u32 node = c.mem_read32(sentinel + kPartNext);
+        for (u32 part = 0; node != sentinel && object_pointer(node) && part < 64u; ++part) {
+            const u32 clump = c.mem_read32(node + kPartClump);
+            if (object_pointer(clump)) f(part, clump);
+            node = c.mem_read32(node + kPartNext);
+        }
+    }
+
+    // Every atomic of a clump (its list at +8, an atomic's link at +0x40).
+    template <class F>
+    static void for_each_atomic(Cpu& c, u32 clump, F&& f) {
+        const u32 head = clump + kClumpAtomics;
+        u32 link = c.mem_read32(head);
+        for (u32 k = 0; link != head && object_pointer(link) && k < 64u; ++k) {
+            f(link - kAtomicInClump);
+            link = c.mem_read32(link);
+        }
+    }
 
     // Every hook installed at install() is still this module's (a later installer could have replaced one).
     void check_hooks(Cpu& c) {
@@ -883,18 +1291,18 @@ private:
         for (const u32 address : hooks_) {
             const std::string* name = c.hle_name(address);
             if (name != nullptr && name->rfind("far world:", 0) == 0) continue;
-            std::fprintf(stderr, "far world: the hook at 0x%08X was replaced (%s); far lives are off\n", address,
+            std::fprintf(stderr, "far world: the hook at 0x%08X was replaced (%s); far entities are off\n", address,
                          name != nullptr ? name->c_str() : "none");
             disabled_ = true;
         }
     }
 
     void reset(Cpu& c, u32 stage) {
-        // Every far life should have ended at the previous stage's teardown (Scene reset, unload).
+        // Every entity should have ended at the previous stage's teardown (Scene reset, unload).
         for (u32 index = 0; index < kSlotCount; ++index) {
             if (lives_[index].object == 0u) continue;
             ++g_stats.left_at_load;
-            lives_[index] = Life{};
+            free_events(lives_[index].events);
         }
         for (Life& l : lives_) l = Life{};
         candidates_built_ = false;
@@ -903,11 +1311,97 @@ private:
         manager_ = 0u;
         eye_count_ = 0u;
         teardown_ = false;
-        (void)c;
+        activating_slot_ = 0u;
+        recording_index_ = -1;
+        recording_.clear();
+        for (auto& p : pending_adopt_) free_events(p.second);
+        pending_adopt_.clear();
+        far_life_hook::recording = false;
+        trace_atoms_.clear();
+        for (TraceSlot& s : trace_slots_) s = TraceSlot{};
         if (arena().stats().live_blocks == 0u) arena().open(c.guest_memory());
         trace("{\"e\":\"stage\",\"stage\":%u}", stage);
     }
 
+    // ---- the hand-over trace ----------------------------------------------------------------------------------------
+    struct TraceDraw {
+        u32 part = 0;
+        float alpha = 1.0f, world[12] = {}, uv[2] = {};
+    };
+    struct TraceSlot {
+        std::vector<TraceDraw> now, last;
+        u32 now_frame = 0;
+        u64 now_render = 0;
+        bool active = false;  // the entity was active when the frame began
+        int watch = 0;        // frames still to write
+        std::array<std::string, 3> before;  // the last lines before an event (ring)
+        u32 before_count = 0;
+    };
+    struct TraceAtom {
+        u32 index = 0, part = 0;
+    };
+
+    void handover_event(Cpu& c, u32 index, const char* dir) {
+        TraceSlot& s = trace_slots_[index];
+        for (u32 k = s.before_count > 3u ? s.before_count - 3u : 0u; k < s.before_count; ++k)
+            std::fprintf(handover_out_, "%s\n", s.before[k % 3u].c_str());
+        s.before_count = 0;
+        std::fprintf(handover_out_, "{\"e\":\"ho\",\"f\":%u,\"slot\":%u,\"cls\":\"%s\",\"dir\":\"%s\"}\n", frame(c), index,
+                     class_names_[index].c_str(), dir);
+        s.watch = 30;
+    }
+
+    // The previous frame's lines, then this frame's map of the entities' atomics.
+    void trace_frame(Cpu& c) {
+        for (const u32 index : candidates_) {
+            TraceSlot& s = trace_slots_[index];
+            if (s.now.empty() && s.watch == 0) continue;
+            float alpha_min = 1.0f, dpos = -1.0f, drot = -1.0f, duv = -1.0f;
+            for (const TraceDraw& t : s.now) {
+                alpha_min = std::min(alpha_min, t.alpha);
+                for (const TraceDraw& p : s.last) {
+                    if (p.part != t.part) continue;
+                    float dp = 0.0f, dr = 0.0f;
+                    for (int r = 0; r < 3; ++r) {
+                        dp = std::max(dp, std::fabs(t.world[r * 4 + 3] - p.world[r * 4 + 3]));
+                        for (int k = 0; k < 3; ++k) dr = std::max(dr, std::fabs(t.world[r * 4 + k] - p.world[r * 4 + k]));
+                    }
+                    dpos = std::max(dpos, dp);
+                    drot = std::max(drot, dr);
+                    duv = std::max(duv, std::max(std::fabs(t.uv[0] - p.uv[0]), std::fabs(t.uv[1] - p.uv[1])));
+                    break;
+                }
+            }
+            char line[320];
+            std::snprintf(line, sizeof line,
+                          "{\"e\":\"hf\",\"f\":%u,\"r\":%llu,\"slot\":%u,\"drawn\":%zu,\"act\":%d,\"amin\":%.3f,"
+                          "\"dpos\":%.4f,\"drot\":%.5f,\"duv\":%.5f}",
+                          s.now.empty() ? frame(c) : s.now_frame, static_cast<unsigned long long>(s.now_render), index,
+                          s.now.size(), s.active ? 1 : 0, static_cast<double>(alpha_min), static_cast<double>(dpos),
+                          static_cast<double>(drot), static_cast<double>(duv));
+            if (s.watch > 0) {
+                std::fprintf(handover_out_, "%s\n", line);
+                --s.watch;
+            } else {
+                s.before[s.before_count++ % 3u] = line;
+            }
+            if (!s.now.empty()) s.last.swap(s.now);
+            s.now.clear();
+        }
+        trace_atoms_.clear();
+        if (manager_ == 0u || !candidates_built_) return;
+        for (const u32 index : candidates_) {
+            const Life& l = lives_[index];
+            trace_slots_[index].active = l.active;
+            if (l.object == 0u) continue;
+            const u32 holder = c.mem_read32(l.object + kObjectHolder);
+            if (!object_pointer(holder)) continue;
+            u32 n = 0;
+            for_each_part(c, holder, [&](u32, u32 clump) {
+                for_each_atomic(c, clump, [&](u32 atomic) { trace_atoms_[atomic] = TraceAtom{index, n++}; });
+            });
+        }
+    }
 
     Cpu* cpu_ = nullptr;
     u32 manager_ = 0;
@@ -921,17 +1415,25 @@ private:
     u32 eye_count_ = 0;
     bool teardown_ = false;
     bool in_release_ = false;
-    bool disabled_ = false;        // a hook clash: no far life is ever begun
-    bool far_pools_built_ = false;
-    std::array<u32, std::size(kPools)> far_pools_{};
+    bool disabled_ = false;        // a hook clash: no entity is ever begun
     bool hooks_checked_ = false;
     std::vector<u32> hooks_;
     std::vector<u32> orphans_;
+    std::vector<Event> construction_;  // the far construction running now: what it held
+    u32 activating_slot_ = 0, activating_index_ = 0;  // TrySpawn's create is about to run for this slot
+    int recording_index_ = -1;     // the original construction being recorded
+    std::vector<Event> recording_;
+    std::vector<std::pair<u32, std::vector<Event>>> pending_adopt_;
     Audit audit_;
+    FILE* handover_out_ = nullptr;                 // SHADOW_FAR_WORLD_HANDOVER
+    std::array<TraceSlot, kSlotCount> trace_slots_{};
+    std::unordered_map<u32, TraceAtom> trace_atoms_;
 };
 
 void at_exit() {
     g_heap_log.close();
+    far_life_hook::handover_drawn = nullptr;
+    EntityRange::instance().close_handover_trace();
     if (enabled()) EntityRange::instance().print_summary();
     EntityRange::instance().audit().write();
     if (g_trace != nullptr) {
@@ -966,6 +1468,10 @@ void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     far_life_hook::slot_released = nullptr;
     far_life_hook::layout_reset = nullptr;
     far_life_hook::heap_observer = nullptr;
+    far_life_hook::handover_frame = nullptr;
+    far_life_hook::handover_drawn = nullptr;
+    far_life_hook::write_observed = nullptr;
+    far_life_hook::recording = false;
     const char* heap_log = std::getenv("SHADOW_HEAP_LOG");
     const bool log = heap_log != nullptr && heap_log[0] != '\0';
     if (!enabled() && !log) return;
@@ -995,6 +1501,17 @@ void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     }
     if (const char* a = std::getenv("SHADOW_FAR_WORLD_AUDIT"); a != nullptr && a[0] != '\0')
         EntityRange::instance().audit().open(a);
+    // SHADOW_FAR_ARENA_FILL=<byte, 0..255>: fill every arena block when it is handed out (far_world/far_arena.h).
+    if (const char* f = std::getenv("SHADOW_FAR_ARENA_FILL"); f != nullptr && f[0] != '\0')
+        arena().fill = static_cast<int>(std::strtol(f, nullptr, 0) & 0xFF);
+    // SHADOW_FAR_WORLD_HANDOVER=<file>: the hand-over measured per frame (ACTIVATION.md section 7).
+    if (const char* h = std::getenv("SHADOW_FAR_WORLD_HANDOVER"); h != nullptr && h[0] != '\0') {
+        EntityRange::instance().open_handover_trace(h);
+        far_life_hook::handover_frame = [](Cpu& c) { return EntityRange::instance().trace_frame_start(c); };
+        far_life_hook::handover_drawn = [](Cpu& c, const far_life_hook::DrawnModel& d) {
+            EntityRange::instance().drawn(c, d);
+        };
+    }
     (void)EntityRange::instance().install(cpu, range, set, malloc_hooks);
 }
 

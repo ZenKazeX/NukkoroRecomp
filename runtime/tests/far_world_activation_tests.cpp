@@ -14,11 +14,15 @@
 //   (D) inert before orig_seen: a far life exists (in the far arena) but the slot is not bound, the entry's flags are
 //       untouched (no live bit, no 0x200), no collider was registered, no task joined a live parent, the game's heap
 //       was not used, and the random generator is unchanged;
-//   (E) orig_seen: the far life ends before the factory builds the original object, which is bound, registered and
-//       flagged as without Far World; the whole image and game heap then equal an OFF run byte for byte (heap
-//       addresses included: the original object is at the same game-heap address);
-//   (F) orig_out: when the original object releases its slot, the far life is built again at once;
-//   (G) an enemy entry and a SPRING entry beyond their authored range get no far life.
+//   (E) orig_seen: the same object is activated in place of the factory's create - bound, linked under its task
+//       parent, its collider registered, its 0x200 written - and nothing is constructed;
+//   (F) the original range leave: the game's destruction deactivates it instead (collider removed, slot released,
+//       task unlinked); it stays, inactive, and nothing replaces it;
+//   (G) an enemy entry and a SPRING entry beyond their authored range get no far life;
+//   (H) back in range: the same object is activated again, with the construction's side effects made again.
+// Expectation changed on purpose (user, 2026-12-01: one continuous lifetime; heap equality with OFF is no longer a
+// requirement): (E) used to compare the image and game heap with an OFF run byte for byte after a destroy-and-rebuild,
+// (F) used to expect a new far life at the release.
 #include "far_world/entity_range.h"
 #include "far_world/far_arena.h"
 #include "far_world/far_world.h"
@@ -56,12 +60,15 @@ constexpr u32 kFrameCounter = 0x8057E7F0u, kRandomGenerator = 0x805E1894u;
 constexpr u32 kR13 = 0x805EC500u;
 
 // Test objects (image and game heap ranges of the test memory).
-constexpr u32 kCreate = 0x80100000u, kDtor = 0x80100100u, kVtable = 0x80100200u;
+// The fake class sits at SAVEPOINT's create and deleting destructor (the entity range hooks the real far classes'
+// creates and destructors: its activation and deactivation points).
+constexpr u32 kCreate = 0x801177D8u, kDtor = 0x801187E8u, kVtable = 0x80100200u, kHolderPtrDtor = 0x800CDB44u;
 constexpr u32 kManager = 0x81000000u, kSlots = 0x81001000u, kFactoryTable = 0x81020200u, kFactories = 0x81020300u;
 constexpr u32 kNames = 0x81020400u, kEye = 0x81020500u, kParent = 0x81020600u, kSentinel = 0x81020700u;
 constexpr u32 kBump = 0x81020710u, kGameHeap = 0x81200000u, kStack = 0x817E0000u, kLink = 0x81050100u;
 constexpr const char* kClassNames[] = {"SAVEPOINT", "BK_SOLDIER", "SPRING"};
 enum ClassIndex : u32 { kSavepoint = 0, kSoldier = 1, kSpring = 2 };
+constexpr u32 kClassCount = 3u;
 
 // ---- a small assembler --------------------------------------------------------------------------------------------
 u32 addi(u32 d, u32 a, s32 v) { return (14u << 26) | (d << 21) | (a << 16) | (static_cast<u32>(v) & 0xFFFFu); }
@@ -106,7 +113,7 @@ public:
         m.write32(kManager + 0x14u, kFactoryTable);
         m.write32(kManager + 0x18u, kSlots);
         m.write32(kManager + 0x428u, 0u);
-        for (u32 k = 0; k < 3u; ++k) {
+        for (u32 k = 0; k < kClassCount; ++k) {
             const u32 factory = kFactories + k * 0x20u, name = kNames + k * 0x20u;
             m.write32(kFactoryTable + k * 4u, factory);
             m.write32(factory, name);
@@ -128,7 +135,8 @@ public:
         Code(m, kTaskDtor).op(kBlr);
         Code(m, kWeakReset).op(kBlr);
         Code(m, kColliRegister).li32(5, kSentinel).op(addi(6, 0, 1)).op(stw(6, 0, 5)).op(kBlr);
-        Code(m, kColliUnregister).op(kBlr);
+        Code(m, kColliUnregister).li32(5, kSentinel).op(addi(6, 0, 0)).op(stw(6, 0, 5)).op(kBlr);
+        Code(m, kHolderPtrDtor).op(kBlr);
         Code(m, kHolderFadeIn).op(kBlr);
         // The two list-node pools (made at boot in the game): the singletons hold a block pointer; their constructors
         // (pool r3) take one block from malloc - for the far pools, from the far arena.
@@ -165,12 +173,12 @@ public:
     GuestMemory& memory() { return memory_; }
     Cpu& cpu() { return cpu_; }
 
-    // One layout entry at (0, 0, 0), authored range 5 (spawn 500, far 4000).
-    void entry(u32 index, ClassIndex cls) {
+    // One layout entry at (x, 0, 0), authored range 5 (spawn 500, far 4000).
+    void entry(u32 index, ClassIndex cls, float x = 0.0f) {
         const u32 entry = 0x81060000u + index * 0x100u, slot = kSlots + index * 0x20u;
         memory_.write32(slot, entry);
         memory_.write32(slot + 0x10u, cls);
-        for (u32 k = 0; k < 3u; ++k) put_f32(memory_, entry + 4u * k, 0.0f);
+        for (u32 k = 0; k < 3u; ++k) put_f32(memory_, entry + 4u * k, k == 0u ? x : 0.0f);
         memory_.write32(entry + 0x18u, 1u);  // enabled, not live
         memory_.write8(entry + 0x23u, 5u);
     }
@@ -266,6 +274,9 @@ int main() {
             require(far_life_hook::arena_end == far_life_hook::arena_base && far_life_hook::slot_released == nullptr &&
                         far_life_hook::layout_reset == nullptr && !far_life_hook::active,
                     "(B) Far World off left a seam set");
+            require(far_life_hook::handover_frame == nullptr && far_life_hook::handover_drawn == nullptr &&
+                        far_life_hook::write_observed == nullptr && !far_life_hook::recording,
+                    "(B) Far World off left a seam set");
             off.entry(3u, kSavepoint);
             off.entry(5u, kSoldier);
             off.entry(6u, kSpring);
@@ -311,26 +322,52 @@ int main() {
         on.pass(1500.0f);
         require(far_world::stats().far_spawns == 1u && far_world::stats().orig_seen == 0u, "(D) the life did not stay");
 
-        // (E) orig_seen: the far life ends, the original object is built as without Far World (the enemy and the SPRING
-        // spawn too, as in the OFF run).
+        // (E) orig_seen: the entity is ACTIVATED, not replaced: the same object (in the far arena) is bound to the slot,
+        // linked under its task parent, its collider registered and its constructor's 0x200 written - what the
+        // original construction makes then - and nothing is constructed (no game-heap allocation).
+        const u32 entity = far_life_hook::arena_base + far_world::FarArena::kStackBytes + 0x20u;
+        require(far_life_hook::in_arena(entity), "(E) the entity");
         on.pass(400.0f);
-        require(far_world::stats().orig_seen == 1u, "(E) orig_seen did not end the far life");
-        require(m.read32(on.slot(3u) + 0x0Cu) == kGameHeap, "(E) the original object is not at the OFF address");
-        require((on.flags(3u) & 0x202u) == 0x202u, "(E) the original did not bind / flag its entry");
-        require(m.read32(kSentinel) == 1u, "(E) the original did not register its collider");
-        require(on.snapshot() == off_memory, "(E) image and game heap differ from the OFF run after orig_seen");
+        require(far_world::stats().activations == 1u && far_world::stats().far_spawns == 1u,
+                "(E) orig_seen did not activate the entity (or built another)");
+        require(m.read32(on.slot(3u) + 0x0Cu) != 0u && far_life_hook::in_arena(m.read32(on.slot(3u) + 0x0Cu)),
+                "(E) the slot is not bound to the entity");
+        const u32 bound = m.read32(on.slot(3u) + 0x0Cu);
+        require((on.flags(3u) & 0x202u) == 0x202u, "(E) the activation did not bind / flag the entry (0x200)");
+        require(m.read32(kSentinel) == 1u, "(E) the activation did not register the collider");
+        require(m.read32(bound + 0x10u) == kParent && m.read32(bound + 0x08u) == bound,  // (the fake Task::Task keeps no list)
+                "(E) the entity's task is not linked under its parent");
+        // The BK_SOLDIER and SPRING originals spawn here (0x100 bytes each from the game heap), the SAVEPOINT allocates nothing.
+        require(m.read32(kBump) == kGameHeap + 0x200u, "(E) the activation constructed an object on the game's heap");
+        m.read_block(kRandomGenerator, random_now.data(), random_now.size());
+        require(random_now == random_before, "(E) the random generator changed");
 
-        // (F) orig_out: the original releases its slot beyond the original range; the far life is back at once.
-        on.pass(2000.0f);  // the original object stays (its own leave is the original's): no far life meanwhile
-        require(far_world::stats().far_spawns == 1u, "(F) a far life began beside the original object");
-        on.destroy(kGameHeap);
-        require((on.flags(3u) & 2u) == 0u, "(F) the slot was not released");
-        require(far_world::stats().far_spawns == 2u && far_world::stats().rebuilt_at_release == 1u,
-                "(F) the far life was not rebuilt when the original released its slot");
+        // (F) The original range leave: the game destroys the object (its gate, the scheduler's deleting destructor);
+        // the entity is DEACTIVATED instead - its collider removed, its slot released, its task unlinked - and stays.
+        on.pass(2000.0f);
+        require(m.read32(on.slot(3u) + 0x0Cu) == bound, "(F) the active entity left before the game made it leave");
+        on.destroy(bound);
+        require(far_world::stats().deactivations == 1u, "(F) the range leave did not deactivate the entity");
+        require(m.read32(on.slot(3u) + 0x0Cu) == 0u && (on.flags(3u) & 2u) == 0u, "(F) the slot was not released");
+        require(m.read32(kSentinel) == 0u, "(F) the collider was not removed");
+        require(m.read32(kParent + 0x14u) == 0u && m.read32(bound + 0x10u) == 0u, "(F) the task was not unlinked");
+        require(far_world::stats().far_spawns == 1u, "(F) another entity was built");
+        on.pass(1500.0f);
+        require(far_world::stats().far_spawns == 1u && m.read32(on.slot(3u) + 0x0Cu) == 0u,
+                "(F) the inactive entity was replaced or bound");
 
-        std::printf("far world activation: far lives are inert (no bind, flag, collider, task parent, game-heap "
-                    "allocation or random draw) until orig_seen, the original object then equals the OFF run byte for "
-                    "byte (heap address included), the far life returns at orig_out; enemies and SPRING never far\n");
+        // (H) Back within the original range: the SAME object is activated again.
+        on.pass(400.0f);
+        require(far_world::stats().activations == 2u && m.read32(on.slot(3u) + 0x0Cu) == bound,
+                "(H) the entity was not activated again (one lifetime)");
+        require(m.read32(kSentinel) == 1u && m.read32(kParent + 0x14u) == bound && (on.flags(3u) & 0x202u) == 0x202u,
+                "(H) the reactivation did not make the construction's side effects again");
+        require(m.read32(kBump) == kGameHeap + 0x200u, "(H) the reactivation constructed an object");
+
+        std::printf("far world activation: one entity per entry - inert (no bind, flag, collider, task parent, "
+                    "game-heap allocation or random draw) until orig_seen, activated in place (bound, linked, registered, "
+                    "flagged) at orig_seen, deactivated (not destroyed) at the range leave and activated again; enemies "
+                    "and SPRING never far\n");
         return 0;
     } catch (const std::exception& error) {
         std::printf("FAIL: %s\n", error.what());
