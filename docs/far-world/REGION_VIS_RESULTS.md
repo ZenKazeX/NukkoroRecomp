@@ -1,4 +1,4 @@
-# Region visibility: results (2026-12-01; V7 in section 7)
+# Region visibility: results (2026-12-01; V7 in section 7, its draw speed in 8, FW-T1 / FW-T2 / V10a in 9)
 
 Design: `REGION_VIS.md`. Exe `.build\rv1\ShadowTheHedgehog.exe`, md5 b67e9ebd194e35d560bfb20eb5fee06f (commit b51d34c;
 later commits change tests and docs only). Every run went through `.coord\coord.ps1 -Session ds-region-vis`. Scripts and
@@ -375,6 +375,116 @@ it (V5), its glare stands in its own region (V6), and the goal is farther from i
 original shows it from inside the tube's own boxes at that distance). It is the D2 case (separate spaces joined by the
 tube, V8) plus beyond-far glare (V9); both are user decisions not taken, so **D3 is not fixed under V7** and nothing
 was implemented for it.
+
+## 8. V7 draw speed (2026-12-01, second pass; commit 9b87645)
+
+Design: `REGION_VIS.md` 4b ("Draw cost"). Exe `.build\s2\ShadowTheHedgehog.exe`, md5 f4ad6f2358393c828031d09e0ee57dec.
+Scripts `.build\v7-scratch\` (`build_w.cmd`, `ab.ps1`, `ab_env.ps1`, `accept.ps1`, `recs2.cmd`, `rep2.cmd`, `cmp.py`),
+runs `.build\runs-s2\`, A/B `.build\ab\`. Every heavy job through `.coord\coord.ps1 -Session ds-region-v7`. MEASURED
+unless marked.
+
+### 8.1 What was tried, and what was kept (Westopolis tape, Far World ON, exclusive interleaved A/B, 5 rounds)
+
+| Exe | Change | Game-thread CPU vs A | Cycles vs A | B lower in | Kept |
+|---|---|---|---|---|---|
+| f3c1312 (V7, previous agent) vs step 16 | - | +0.62 % | +0.65 % | 0 / 5 | - |
+| s1 vs step 16 | two-level cluster test (`near_withheld`), tested point recorded by the build | +0.41 % | +0.75 % | 0 / 5 | yes |
+| s1 V7 off vs s1 V7 on (same exe, `SHADOW_FAR_WORLD_V7=0` in A) | the rule's draw-time work alone | +0.00 % | +0.30 % | 3 / 5 | - |
+| s2 vs step 16 | s1 + V7's resident data apart (`NearLayer`) + the per-submesh draw force-inlined | **+0.07 %** | +0.55 % | 3 / 5 | yes |
+
+Reading (INFERRED from the table): the rule's own draw-time decisions cost nothing measurable (same exe, V7 off vs on:
++0.00 %); the remaining cycle difference to step 16 is in the noise of this machine (every A/B "inside the run-to-run
+spread"; the audio thread's "native outside the mixer", which V7 never touches, moves +1.1 % to +2.9 % between the
+same two exes). A control build of step 16's source in this tree was prepared but not run (the machine's memory was
+held by another session for the time; cancelled, `.coord\log.jsonl` 214617-5c6bd2).
+
+### 8.2 Static (far_world_region_tests)
+
+| Check | Result |
+|---|---|
+| Route oracle (26,567 layout points, 44 stages) | **0 rows** (unchanged) |
+| Grouped cluster test vs every cluster alone, every oracle point of every stage | **0 mismatches**; 23,031,839 single tests -> 9,634,558 (groups + their clusters) |
+| Unit case: 40 x 40 clusters of mixed d_own, every point of a 83 x 90 lattice | equal; every cluster in exactly one group |
+| Mad Matrix #312, hub points, Cosmic Fall / Westopolis from 5,000, near clusters, worst over-withholding | as section 7.1 (16 / 16, 0, 0, every triangle covered, 2.28 x d_own) |
+
+### 8.3 Acceptance of 9b87645 (both validation paths, effective settings read from each run's output)
+
+- Original compatibility (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, gate.ps1 in-process): **12 / 12**,
+  references untouched; E7 constructed 0 in every run.
+- Modern (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12; the two differing checks are exactly step 16's digests (Westopolis
+  3180204493e7, Final Haunt 4700079a19a9); E7 constructed 6 / 8.
+- Far World ON = OFF: Westopolis tape 315 / 315, Final Haunt 119 / 119, rec-west1 239 / 239 (3 and 4 jets), rec-play1
+  every group but mission (84 lines, the mission pointer words, as step 16), rec-madmatrix1 469 / 469 (this run's
+  checkpoint count with budget 470 s).
+- Same draws as f3c1312: Westopolis ON captures 10 / 10 byte-identical; Final Haunt 9 / 10 (f-1800: 1 pixel, 1 level);
+  rec-madmatrix1 1080p ON 210 / 216 byte-identical, the other 6 differ in 3-8 pixels by 1 level. A control run of the
+  f3c1312 exe itself now gives the same f-1800 as 9b87645 (`.build\runs-v7ctl`): the 1-level pixels are a property of
+  the session's rendering, not of the code (INFERRED for the Mad Matrix six from the same pattern: <= 8 px, 1 level).
+- Speed (exclusive interleaved, against step 16 c6ad8117): Westopolis x10 OFF **-0.08 % CPU** [20.539 -> 20.523 s]
+  (cycles +0.01 %, B lower 4 / 10); Westopolis x5 ON **+0.07 %** (cycles +0.55 %, 3 / 5) and in a second run
+  **-0.49 %** (cycles -0.18 %, 3 / 5). Every figure inside the spread: the goal (not slower than step 16 beyond the
+  spread, ON and OFF) is met; no gain is claimed.
+
+## 9. FW-T1, FW-T2, V10a (2026-12-01 / 02; commits 94fbe27, 88f4f54, 8ac5f45)
+
+Exes: FW-T1 `.build\t1` (md5 94bf59103394d683e16938df7b3af461), FW-T2 `.build\t2` (071d158f1eaf63311939133310f7ac76),
+V10a `.build\v10` (e03fcd2dfc8a316c95f1087a24bd5d4a). Runs `.build\runs-t1`, `runs-t2`, `runs-v10`, boot captures
+`.build\boots`, picture sheets `.build\pics-t1`, `.build\pics-v10`, `.build\boots\sheet_dual`.
+
+### 9.1 Acceptance of each commit (same procedure as 8.3)
+
+| Commit | Original gate | Modern gate | Tapes ON = OFF | rec-west1 3 / 4 jets | rec-play1 | rec-madmatrix1 | Westopolis / Final Haunt ON captures vs step 16 |
+|---|---|---|---|---|---|---|---|
+| 94fbe27 FW-T1 | 12 / 12, E7 0 | step 16's digests, 10 / 12 | 315 / 315, 119 / 119 | 239 / 239, 239 / 239 | all but mission | 469 / 469 | 10 / 10; 9 / 10 (f-1800, 1 px, as 8.3) |
+| 88f4f54 FW-T2 | 12 / 12, E7 0 | the same | the same | the same | the same | 469 / 469 | the same |
+| 8ac5f45 V10a | 12 / 12, E7 0 | the same | the same | the same | the same | 469 / 469 | the same |
+
+Far World OFF output is step 16's in every commit (the gate's screenshots, behaviour and audio equal the references).
+
+| Speed vs step 16 (median, B lower in) | Westopolis x10 OFF CPU / cycles | Westopolis x5 ON CPU / cycles |
+|---|---|---|
+| FW-T1 | +0.11 % (4 / 10) / +0.26 % | +0.28 % (1 / 5) / +0.07 % |
+| FW-T2 | +0.11 % (4 / 10) / -0.14 % | +0.14 % (2 / 5) / +0.46 % |
+| V10a | pending (A/B was running at hand-off: `.buildb10-west-x10`) | pending (`.buildb10-west-on-x5`) |
+
+All inside the run-to-run spread.
+
+### 9.2 FW-T1 (patterns)
+
+- Static (`far_world_pattern_tests`): 42 stages with land patterns, 1,423 cached submeshes on a pattern, no world over the
+  31-pair limit, every frame in texCM; Mad Matrix 178 submeshes (the census's count), all `s0403_knp*` on glare layers.
+- Live: rec-madmatrix1 ON uses 16 ADBs (4 with every frame in the dictionary: the land ones), 1,977,330 submesh draws
+  with a pattern frame. Pictures FW-T1 vs before (`pics-t1\mm_t1_vs_s2-0.png`): 61 of 216 frames differ, only in far
+  cached land: 11,400 12,869 px (box y 39..172), 11,460 26,612 px (y 122..247) - the far data streams move frame to
+  frame instead of standing still; 155 frames identical (no far pattern in view).
+
+### 9.3 FW-T2 (dual)
+
+- Static (`far_world_dual_tests`): land DUAL materials per stage equal the census (0402 51, 0301 38, 0201 20, 0503 17,
+  0404 16, 0501 15, 0600 15, 0603 10, 0302 9, 0602 3, 0300 2); 205 MatFX sectors; 207 cached submeshes carry the pass;
+  every layer's dual triangles equal the recount; blend pairs 5/6 x107, 5/2 x88, 1/2 x6, 1/5 x6; one second texture not
+  in texCM (stg0603 `stg0603tn038`).
+- Live, boot captures 1080p (`--boot-stage`, 80 s): the cache draws the pass (Sky Troops 189,508, Prison Island 42,014,
+  Glyphic Canyon 37,873 dual draws), but at the boot views no cached dual land is in the picture: FW-T2 = before, byte
+  for byte, on 0402 / 0301 / 0201 (10 frames each). The pass itself, with the cache drawing over the guest's own blocks
+  (`SHADOW_FAR_WORLD_ALL=1`, Sky Troops frame 1,200, `boots\sheet_dual`): 397,236 px change, and the picture's mean
+  difference to the guest's own drawing falls from 10.47 (before) to **1.83** (FW-T2): the cached land now looks like the
+  guest's near land.
+
+### 9.4 V10a (void zones)
+
+- Static (`far_world_void_tests`): r4-02's table 7.3 reproduced (void 0403, 0610, 0611, 0614, 0617, 0618, 0800, 0802;
+  every other fog-on entry a limit zone with r4-02's reason), with the 25 % bound (REGION_VIS.md 4e: Mad Matrix 20.6 %
+  with block 68). `fog_contract_tests`: w = the lanes' easing (worst 7.6e-5 x 255), largest step 0.0099 per run across
+  the zone sequence void -> both -> limit -> none -> void.
+- Live: Mad Matrix classified void at the stage's first fog run (`[far-world] V10a stg0403: 1 void zone`), w 1.000;
+  rec-madmatrix1 56,220 additive cache layer draws scaled beyond the guest far plane. Digital Circuit (limit, 69 / 87 %
+  hidden) w 0.000: boot captures V10a = before byte for byte (10 / 10). Westopolis (limit, coloured): tape captures
+  identical to FW-T2. Final Haunt: identical but the 1-px session pixel of 8.3.
+- Pictures (`pics-v10\mm_v10_vs_t2-0.png`, 1080p): far land and glare darken toward black at the original far plane
+  (17,760: 159,821 px change in the far band y 0..441; 24,300: 77,617 px, the far spires). rec-madmatrix1 ON vs OFF
+  mean difference over 216 frames 1.40 -> 1.32; the remaining ON-OFF difference is D2 / D3 (the interior and the hub
+  seeing each other; the spiral and the glow at the goal), which wait for V8 / V9.
 
 ## Open
 
