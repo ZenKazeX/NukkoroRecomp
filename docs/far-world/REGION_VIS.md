@@ -143,16 +143,19 @@ never the camera (section 5).
 - Load (`world_cache.cpp merge_world`, on the cache's workers): per triangle d_own from the block's own BDT boxes
   (`own_distance`, closed boxes). Triangles with d_own >= 1 unit (`kOwnDistanceMin`; below that a centroid lies on its
   own box's face, the r4-01 oracle's filter) go into a **near cluster** keyed by the d_own bucket (4 per doubling,
-  `kNearBucketsPerOctave`) and a spatial cell of the bucket's scale (a quarter of the bucket's lower d_own, at least 64
+  `kNearBucketsPerOctave`) and a spatial cell of the bucket's scale (a quarter of the bucket's lower d_own, at least 128
   units). A cluster keeps the bounds of its centroids and its largest d_own (`NearLimit`).
-- A layer that has clusters gets a second, **split** submesh set after the plain one: the same triangles grouped by
-  {foreign set, placeless, cluster, material}, with their own copy of the indices. The plain set is the step 16 set,
-  in its order; the layer classes are still decided from the plain set only.
+- The plain submeshes are the step 16 set, in its order (the layer classes are still decided from them only). A plain
+  submesh that holds triangles of a cluster also gets **pieces** after the plain set: its triangles again, one piece per
+  cluster (cluster 0: the rest), with their own copy of the indices; its record names its pieces (`piece_first`,
+  `pieces`).
 - Draw (`far_world.cpp`): for a block outside the current mask (region rule on, `SHADOW_FAR_WORLD_V7` not 0), the
-  layer's union of clusters is tested first; only when a cluster is nearer to the mask point than its largest d_own
-  (`near_hides`) is the layer drawn from its split set, without those clusters. Otherwise it is drawn from the plain set
-  exactly as in step 16. Cost: one point-box distance per drawn layer of a non-mask block with clusters, and one per
-  cluster only near the point.
+  layer's union of clusters is tested first; only when it passes are the clusters tested (`near_hides`: nearer to the
+  mask point than their largest d_own). A plain submesh that holds a withheld cluster is drawn as its other pieces;
+  every other submesh as in step 16. Cost: one point-box distance per drawn layer of a non-mask block with clusters,
+  one per cluster only near the point, and extra draws only for the submeshes actually cut. (A first version drew the
+  whole layer from a fully split set while any cluster was near: +10 % cache draws and +1.4 % game-thread CPU on
+  Westopolis Far World ON, outside the spread; replaced, see the results.)
 - The mask point comes from the landstream owner's new hook `far_world_hook::mask_point` (after its build, the very
   value the build tested; the owner's work is unchanged), or, without the owner, from guest memory at the first layer of
   each pass (+0x3C, else the list [r13+0x2B34] -> element 0 -> object + 8, as `native_object_range.cpp` reads it).
@@ -160,7 +163,7 @@ never the camera (section 5).
 **Conservative toward withholding, bounded.** A cluster is withheld when the point is nearer to its centroid bounds than
 its largest d_own; since |p - c| >= distance(p, bounds), **no triangle the rule withholds is ever drawn**. A triangle
 withheld together with it lies within (bucket ratio 1.19) x d_own + the cell diagonal of the point: measured worst
-1.42 x d_own over every layout point of every stage (`far_world_region_tests`). Such triangles are also never shown by
+2.28 x d_own over every layout point of every stage (`far_world_region_tests`). Such triangles are also never shown by
 the original from that point (their block is not in its mask); V7 only takes back a little more of Far World's addition
 near the facade, never content of the original's own view.
 

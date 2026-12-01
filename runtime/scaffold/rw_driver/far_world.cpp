@@ -514,28 +514,46 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                 continue;
         }
         // V7 (far_world/region_vis.h "never nearer than the original"): while a near cluster of this layer is nearer
-        // to the mask point than its d_own, the layer is drawn from its split set and such clusters are withheld;
-        // otherwise from the plain set, exactly as before.
+        // to the mask point than its d_own, a plain submesh holding such a cluster is drawn as its other pieces;
+        // every other submesh, and the whole layer otherwise, exactly as before.
         const std::size_t split_first = std::min<std::size_t>(rl.split_first, rl.materials.size());
         bool split = false;
         if (region_applies && g_near_rule && fw_.has_mask_point && split_first < rl.materials.size() &&
             ::far_world::near_hides(rl.near_all, fw_.mask_point)) {
-            for (std::size_t n = 1; n < rl.clusters.size() && !split; ++n)
-                split = ::far_world::near_hides(rl.clusters[n], fw_.mask_point);
+            fw_.cluster_hidden.assign(rl.clusters.size(), 0u);
+            for (std::size_t n = 1; n < rl.clusters.size(); ++n)
+                if (::far_world::near_hides(rl.clusters[n], fw_.mask_point)) {
+                    fw_.cluster_hidden[n] = 1u;
+                    split = true;
+                }
         }
-        if (split)
-            ++fw_.near_split;
-        const std::size_t first = split ? split_first : 0u, last = split ? rl.materials.size() : split_first;
-        for (std::size_t j = first; j < last; ++j) {
+        constexpr std::uint32_t kNearWithheld = 0x80000000u;
+        fw_.draw_list.clear();
+        for (std::size_t j = 0; j < split_first; ++j) {
             const ::far_world::DrawMaterial& dm = rl.materials[j];
-            bool withheld = colocated;
-            if (split && dm.cluster != 0u && dm.cluster < rl.clusters.size() &&
-                ::far_world::near_hides(rl.clusters[dm.cluster], fw_.mask_point)) {
-                ++fw_.near_hidden;
-                if (g_region_mode != RegionMode::Show)
-                    continue;
-                withheld = true;
+            bool cut = false;
+            if (split && dm.pieces != 0u && dm.piece_first + dm.pieces <= rl.materials.size())
+                for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces && !cut; ++k)
+                    cut = fw_.cluster_hidden[rl.materials[k].cluster] != 0u;
+            if (!cut) {
+                fw_.draw_list.push_back(static_cast<std::uint32_t>(j));
+                continue;
             }
+            ++fw_.near_split;
+            for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces; ++k) {
+                if (fw_.cluster_hidden[rl.materials[k].cluster] != 0u) {
+                    ++fw_.near_hidden;
+                    if (g_region_mode == RegionMode::Show)
+                        fw_.draw_list.push_back(k | kNearWithheld);
+                    continue;
+                }
+                fw_.draw_list.push_back(k);
+            }
+        }
+        for (const std::uint32_t entry : fw_.draw_list) {
+            const std::size_t j = entry & ~kNearWithheld;
+            const ::far_world::DrawMaterial& dm = rl.materials[j];
+            bool withheld = colocated || (entry & kNearWithheld) != 0u;
             if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
                 ::far_world::region_hides(rl.region_groups[dm.region_group], fw_.eye_regions)) {
                 ++fw_.region_hidden;
@@ -694,7 +712,7 @@ std::string RwDriver::far_world_report() const {
                   "%llu, deferred %llu\n[far-world] region rule: resident foreign triangles %llu, submesh draws "
                   "withheld %llu, force-out block draws withheld %llu, co-located block-layer draws withheld %llu, "
                   "placeless glare draws withheld %llu\n[far-world] V7 never nearer: resident near triangles %llu, "
-                  "split block-layer draws %llu, near submesh draws withheld %llu\n",
+                  "plain submeshes drawn as pieces %llu, near pieces withheld %llu\n",
                   world_cache_->summary().c_str(), static_cast<unsigned long long>(t.stages),
                   static_cast<unsigned long long>(t.loads_done), static_cast<unsigned long long>(t.load_failures),
                   static_cast<unsigned long long>(t.evictions), t.load_ms_total,

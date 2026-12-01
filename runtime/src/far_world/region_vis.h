@@ -113,12 +113,12 @@ inline bool region_hides(const BlockSet& foreign, const BlockSet& eye_mask) noex
 // (kNearBucketsPerOctave buckets per doubling) and a spatial cell of the cluster's scale; a cluster keeps the bounds of
 // its centroids and its largest d_own. At the draw a cluster is withheld when the mask point is nearer to its centroid
 // bounds than that largest d_own: no triangle the rule withholds is ever drawn (|p - c| >= distance(p, bounds)), and a
-// triangle withheld with it lies within about 1.6 d_own of the mask point (bucket ratio plus cell size). The constants
+// triangle withheld with it lies within 1.19 d_own plus the cell diagonal (measured worst 2.28 d_own). The constants
 // are one value for every stage (no stage lists, no per-stage tuning).
 inline constexpr float kOwnDistanceMin = 1.0f;   // below: on its own box's face (the r4-01 oracle's d >= 1 filter)
 inline constexpr int kNearBucketsPerOctave = 4;  // d_own buckets: ratio 2^(1/4) = 1.19
 inline constexpr float kNearCellShare = 0.25f;   // a cluster's cell edge: this share of its bucket's lower d_own...
-inline constexpr float kNearCellMin = 64.0f;     // ...but at least this many units
+inline constexpr float kNearCellMin = 128.0f;    // ...but at least this many units
 
 // d_own: the distance from p to the nearest box (closed bounds; 0 inside or on one). No boxes: 0 (nothing withheld).
 float own_distance(const std::vector<Box>& own, const float p[3]) noexcept;

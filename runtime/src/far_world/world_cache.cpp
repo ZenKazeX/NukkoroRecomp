@@ -111,8 +111,9 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     RegionGroups groups;
     // {foreign set, placeless, material}: placeless sorts after the placed triangles of the same set.
     std::map<std::tuple<std::uint16_t, bool, std::uint32_t>, std::vector<std::uint32_t>> by_group_material;
-    // V7 (region_vis.h): the same triangles by {foreign set, placeless, near cluster, material} - the split set.
-    std::map<std::tuple<std::uint16_t, bool, std::uint16_t, std::uint32_t>, std::vector<std::uint32_t>> by_near;
+    // V7 (region_vis.h): the same triangles by {foreign set, placeless, material, near cluster}: the pieces of each
+    // plain submesh, contiguous and in the plain set's order.
+    std::map<std::tuple<std::uint16_t, bool, std::uint32_t, std::uint16_t>, std::vector<std::uint32_t>> by_near;
     std::map<std::tuple<std::uint32_t, std::int32_t, std::int32_t, std::int32_t>, std::uint16_t> near_index;
     const std::vector<Box>* own =
         regions != nullptr && block >= 0 && block < kRegionBlocks ? &regions->own[static_cast<std::size_t>(block)] : nullptr;
@@ -224,7 +225,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                 std::vector<std::uint32_t>& list = by_group_material[{group, placeless, sub.material}];
                 for (const std::uint32_t v : t)
                     list.push_back(base + v);
-                std::vector<std::uint32_t>& split = by_near[{group, placeless, cluster, sub.material}];
+                std::vector<std::uint32_t>& split = by_near[{group, placeless, sub.material, cluster}];
                 for (const std::uint32_t v : t)
                     split.push_back(base + v);
             }
@@ -254,21 +255,40 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
         sm.cluster = cluster;
         out->materials.push_back(std::move(sm));
     };
+    std::map<std::tuple<std::uint16_t, bool, std::uint32_t>, std::uint32_t> plain_index;
     for (auto& [key, list] : by_group_material) {
         if (list.empty())
             continue;
+        plain_index[key] = static_cast<std::uint32_t>(out->materials.size());
         add_submesh(list, std::get<2>(key), std::get<0>(key), std::get<1>(key), 0);
     }
     out->split_first = static_cast<std::uint32_t>(out->materials.size());
     out->base_index_count = m.indices.size();
-    // V7: the split set, only for a layer with a near cluster (every other layer is exactly as before).
+    // V7: the pieces, only for a plain submesh that holds a near cluster (every other submesh, and every layer
+    // without clusters, is exactly as before). A plain submesh's pieces are contiguous; its own record names them.
     if (out->clusters.size() > 1u) {
         for (std::size_t i = 1; i < out->clusters.size(); ++i)
             near_merge(out->near_all, out->clusters[i]);
-        for (auto& [key, list] : by_near) {
-            if (list.empty())
-                continue;
-            add_submesh(list, std::get<3>(key), std::get<0>(key), std::get<1>(key), std::get<2>(key));
+        for (auto it = by_near.begin(); it != by_near.end();) {
+            const auto prefix = std::make_tuple(std::get<0>(it->first), std::get<1>(it->first), std::get<2>(it->first));
+            auto end = it;
+            bool any_cluster = false;
+            while (end != by_near.end() && std::get<0>(end->first) == std::get<0>(prefix) &&
+                   std::get<1>(end->first) == std::get<1>(prefix) && std::get<2>(end->first) == std::get<2>(prefix)) {
+                any_cluster = any_cluster || std::get<3>(end->first) != 0u;
+                ++end;
+            }
+            const auto plain = plain_index.find(prefix);
+            if (any_cluster && plain != plain_index.end()) {
+                const auto first = static_cast<std::uint32_t>(out->materials.size());
+                for (auto k = it; k != end; ++k)
+                    if (!k->second.empty())
+                        add_submesh(k->second, std::get<2>(k->first), std::get<0>(k->first), std::get<1>(k->first),
+                                    std::get<3>(k->first));
+                out->materials[plain->second].piece_first = first;
+                out->materials[plain->second].pieces = static_cast<std::uint32_t>(out->materials.size()) - first;
+            }
+            it = end;
         }
     }
     if (m.vertex_count == 0u || m.indices.empty())
@@ -839,6 +859,8 @@ void WorldCache::integrate_geometry(Result& result) {
             rl.materials[j].region_group = lg->materials[j].region_group;
             rl.materials[j].placeless = lg->materials[j].placeless;
             rl.materials[j].cluster = lg->materials[j].cluster;
+            rl.materials[j].piece_first = lg->materials[j].piece_first;
+            rl.materials[j].pieces = lg->materials[j].pieces;
         }
         // V7: the plain / split submesh sets and the near clusters.
         rl.split_first = lg->split_first;

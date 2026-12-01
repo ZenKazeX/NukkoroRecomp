@@ -103,16 +103,20 @@ struct SubmeshMaterial {
     std::uint16_t region_group = 0;  // index into LayerGeometry::region_groups (0: drawn from every eye region)
     bool placeless = false;          // glare in no region box (region_vis.h V6): drawn only with its block current
     std::uint16_t cluster = 0;          // index into LayerGeometry::clusters (V7 cluster; 0: never withheld by V7)
+    // V7, plain submeshes only: its pieces by near cluster in the split set (submeshes [piece_first, +pieces)); 0
+    // pieces: it holds no cluster and is always drawn whole.
+    std::uint32_t piece_first = 0, pieces = 0;
 };
 
 // One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material and
 // foreign set (far_world/region_vis.h: the triangles a region of another area holds are split off by the eye regions
 // that hide them; a block without such triangles keeps one submesh per material).
 //
-// V7 (region_vis.h "never nearer than the original"): a layer with triangles outside its block's own boxes gets a
-// second, SPLIT set of submeshes after the first `split_first` ones: the same triangles, grouped further by near
-// cluster, with their own copy of the indices (appended after `base_index_count`). The draw uses the first set while no
-// cluster is near the mask point (so the picture and draw order are step 16's there) and the split set otherwise.
+// V7 (region_vis.h "never nearer than the original"): a plain submesh that holds triangles of a near cluster gets
+// PIECES after the first `split_first` submeshes: its triangles again, one piece per near cluster (cluster 0: the rest),
+// with their own copy of the indices (appended after `base_index_count`). The draw uses the plain submesh unless one of
+// its clusters is nearer to the mask point than its d_own; then it draws the other pieces instead. Elsewhere the
+// picture and draw order are step 16's.
 struct LayerGeometry {
     assets::MeshData mesh;
     std::vector<SubmeshMaterial> materials;  // per submesh
@@ -174,6 +178,7 @@ struct DrawMaterial {
     std::uint16_t region_group = 0;  // ResidentLayer::region_groups
     bool placeless = false;          // SubmeshMaterial::placeless
     std::uint16_t cluster = 0;          // ResidentLayer::clusters (V7)
+    std::uint32_t piece_first = 0, pieces = 0;  // SubmeshMaterial (V7)
 };
 
 struct ResidentLayer {
@@ -236,7 +241,7 @@ struct Telemetry {
     std::uint64_t colocated_hidden_total = 0;  // block-layer draws withheld as a co-located area (V5)
     std::uint64_t placeless_hidden_total = 0;  // glare submesh draws withheld as placeless (V6)
     std::uint64_t near_triangles = 0;          // resident triangles in a V7 cluster
-    std::uint64_t near_split_layers_total = 0; // block-layer draws that used the split set (a cluster near the point)
+    std::uint64_t near_split_layers_total = 0; // plain submesh draws replaced by their pieces (a cluster near the point)
     std::uint64_t near_hidden_total = 0;       // submesh draws withheld as nearer than the original (V7)
     std::uint64_t forced_out_frame = 0, forced_out_total = 0;        // block draws withheld by a BlockChange force-out
     bool collision_ready = false;

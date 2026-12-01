@@ -330,15 +330,28 @@ OracleLayer oracle_layer(const far_world::LayerGeometry& lg, int block, int laye
     o.clusters = lg.clusters;
     o.near_all = lg.near_all;
     o.has_split = lg.split_first < lg.materials.size();
-    const std::size_t first = o.has_split ? lg.split_first : 0u;
-    const std::size_t last = o.has_split ? lg.materials.size() : lg.split_first;
-    std::uint64_t plain = 0, split = 0;
-    for (std::size_t j = 0; j < lg.split_first; ++j)
-        plain += lg.mesh.submeshes[j].index_count / 3u;
+    // What the draw can show: every plain submesh, or, for one with pieces, its pieces (one per near cluster).
+    std::vector<std::size_t> drawn;
+    for (std::size_t j = 0; j < lg.split_first; ++j) {
+        const far_world::SubmeshMaterial& pm = lg.materials[j];
+        if (pm.pieces == 0u) {
+            drawn.push_back(j);
+            continue;
+        }
+        std::uint64_t in_pieces = 0;
+        for (std::uint32_t k = pm.piece_first; k < pm.piece_first + pm.pieces && k < lg.materials.size(); ++k) {
+            drawn.push_back(k);
+            in_pieces += lg.mesh.submeshes[k].index_count / 3u;
+            if (lg.materials[k].region_group != pm.region_group || lg.materials[k].placeless != pm.placeless)
+                ++*split_mismatch;
+        }
+        if (in_pieces != lg.mesh.submeshes[j].index_count / 3u)
+            ++*split_mismatch;  // the pieces hold exactly the plain submesh's triangles
+    }
     const float inf = std::numeric_limits<float>::infinity();
     for (int k = 0; k < 3; ++k)
         o.lo[k] = inf, o.hi[k] = -inf;
-    for (std::size_t j = first; j < last; ++j) {
+    for (const std::size_t j : drawn) {
         const auto& sub = lg.mesh.submeshes[j];
         const far_world::SubmeshMaterial& sm = lg.materials[j];
         for (std::uint32_t i = 0; i + 2u < sub.index_count; i += 3u) {
@@ -360,11 +373,8 @@ OracleLayer oracle_layer(const far_world::LayerGeometry& lg, int block, int laye
                     o.hi[k] = std::max(o.hi[k], ce[k]);
                 }
             }
-            ++split;
         }
     }
-    if (o.has_split && split != plain)
-        ++*split_mismatch;
     return o;
 }
 
@@ -819,7 +829,7 @@ int main(int argc, char** argv) {
                 "block 90's largest d_own", static_cast<unsigned long long>(mm_hub_withheld),
                 static_cast<unsigned long long>(v7_far_withheld), static_cast<unsigned long long>(v7_far_checked));
     check(oracle_points > 20000u, "the layout entries of every stage were read");
-    check(split_mismatch == 0u, "V7: every split set holds the plain set's triangles");
+    check(split_mismatch == 0u, "V7: the pieces of a plain submesh hold exactly its triangles, with its group and flags");
     std::printf("V7 cluster checks: %u triangles with d_own >= 1 outside a cluster, %u outside their cluster's limits\n",
                 near_cluster_missing, near_cluster_errors);
     check(near_cluster_missing == 0u, "V7: every triangle with d_own >= 1 is in a cluster");
