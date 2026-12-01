@@ -762,7 +762,7 @@ private:
         if (!guest_pointer(instance)) return true;
         const u32 head = instance + kRwDirtyFrames;
         u32 link = c.mem_read32(head);
-        for (u32 steps = 0; link != head && guest_pointer(link & ~3u) && steps < 100000u; ++steps) {
+        for (u32 steps = 0; link != head && (guest_pointer(link) || far_life_hook::in_arena(link)) && steps < 100000u; ++steps) {
             const u32 next = c.mem_read32(link);
             const u32 frame = link - kRwFrameDirtyLink;
             if (far_life_hook::in_arena(frame)) {
