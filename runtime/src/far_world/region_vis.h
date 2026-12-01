@@ -19,10 +19,10 @@
 //     they hold every point and separate nothing).
 //   * The eye region is the guest's current mask (player 0's point plus the overrides: the original's own input; the
 //     camera does not enter it, see REGION_VIS.md "The eye") without its backdrop-only blocks (backdrop_class.h rule
-//     1: such a block's boxes say where its skyline is shown from, not where land is - Glyphic Canyon 60-66 select the
-//     canyon's skyline per area and are exclusive with terrain blocks they stand in for; REGION_VIS.md section 3). A block outside the current mask draws
-//     every triangle except those whose foreign set meets the eye region. Decided per eye mask, every pass: the same triangle is far scenery from one region and
-//     foreign from another.
+//     1: such a block's boxes say where its skyline is shown from, not where land is; REGION_VIS.md section 3). A block
+//     outside the current mask draws every triangle except those whose foreign set meets the eye region. Decided per
+//     eye mask, every pass: the same triangle is far scenery from one region and foreign from another.
+// V5 (co-located areas) and V6 (placeless glare) below extend this to whole blocks and to glare.
 // What it leaves alone, by construction: geometry inside its own block's boxes (all of it, always); geometry of a block
 // whose region meets the eye's (nested or overlapping regions are seen together in the original - a tall tower poking
 // out of its own small box into the big open region around it stays); every block of the current mask.
@@ -64,6 +64,26 @@ RegionMap build_region_map(const std::vector<std::pair<int, Box>>& records);
 
 // The blocks to which a point of block `block`'s geometry is foreign (empty: drawn from every eye region).
 BlockSet foreign_regions(const RegionMap& map, int block, const float p[3]);
+
+// Region rule V6, placeless glare. Whether a point lies in no region box of any block (whole-stage boxes do not
+// count). A glare world (`_G_`, `_GL_`: the bloom sources of the glare pass) is the light of its block's region; a card
+// that stands in no region at all is a light placed for the view from inside its own block (Mad Matrix's hub glow, 54 /
+// 55; Final Haunt's 1 / 3 / 20): the host draws such triangles only while their block is in the current mask, like a
+// region backdrop. The same holds for a block that is nothing but glare (Mad Matrix 54, the hub's sky glow, whose region
+// is the hub's upper space; Digital Circuit 45-48, Central City 29): it is the light of its own region. Other glare
+// inside some region stays far scenery under V1.
+bool placeless(const RegionMap& map, const float p[3]);
+
+// Region rule V5, co-located areas. Block B and block C are CO-LOCATED when C's area lies inside B's structure and B
+// reaches into it: B has scene geometry foreign to C (so the two are exclusive and B intrudes into C's region) and the
+// bounds of C's scene geometry lie inside the bounds of B's (both without region backdrops and glare). The designers
+// built C's area inside B and let the boxes choose which one exists (Mad Matrix: the corridors inside the hub's outer
+// structure 55-59; Air Fleet's areas inside the carrier 1; Cryptic Castle's 9 / 10 / 22 / 33 inside the variant 44).
+// While C is an eye region, B does not exist at all - not even its parts outside C's boxes (the hub's underside and
+// glow around the corridor tubes); from everywhere else B stays far scenery.
+bool colocated(const Box& b_scene, const BlockSet& b_foreign, int c, const Box& c_scene) noexcept;
+// Whether box `inner` lies inside box `outer` (closed bounds).
+bool box_inside(const Box& inner, const Box& outer) noexcept;
 
 // Equal foreign sets under one small index; index 0 is the empty set (a layer has a few at most).
 class RegionGroups {

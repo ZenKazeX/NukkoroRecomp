@@ -167,6 +167,22 @@ void unit_cases() {
     const std::uint16_t g2 = groups.intern(set_of({62}));
     check(g1 == 1u && g2 == 2u && groups.intern(set_of({62, 63})) == g1, "equal sets share an index");
     check(groups.sets().size() == 3u && groups.sets()[0].none(), "the groups table");
+
+    // V5: C's scene inside B's, B foreign to C.
+    const Box hub_scene = box(-12000, -2500, -15000, 12000, 8000, 15000);
+    const Box arena_scene = box(-400, -2200, 14600, 400, -400, 14990);
+    const Box tower_scene = box(25000, -4000, -2000, 28000, 9000, 2000);
+    BlockSet hub_foreign = set_of({62, 63});
+    check(far_world::box_inside(arena_scene, hub_scene), "box inside");
+    check(far_world::colocated(hub_scene, hub_foreign, 62, arena_scene), "V5: the arena inside the hub is co-located");
+    check(!far_world::colocated(hub_scene, hub_foreign, 30, arena_scene), "V5: no foreign geometry, not co-located");
+    check(!far_world::colocated(tower_scene, set_of({30}), 30, box(20000, -9000, -9000, 40000, 13000, 9000)),
+          "V5: an open region around a tower is not inside the tower");
+    // V6: placeless points.
+    const float nowhere[3] = {50000, 0, 0};
+    check(far_world::placeless(map, nowhere), "V6: a point in no region box");
+    check(!far_world::placeless(map, foot), "V6: a point in a region box");
+    check(far_world::placeless(map, beyond), "V6: a point in the whole-stage box only");
 }
 
 struct Row {
@@ -220,6 +236,10 @@ int main(int argc, char** argv) {
     // Mad Matrix and Cosmic Fall findings.
     std::uint64_t slab_triangles = 0, slab_withheld = 0, slab_hub_withheld = 0;
     std::uint64_t towers_foreign = 0, towers_triangles = 0;
+    // V5 / V6.
+    std::set<std::pair<int, int>> madmatrix_colocated;
+    std::set<std::string> v5_stages;
+    std::uint64_t placeless_total = 0;
     unsigned membership_errors = 0;
     for (const fs::path& dir : stage_dirs) {
         const std::string stage = dir.filename().string();
@@ -254,6 +274,12 @@ int main(int argc, char** argv) {
         };
         std::vector<CensusRow> stage_rows;
         BlockSet backdrop_blocks;
+        struct Scene {
+            bool has = false;
+            Box bounds;
+            BlockSet foreign;
+        };
+        std::map<int, Scene> scenes;
         for (const fs::path& path : blocks) {
             std::smatch m;
             const std::string name = path.filename().string();
@@ -292,6 +318,23 @@ int main(int argc, char** argv) {
                 if (!geometry.layers[l])
                     continue;
                 const far_world::LayerGeometry& lg = *geometry.layers[l];
+                placeless_total += lg.placeless_triangles;
+                if (classes[l] == far_world::LayerClass::Scene || classes[l] == far_world::LayerClass::LocalDetail) {
+                    Scene& sc = scenes[block];
+                    for (std::size_t gi = 1; gi < lg.region_groups.size(); ++gi)
+                        sc.foreign |= lg.region_groups[gi];
+                    if (layer != far_world::kLayerG && layer != far_world::kLayerG + 1) {
+                        if (!sc.has) {
+                            sc.bounds = Box{{lg.lo[0], lg.lo[1], lg.lo[2]}, {lg.hi[0], lg.hi[1], lg.hi[2]}};
+                            sc.has = true;
+                        } else {
+                            for (int k = 0; k < 3; ++k) {
+                                sc.bounds.lo[k] = std::min(sc.bounds.lo[k], lg.lo[k]);
+                                sc.bounds.hi[k] = std::max(sc.bounds.hi[k], lg.hi[k]);
+                            }
+                        }
+                    }
+                }
                 const float* pos = lg.mesh.positions.data();
                 std::map<std::uint16_t, Row> rows;
                 std::uint64_t layer_triangles = 0, layer_foreign = 0;
@@ -368,6 +411,24 @@ int main(int argc, char** argv) {
                              static_cast<unsigned long long>(r.row.triangles), r.row.area,
                              static_cast<unsigned long long>(r.layer_triangles));
         }
+        // V5 pairs of this stage (C a land region: not backdrop-only).
+        std::string pairs;
+        for (const auto& [b, sc] : scenes) {
+            if (!sc.has)
+                continue;
+            for (const auto& [c, cs] : scenes) {
+                if (c == b || !cs.has || backdrop_blocks.test(static_cast<std::size_t>(c)))
+                    continue;
+                if (far_world::colocated(sc.bounds, sc.foreign, c, cs.bounds)) {
+                    pairs += " " + std::to_string(b) + ">" + std::to_string(c);
+                    v5_stages.insert(stage);
+                    if (stage == "stg0403")
+                        madmatrix_colocated.insert({b, c});
+                }
+            }
+        }
+        if (!pairs.empty())
+            std::printf("  %s: co-located (V5):%s\n", stage.c_str(), pairs.c_str());
         if (stage_foreign != 0u)
             std::printf("  %s: %llu foreign triangles, %llu of them withheld in the game (area %.3g)\n", stage.c_str(),
                         static_cast<unsigned long long>(stage_foreign), static_cast<unsigned long long>(in_game),
@@ -390,6 +451,16 @@ int main(int argc, char** argv) {
     check(slab_withheld == slab_triangles, "the whole slab is withheld from the arena");
     check(slab_hub_withheld == 0u, "nothing of 55-57 is withheld from a hub eye");
     check(towers_triangles > 0u && towers_foreign == 0u, "Cosmic Fall's towers stay far scenery");
+    std::printf("V5: %zu stages with co-located areas; V6: %llu placeless glare triangles\n", v5_stages.size(),
+                static_cast<unsigned long long>(placeless_total));
+    // The hub structure is co-located with the arena of rec-play1 (r3-01) and the rest of the south corridor.
+    for (const int hub : {55, 56, 57})
+        for (const int arena : {63, 65})
+            if (madmatrix_colocated.count({hub, arena}) == 0u)
+                std::printf("FAIL: stg0403 %d not co-located with %d\n", hub, arena), ++g_failures;
+    check(v5_stages.count("stg0100") == 0u && v5_stages.count("stg0604") == 0u && v5_stages.count("stg0603") == 0u &&
+              v5_stages.count("stg0402") == 0u && v5_stages.count("stg0201") == 0u,
+          "no co-located areas in Westopolis, Final Haunt, Cosmic Fall, Sky Troops, Glyphic Canyon");
     std::printf("%s (%d failure(s))\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

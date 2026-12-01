@@ -1010,6 +1010,7 @@ private:
         std::bitset<168> forced_out;
         bool override_tap = false;  // the owner's hook has reported this stage
         std::bitset<168> eye_regions;  // the current mask without its backdrop-only blocks (region rule V1)
+        std::bitset<168> colocated;    // blocks co-located with an eye region: not drawn this pass (V5)
         bool masks_read = false;
         int last_layer = 99;     // the last layer drawn this pass (a lower one starts a new pass: frame or viewport)
         u32 pending = 0;         // layers waiting for a synchronised camera
@@ -1018,6 +1019,7 @@ private:
         std::vector<::far_world::Camera> cameras;
         std::uint64_t blocks = 0, draws = 0, misses = 0;
         std::uint64_t region_hidden = 0, forced_out_blocks = 0;  // submeshes / blocks the region rule withheld
+        std::uint64_t colocated_hidden = 0, placeless_hidden = 0;  // block layers (V5) / glare submeshes (V6) withheld
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

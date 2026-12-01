@@ -1,4 +1,4 @@
-# Far World region visibility (rules V1-V4)
+# Far World region visibility (rules V1-V6)
 
 Piece `region-vis` of the Far World redesign after round 3 (`distance-streaming-re\REDESIGN_BRIEF.md`; record
 `distance-streaming-re\r3-01-madmatrix-live\README.md` sections 2, 6, 8). Branch `rewrite/ds-region-vis` from
@@ -13,7 +13,7 @@ The redesign keeps five things apart so that extending one cannot alter another.
 
 | Layer | What it decides | Rule (owner) |
 |---|---|---|
-| Rendering visibility | what is drawn, from where | Landscape: the guest draws its current mask, unchanged. The host draws the other cached blocks under three filters, all read-only: the backdrop rule (V4, `backdrop_class.h`: region skylines only with their block in the current mask), the **region rule** (V1/V2, this document: no triangle of a block inside the region of a block it is never shown with, while that region is the eye's), and the BlockChange force-outs (V3). Far-class entities: the activation piece |
+| Rendering visibility | what is drawn, from where | Landscape: the guest draws its current mask, unchanged. The host draws the other cached blocks under three filters, all read-only: the backdrop rule (V4, `backdrop_class.h`: region skylines only with their block in the current mask), the **region rule** (V1/V2, this document: no triangle of a block inside the region of a block it is never shown with, while that region is the eye's), the BlockChange force-outs (V3), **co-located areas** (V5: no part of a block whose structure holds the eye's area and reaches into it) and **region light** (V6: glare that stands in no region, and blocks that are nothing but glare, only from their own region). Far-class entities: the activation piece |
 | Entity initialisation | when an entity is constructed and what it writes | Not changed here (activation piece, `rewrite/ds-activation`) |
 | Spatial placement | where things are | Land is drawn at its file coordinates and never moved (r3-01 P1); the region rule removes triangles, it never moves or substitutes anything |
 | Collision activation | which collision answers queries | The original's: COLI worlds of blocks in either mask (03 section 6). The host world collision (`world_collision.*`) is published but has no reader since the enemy split (r3-04); no host collision outside the guest masks (step 14). If a host reader is ever added it must filter with the same rule: `foreign_regions()` for a point of block B is the set of eye regions in which B must not exist there (block 55's `_COLI` inside the corridor would otherwise be a wall, r3-01 C1) |
@@ -81,6 +81,46 @@ draw does one AND per submesh of the few split layers.
 - **V4:** unchanged. A backdrop layer (rules 1-3 of `backdrop_class.h`) is drawn only with its block in the current mask,
   and then the region rule does not apply (a block of the current mask is drawn whole). The region rule adds a filter
   for the scene layers (`_OS_`, `_O_`, `_P_`, glare, ...) the backdrop rule never looks at.
+
+## 4a. Co-located areas (V5) and region light (V6), added 2026-12-01
+
+User decision (2026-12-01): hide the far hub glow when viewed from the Mad Matrix corridors, through a general
+region-aware rule, keeping the corridor's original colours, the hub's own view of its glow and every legitimate far
+view. After V1 the corridors still showed the hub's underside and glow around their tubes (13-34 % of the picture,
+rec-play1). Those triangles are not inside the corridor's boxes, so V1 keeps them. Three things in the original's own
+data separate them from legitimate far scenery.
+
+**Candidates tested and rejected (all on every stage's disc data, `.build\rd-scratch\ana\`):**
+
+| Candidate | Result |
+|---|---|
+| (a) Box-graph connectivity (regions joined only through teleporters are separate spaces) | Mad Matrix is ONE component: the shaft 68 joins corridor and hub, and the warp-anchor boxes (70's box around the hub's WARP_HOLE at (-8910, 230, 0), 80's at (8910, 231, 0)) join the side corridors. Separating teleport-joined spaces needs the warp targets, which the BDT does not hold; with them, the south corridor would still be joined by 68 (`components.py`) |
+| (b) "Is B ever drawn with the eye region" (exclusivity per block) | Every far block is exclusive with the eye's region by definition; it would remove all far scenery (Westopolis included) |
+| Stacked exclusive areas (overlap on x and z, separated in y) | 18 stages have such pairs; hides up to 99.7 % of the far area in The Doom, 45.8 % in Cryptic Castle, 10.9 % in Westopolis (`stacked.py`, `spaces.py`) |
+| Intrusion by area (B has >= 1e6 units^2 foreign in C), with or without walking C's neighbours | hides 22-100 % of the far area on 12 stages, Cosmic Fall's tower 29 included (`v5v6.py`, `v5direct.py`) |
+
+**V5, co-located areas (implemented).** B and C are co-located when B has scene geometry foreign to C (V1: exclusive,
+inside C's region) AND the bounds of C's scene geometry lie inside the bounds of B's (both without region backdrops and
+without glare). C's area is built inside B's structure, and the boxes choose which one exists. While C is an eye region
+(and B is not in the current mask), no part of B is drawn. Found on five stages only (`far_world_region_tests` and
+`v5v6b.py` agree): Mad Matrix (the hub's outer structure 55-59 around its corridors 63-67, 76, 81-86, 92-94; the north
+end 98 around 94-96), Air Fleet (the carrier 1 around the areas 7 / 9 / 11 / 17), Cryptic Castle (the variant 44 around
+9 / 10 / 22 / 33, 41 around 22, 6 around 3), The Doom (26 around 7), Lost Impact (29 around 34 / 42 / 46). None in
+Westopolis, Final Haunt, Cosmic Fall, Glyphic Canyon, Sky Troops, Lethal Highway, Prison Island.
+
+**V6, region light (implemented).** A glare world (`_G_` / `_GL_`, the bloom sources of the glare pass) is the light of
+its block's region. Its triangles that stand in no region box at all (whole-stage boxes do not count), and every layer
+of a block that is nothing but glare, are drawn by the host only while the block is in the current mask (like a region
+backdrop). Glare inside some region stays far scenery. Light-only blocks: Mad Matrix 54 (the hub's sky glow; its region
+is the hub's upper space), 64, 77; Digital Circuit 45-48; Central City 29; stg0510 4; stg0906 4. Placeless glare: Mad
+Matrix 54 / 55 / 97 / 98 / 83, Final Haunt 1 / 3 / 20, Black Comet 11 / 20, stg0700 9 / 18 / 20, Prison Island 16,
+GUN Fortress 24, Lost Impact 29 / 30 / 32, stg0906 1. Why glare and not all geometry outside the boxes: glare is a
+full-strength screen effect (bloom does not fall off with distance) that the original only ever composes for the
+current region, while land outside the boxes (terrain edges, Westopolis' far streets, 9.4 % of its land) is real far
+scenery.
+
+The corridor start (block 60, before the arena) has no co-located block, so 55-57 are drawn from there when in view;
+the glow (V6) is gone everywhere in the corridors. See the results for the pictures.
 
 ## 5. The eye when camera and player are in different regions
 

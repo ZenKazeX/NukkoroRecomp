@@ -90,6 +90,26 @@ BlockSet foreign_regions(const RegionMap& map, int block, const float p[3]) {
     return out;
 }
 
+bool placeless(const RegionMap& map, const float p[3]) {
+    for (const auto& [id, box] : map.evidence)
+        if (point_in_box(box, p))
+            return false;
+    return true;
+}
+
+bool box_inside(const Box& inner, const Box& outer) noexcept {
+    for (int k = 0; k < 3; ++k)
+        if (!(inner.lo[k] >= outer.lo[k]) || !(inner.hi[k] <= outer.hi[k]))
+            return false;
+    return true;
+}
+
+bool colocated(const Box& b_scene, const BlockSet& b_foreign, int c, const Box& c_scene) noexcept {
+    if (c < 0 || c >= kRegionBlocks || !b_foreign.test(static_cast<std::size_t>(c)))
+        return false;
+    return box_inside(c_scene, b_scene);
+}
+
 std::uint16_t RegionGroups::intern(const BlockSet& set) {
     if (set.none())
         return 0;

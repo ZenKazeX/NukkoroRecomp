@@ -22,6 +22,7 @@
 // block BlockChange forces out of the mask is not drawn by the host either (V3). Nothing here writes guest memory.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +77,10 @@ bool g_far_world_all = false;
 // SHADOW_FAR_WORLD_XRAY=1 (diagnostics): the cache's draws without the depth test - where its blocks are on the
 // screen, whatever stands in front of them.
 bool g_far_world_xray = false;
+// SHADOW_FAR_WORLD_SKIP_BLOCKS=a,b,.. / SHADOW_FAR_WORLD_SKIP_LAYERS=<15-bit mask> (diagnostics): the cache does not draw
+// these blocks / layers - to find which far content a picture shows.
+std::bitset<168> g_skip_blocks;
+u32 g_skip_layers = 0;
 // SHADOW_FAR_WORLD_REGION (docs/far-world/REGION_VIS.md): 1 (default) the region rule; 0 off (step 14's drawing, for
 // comparisons); "show" (diagnostics) the triangles the rule withholds are drawn anyway, in magenta, without depth test.
 enum class RegionMode { Off, On, Show };
@@ -181,6 +186,19 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
         g_far_world_all = all[0] == '1';
     if (const char* xray = std::getenv("SHADOW_FAR_WORLD_XRAY"))
         g_far_world_xray = xray[0] == '1';
+    if (const char* skip = std::getenv("SHADOW_FAR_WORLD_SKIP_BLOCKS")) {
+        for (const char* p = skip; *p != '\0';) {
+            char* end = nullptr;
+            const long id = std::strtol(p, &end, 10);
+            if (end == p)
+                break;
+            if (id >= 0 && id < 168)
+                g_skip_blocks.set(static_cast<std::size_t>(id));
+            p = *end == ',' ? end + 1 : end;
+        }
+    }
+    if (const char* layers = std::getenv("SHADOW_FAR_WORLD_SKIP_LAYERS"))
+        g_skip_layers = static_cast<u32>(std::strtoul(layers, nullptr, 0));
     std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s), region rule %s\n",
                  static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers),
                  g_region_mode == RegionMode::Off ? "off" : g_region_mode == RegionMode::Show ? "show" : "on");
@@ -228,6 +246,31 @@ void RwDriver::far_world_read_guest(Cpu& c) {
         for (const ::far_world::BlockInfo& b : world_cache_->blocks())
             if (b.classified && b.backdrop_only && b.id >= 0 && b.id < ::far_world::kMaxBlocks)
                 fw_.eye_regions.reset(static_cast<std::size_t>(b.id));
+    // V5: the blocks co-located with an eye region (far_world/region_vis.h): B reaches into the eye region C, and C's
+    // scene lies inside B's. Both are known from their first load (C, in the current mask, loads first).
+    fw_.colocated.reset();
+    if (world_cache_ && g_region_mode != RegionMode::Off && fw_.eye_regions.any()) {
+        std::array<const ::far_world::BlockInfo*, ::far_world::kMaxBlocks> by_id{};
+        for (const ::far_world::BlockInfo& b : world_cache_->blocks())
+            if (b.id >= 0 && b.id < ::far_world::kMaxBlocks)
+                by_id[static_cast<std::size_t>(b.id)] = &b;
+        for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
+            if (!b.has_scene_bounds || b.id < 0 || b.id >= ::far_world::kMaxBlocks ||
+                fw_.current_mask.test(static_cast<std::size_t>(b.id)))
+                continue;
+            const std::bitset<168> candidates = b.scene_foreign & fw_.eye_regions;
+            if (candidates.none())
+                continue;
+            for (std::size_t c = 0; c < candidates.size(); ++c) {
+                if (!candidates.test(c) || by_id[c] == nullptr || !by_id[c]->has_scene_bounds)
+                    continue;
+                if (::far_world::colocated(b.scene_bounds, b.scene_foreign, static_cast<int>(c), by_id[c]->scene_bounds)) {
+                    fw_.colocated.set(static_cast<std::size_t>(b.id));
+                    break;
+                }
+            }
+        }
+    }
 }
 
 void RwDriver::far_world_mask_overrides(const s32* overrides, u32 count) {
@@ -365,6 +408,8 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             !fw_.current_mask.test(id))
             continue;
         // V3: a block BlockChange forces out of the mask the guest draws by is out for the host too.
+        if (g_skip_blocks.test(id) || (g_skip_layers & (1u << layer)) != 0u)
+            continue;
         if (fw_.forced_out.test(id) && g_region_mode != RegionMode::Off) {
             ++fw_.forced_out_blocks;
             continue;
@@ -409,14 +454,28 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         // V1 / V2: the eye region (the current mask) withholds the triangles of this block that lie in the region of
         // a block it is never shown with (far_world/region_vis.h). A block of the current mask itself (drawn here only
         // while the guest has not loaded it) is shown whole, as the original shows it.
-        const bool region_applies = g_region_mode != RegionMode::Off && rl.region_groups.size() > 1u &&
-                                    !fw_.current_mask.test(static_cast<std::size_t>(b.id));
+        const bool outside_mask = !fw_.current_mask.test(static_cast<std::size_t>(b.id));
+        const bool region_applies = g_region_mode != RegionMode::Off && outside_mask;
+        // V5: a block co-located with the eye region does not exist from here (the whole layer is withheld).
+        const bool colocated = region_applies && fw_.colocated.test(static_cast<std::size_t>(b.id));
+        if (colocated) {
+            ++fw_.colocated_hidden;
+            if (g_region_mode != RegionMode::Show)
+                continue;
+        }
         for (std::size_t j = 0; j < rl.materials.size(); ++j) {
             const ::far_world::DrawMaterial& dm = rl.materials[j];
-            bool withheld = false;
+            bool withheld = colocated;
             if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
                 ::far_world::region_hides(rl.region_groups[dm.region_group], fw_.eye_regions)) {
                 ++fw_.region_hidden;
+                if (g_region_mode != RegionMode::Show)
+                    continue;
+                withheld = true;
+            }
+            // V6: glare standing in no region is the light of its own block's region only.
+            if (region_applies && (dm.placeless || b.light_only)) {
+                ++fw_.placeless_hidden;
                 if (g_region_mode != RegionMode::Show)
                     continue;
                 withheld = true;
@@ -519,7 +578,8 @@ void RwDriver::far_world_frame(Cpu& c) {
             }
     }
     world_cache_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
-    world_cache_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks);
+    world_cache_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks, fw_.colocated_hidden,
+                                    fw_.placeless_hidden);
     world_cache_->update(input);
     {
         std::lock_guard<std::mutex> lock(fw_text_mutex_);
@@ -528,6 +588,7 @@ void RwDriver::far_world_frame(Cpu& c) {
     fw_.cameras.clear();
     fw_.blocks = fw_.draws = fw_.misses = 0u;
     fw_.region_hidden = fw_.forced_out_blocks = 0u;
+    fw_.colocated_hidden = fw_.placeless_hidden = 0u;
     fw_.masks_read = false;
     fw_.last_layer = 99;
     fw_.pending = 0u;
@@ -557,7 +618,8 @@ std::string RwDriver::far_world_report() const {
                   "%.1f ms; draws %llu, misses %llu; textures %llu (names not found %llu); peak resident %.2f MiB; "
                   "collision %s, %zu triangles, %.2f MiB (game-thread wait %.1f ms); layer hooks %llu, layers drawn "
                   "%llu, deferred %llu\n[far-world] region rule: resident foreign triangles %llu, submesh draws "
-                  "withheld %llu, force-out block draws withheld %llu\n",
+                  "withheld %llu, force-out block draws withheld %llu, co-located block-layer draws withheld %llu, "
+                  "placeless glare draws withheld %llu\n",
                   world_cache_->summary().c_str(), static_cast<unsigned long long>(t.stages),
                   static_cast<unsigned long long>(t.loads_done), static_cast<unsigned long long>(t.load_failures),
                   static_cast<unsigned long long>(t.evictions), t.load_ms_total,
@@ -569,7 +631,9 @@ std::string RwDriver::far_world_report() const {
                   static_cast<unsigned long long>(fw_.layers_drawn), static_cast<unsigned long long>(fw_.deferred),
                   static_cast<unsigned long long>(t.foreign_triangles),
                   static_cast<unsigned long long>(t.region_hidden_total),
-                  static_cast<unsigned long long>(t.forced_out_total));
+                  static_cast<unsigned long long>(t.forced_out_total),
+                  static_cast<unsigned long long>(t.colocated_hidden_total),
+                  static_cast<unsigned long long>(t.placeless_hidden_total));
     return line;
 }
 

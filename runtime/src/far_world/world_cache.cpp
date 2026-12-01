@@ -95,7 +95,7 @@ void grow(float lo[3], float hi[3], const std::vector<float>& positions) {
 // Every atomic sector of a world in one mesh: vertex streams appended (a stream a sector lacks is filled with the
 // value a missing stream draws as), indices grouped by foreign set and material so each pair is one submesh (with no
 // region map, or no foreign triangle, one submesh per material in material order, as before the region rule).
-std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, const RegionMap* regions) {
+std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, const RegionMap* regions, bool glare) {
     auto out = std::make_unique<LayerGeometry>();
     out->world_format = world.format;
     bool colours = false, uv0 = false, uv1 = false, normals = false;
@@ -109,7 +109,8 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     }
     assets::MeshData& m = out->mesh;
     RegionGroups groups;
-    std::map<std::pair<std::uint16_t, std::uint32_t>, std::vector<std::uint32_t>> by_group_material;
+    // {foreign set, placeless, material}: placeless sorts after the placed triangles of the same set.
+    std::map<std::tuple<std::uint16_t, bool, std::uint32_t>, std::vector<std::uint32_t>> by_group_material;
     for (assets::WorldSector& s : world.sectors) {
         assets::MeshData& sm = s.mesh;
         if (sm.vertex_count == 0u || sm.indices.empty())
@@ -166,6 +167,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                 const std::uint32_t t[3] = {sm.indices[sub.first_index + i], sm.indices[sub.first_index + i + 1u],
                                             sm.indices[sub.first_index + i + 2u]};
                 std::uint16_t group = 0;
+                bool placeless = false;
                 if (regions != nullptr && t[0] < nv && t[1] < nv && t[2] < nv) {
                     float centroid[3];
                     for (int k = 0; k < 3; ++k)
@@ -176,8 +178,12 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                     group = groups.intern(foreign_regions(*regions, block, centroid));
                     if (group != 0)
                         ++out->foreign_triangles;
+                    if (glare && far_world::placeless(*regions, centroid)) {
+                        placeless = true;
+                        ++out->placeless_triangles;
+                    }
                 }
-                std::vector<std::uint32_t>& list = by_group_material[{group, sub.material}];
+                std::vector<std::uint32_t>& list = by_group_material[{group, placeless, sub.material}];
                 for (const std::uint32_t v : t)
                     list.push_back(base + v);
             }
@@ -186,7 +192,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     }
     out->region_groups = groups.sets();
     for (auto& [key, list] : by_group_material) {
-        const std::uint32_t material = key.second;
+        const std::uint32_t material = std::get<2>(key);
         if (list.empty())
             continue;
         assets::MeshData::Submesh sub;
@@ -204,7 +210,8 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
             sm.filter_address = r.texture.filter_address;
             sm.ka = r.ambient;
         }
-        sm.region_group = key.first;
+        sm.region_group = std::get<0>(key);
+        sm.placeless = std::get<1>(key);
         out->materials.push_back(std::move(sm));
     }
     if (m.vertex_count == 0u || m.indices.empty())
@@ -343,7 +350,8 @@ bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry*
             out->error += (out->error.empty() ? "" : "; ") + member->name + ": " + error;
             continue;
         }
-        out->layers[static_cast<std::size_t>(layer)] = merge_world(world, block, regions);
+        out->layers[static_cast<std::size_t>(layer)] =
+            merge_world(world, block, regions, layer == kLayerG || layer == kLayerG + 1);
     }
     return true;
 }
@@ -709,6 +717,19 @@ void WorldCache::integrate_geometry(Result& result) {
     bool any = false;
     std::size_t bytes = 0;
     block->foreign_triangles = 0;
+    block->scene_foreign.reset();
+    block->has_scene_bounds = false;
+    block->light_only = false;
+    {
+        bool any = false, other = false;
+        for (int layer = 0; layer < kLayerCount; ++layer) {
+            if (!g.layers[static_cast<std::size_t>(layer)])
+                continue;
+            any = true;
+            other = other || (layer != kLayerG && layer != kLayerG + 1);
+        }
+        block->light_only = any && !other;
+    }
     // The layer classes are decided once per stage, at the block's first load (the worker classified the geometry
     // against the block's BDT boxes; a reload of the same disc data gives the same answer and is not taken).
     if (!block->classified) {
@@ -755,8 +776,27 @@ void WorldCache::integrate_geometry(Result& result) {
             rl.materials.push_back(dm);
         }
         rl.region_groups = std::move(lg->region_groups);
-        for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j)
+        for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j) {
             rl.materials[j].region_group = lg->materials[j].region_group;
+            rl.materials[j].placeless = lg->materials[j].placeless;
+        }
+        // V5: the block's scene geometry (not its region backdrops) - its foreign sets, and its bounds without glare.
+        const LayerClass lc = block->layer_class[static_cast<std::size_t>(layer)];
+        if (lc == LayerClass::Scene || lc == LayerClass::LocalDetail) {
+            for (std::size_t gi = 1; gi < rl.region_groups.size(); ++gi)
+                block->scene_foreign |= rl.region_groups[gi];
+            if (layer != kLayerG && layer != kLayerG + 1) {
+                if (!block->has_scene_bounds) {
+                    block->scene_bounds = Box{{lg->lo[0], lg->lo[1], lg->lo[2]}, {lg->hi[0], lg->hi[1], lg->hi[2]}};
+                    block->has_scene_bounds = true;
+                } else {
+                    for (int k = 0; k < 3; ++k) {
+                        block->scene_bounds.lo[k] = std::min(block->scene_bounds.lo[k], lg->lo[k]);
+                        block->scene_bounds.hi[k] = std::max(block->scene_bounds.hi[k], lg->hi[k]);
+                    }
+                }
+            }
+        }
         block->foreign_triangles += lg->foreign_triangles;
         rl.bytes = mesh_bytes(lg->mesh);
         rl.mesh = sink_.mesh ? sink_.mesh(std::move(lg->mesh)) : 0u;
@@ -1011,7 +1051,10 @@ void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std
     telemetry_.misses_total += misses;
 }
 
-void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out) noexcept {
+void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated,
+                                   std::uint64_t placeless) noexcept {
+    telemetry_.colocated_hidden_total += colocated;
+    telemetry_.placeless_hidden_total += placeless;
     telemetry_.region_hidden_frame = hidden;
     telemetry_.region_hidden_total += hidden;
     telemetry_.forced_out_frame = forced_out;
