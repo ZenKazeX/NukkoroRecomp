@@ -50,14 +50,14 @@ reverse-engineering record `H:\ShadowTheHedgehogDiskGC_Extract\distance-streamin
 Design and evidence: `ACTIVATION.md` (it names the five layers - rendering visibility, entity initialisation,
 spatial placement, collision activation, gameplay activation - and the rule each follows).
 
-- The original game decides every original object's life alone (range, pass, order, constructor, destructor,
-  colliders, update). Far World changes none of it.
-- Beside it, an entry of a far class has a **far life** while the camera is within its far range and the original
-  does not have the object: the real object of its class, built by its own constructor from its entry, drawn, but
-  inert - in the far arena (a guest-addressable region outside the game's heap, with its own stack), not in the task
-  tree, not bound to its slot, with no collider, no layout-state write, no sound, no kept random draw.
-- `orig_seen` (TrySpawn admits the entry): the far life is destroyed and the original object is built exactly as
-  without Far World. `orig_out` (the original object released its slot): the far life is built again at once.
+- An entry of a far class has **one real object for one continuous lifetime**: built by its own constructor from its
+  entry when the camera first comes within the far range, in the far arena; **inactive** (not in the task tree, not
+  bound to its slot, no collider, no layout-state write, no sound) while the original game would not have the object.
+- `orig_seen` (TrySpawn admits the entry): the object is **activated** in place of the factory's create - task linked,
+  slot bound, the constructor's collider registrations and layout writes made in order - and is the original game's
+  object from then on. The original range leave: it is **deactivated** in place of its destructor (colliders removed,
+  update-made members released, its state put back as constructed, slot released, task unlinked) and stays.
+- Gameplay ON = OFF is measured by the replay checkpoints (ACTIVATION.md 5); the allocation history differs (accepted).
 - Never far: (c) enemies and the objects coupled to them, (d) local effect volumes, every class not re-checked
   (`enemy_split_classes.tsv`), and ART GADGET entries with a link id.
 - Replaces the proxy path (`scaffold/rw_driver/far_objects.*`, stand-ins the user rejected) and the step-14 far spawn

@@ -9,25 +9,27 @@ collision, physics, damage, mission counters, scoring, scripted events and progr
 Owner of the entries below: W-B (entities and randomness, branch `rewrite/far-world-entities`). Other work packages add
 their own sections.
 
-## Activation: inert far lives (ACTIVATION.md, 2026-12-01; replaces the W-B entity and randomness rows)
+## Activation: one persistent entity per entry (ACTIVATION.md, 2026-12-01; replaces the W-B entity and randomness rows)
 
-Since the activation redesign the original game's objects live exactly as without Far World: their spawn, leave,
-constructor, destructor, colliders, update, sounds, randomness, persistent writes and heap addresses are the
-original's (measured: ACTIVATION.md section 5). What Far World adds is drawn, not played.
+A far-class entry has one real object for a continuous lifetime: built far (inactive), activated at `orig_seen` in
+place of the factory's create, deactivated at the original range leave in place of the destructor (ACTIVATION.md
+section 2). While active it is the original game's object; gameplay is measured equal to Far World off (ACTIVATION.md
+section 5). Allocation history and addresses are not the original's (accepted by the user, 2026-12-01).
 
 | # | Deviation | Reason | Where |
 |---|---|---|---|
-| A1 | A layout entry of a far class - (a) ART WORK, ART WORK ZONE; (b) ART GADGET, ART GADGET ZONE (not an entry with a link id), STICK, JUMP_BOARD, DASHPANEL, SAVEPOINT - has a far life while the camera is within 8x its authored range (until 8.8x + 50) and the original game does not have its object: a real object of its class, built by its own constructor from its entry, drawn, and inert (no task-tree link, slot binding, collider, layout-state write, sound, random draw kept, or game-heap allocation) | Real far objects, no stand-ins (user's requirement); inert so that gameplay equals the original | `far_world/entity_range.cpp`, `far_world/far_arena.*`, `gekko/far_life_hook.h` |
-| A2 | A far life's model is in its layer's object world (presentation lists) and holds references on the stage's model resources while it exists; both are undone when it ends, and every far life ends before a layout reset or Scene teardown | Drawing the real object needs its clump in the world | idem |
-| A3 | The far arena (guest 0xA0000000, 128 MiB reserved) is mapped with Far World on | Far lives' memory outside the game's heap | `far_world/far_arena.cpp` |
+| A1 | A layout entry of a far class - (a) ART WORK, ART WORK ZONE; (b) ART GADGET, ART GADGET ZONE (not an entry with a link id), STICK, JUMP_BOARD, DASHPANEL, SAVEPOINT - has its object while the camera is within 8x its authored range (until 8.8x + 50) and the original game would not have it: the same real object the original game then plays with, built once by its own constructor from its entry, drawn, and inactive (no task-tree link, slot binding, collider, layout-state write, sound, random draw kept) | Real far objects with one lifetime, no stand-ins or replacements (user's requirements); inactive so that gameplay equals the original | `far_world/entity_range.cpp`, `far_world/far_arena.*`, `gekko/far_life_hook.h` |
+| A2 | The inactive object's model is in its layer's object world and holds references on the stage's model resources; it registers its model's UV animations at its construction | Drawing the real object needs its clump in the world; a far UV animation runs | idem |
+| A3 | The far arena (guest 0xA0000000, 128 MiB reserved) is mapped with Far World on; an object built far lives there, also while active | Far objects' memory outside the game's 24 MB heap | `far_world/far_arena.cpp` |
+| A4 | At `orig_seen` nothing is constructed: the object is activated (task linked, slot bound, its constructor's collider registrations and layout writes made); at the original range leave nothing is destroyed: it is deactivated (colliders removed, update-made members released as its destructor releases them, its own state put back as its constructor left it, slot released, task unlinked). The game heap's allocation history differs from the original's | One lifetime (user, 2026-12-01) | idem |
+| A5 | ART GADGET: no fade-in at the activation (the constructor that starts it ran far, without it) and no fade-out alpha before a deactivation (the fade's timing runs, its alpha is not applied) | The object is there all the time; the fade is presentation only (ACTIVATION.md 2, "Deliberate deviations") | idem |
 | B9 | The far-object proxies (`--draw-distance`, `scaffold/rw_driver/far_objects.*`) are never drawn | They are stand-ins, which the user rejected; the real far objects replace them | `LiftedRender::set_draw_distance` |
 
-Retired by the activation redesign: B1 (the far range spawned the ORIGINAL object: now a far life, A1), B2 (one object
-across several original lives: the original object lives and leaves by the original rule), B6 (the ART GADGET fade
-started at alpha 1: the original fades in as in the original; a far life has no fade), B7 (far collision: a far life
-has none), B8 (the 256 MiB heap: far lives live in the far arena), B10 / B11 / B12 (randomness isolation and the
-resulting phase difference: a far life keeps no draw and creates no effect), B13 (sound hold: a far life registers no
-emitter and is never kept past the original's release). The earlier rows are in the git history of this file.
+Retired: B1 (the far range spawned the original object), B2 (one object across several original lives, gameplay from
+the far spawn: now the object is active only while the original game would have it), B6 (the ART GADGET fade started at
+alpha 1: now A5), B7 (far collision), B8 (the 256 MiB heap), B10 / B11 / B12 (randomness isolation), B13 (sound hold),
+and the two-lives design of commit 9b47387 (a far life destroyed at `orig_seen` and rebuilt at the release). The
+earlier rows are in the git history of this file.
 
 ## W-E: the cut-off edge (WE_NOTES.md)
 

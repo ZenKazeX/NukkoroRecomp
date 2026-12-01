@@ -326,6 +326,15 @@ private:
 };
 HeapLog g_heap_log;
 bool g_malloc_passthrough = false;
+// SHADOW_HEAP_FILL=<byte> (measuring, Far World on and off): every allocation the game makes from its heap (MSL malloc,
+// the OS heap) is filled with this byte when it is handed out (-1: left with its stale bytes). Two runs whose allocation
+// histories differ then read the same contents from memory they did not write.
+int g_heap_fill = -1;
+void fill_block(Cpu& c, u32 pointer, u32 size) {
+    if (g_heap_fill < 0 || pointer == 0u || size == 0u || size > (64u << 20)) return;
+    std::vector<u8> bytes(size, static_cast<u8>(g_heap_fill));
+    c.guest_memory().write_block(pointer, bytes.data(), bytes.size());
+}
 
 // MSL malloc / free, hooked once for both users: a far life's allocations come from the far arena (Far World on), and
 // the heap log records the game's own (SHADOW_HEAP_LOG). Returns the hooked addresses.
@@ -335,7 +344,7 @@ std::vector<u32> install_malloc_hooks(Cpu& cpu) {
             c.gpr[3] = arena().alloc(c.gpr[3]);
             return true;
         }
-        if (!g_heap_log.on() || g_malloc_passthrough) {
+        if ((!g_heap_log.on() && g_heap_fill < 0) || g_malloc_passthrough) {
             g_malloc_passthrough = false;
             return false;
         }
@@ -344,7 +353,10 @@ std::vector<u32> install_malloc_hooks(Cpu& cpu) {
         g_malloc_passthrough = true;
         const bool ran = guest_call(c, kMalloc, kMallocLink, {size}, result);
         g_malloc_passthrough = false;
-        if (ran) g_heap_log.record(c, 'M', size, result);
+        if (ran) {
+            g_heap_log.record(c, 'M', size, result);
+            fill_block(c, result, size);
+        }
         return true;
     }, "far world: malloc (a far life's from the far arena; the heap log)");
     cpu.install_hle(kFree, [](Cpu& c) {
@@ -1474,16 +1486,19 @@ void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set) {
     far_life_hook::recording = false;
     const char* heap_log = std::getenv("SHADOW_HEAP_LOG");
     const bool log = heap_log != nullptr && heap_log[0] != '\0';
-    if (!enabled() && !log) return;
+    if (const char* f = std::getenv("SHADOW_HEAP_FILL"); f != nullptr && f[0] != '\0')
+        g_heap_fill = static_cast<int>(std::strtol(f, nullptr, 0) & 0xFF);
+    if (!enabled() && !log && g_heap_fill < 0) return;
     // The function-local statics at_exit uses are made first, so they are destroyed after it runs.
     (void)EntityRange::instance();
     (void)arena();
     std::atexit(at_exit);
-    if (log) {
+    if (log || g_heap_fill >= 0) {
         const char* full = std::getenv("SHADOW_HEAP_LOG_FULL");
-        g_heap_log.open(heap_log, full != nullptr && full[0] == '1');
+        if (log) g_heap_log.open(heap_log, full != nullptr && full[0] == '1');
         far_life_hook::heap_observer = [](Cpu& c, char kind, u32 size, u32 pointer) {
             g_heap_log.record(c, kind, size, pointer);
+            if (kind == 'O') fill_block(c, pointer, size);
         };
     }
     const std::vector<u32> malloc_hooks = install_malloc_hooks(cpu);
