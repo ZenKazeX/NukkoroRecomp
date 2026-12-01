@@ -45,36 +45,28 @@ reverse-engineering record `H:\ShadowTheHedgehogDiskGC_Extract\distance-streamin
 - **Collision:** far entities need ground. The cache exposes its blocks to collision queries issued by **far
   entities and Far-World-added queries only**; original queries see the original block set (decision 4, default).
 
-### 2.2 World residency vs gameplay activation - `runtime/src/far_world/entity_range.*` (revised 2026-11-30)
+### 2.2 Entities: inert far lives - `runtime/src/far_world/entity_range.*`, `far_arena.*` (revised 2026-12-01)
 
-The user's split (2026-11-30, `ENEMY_SPLIT.md`): what loads and renders far is the **world**; **enemies and
-everything that spawns, carries or triggers them** spawn and activate exactly as the original game does. The two
-halves are separate components with one-way interfaces:
+Design and evidence: `ACTIVATION.md` (it names the five layers - rendering visibility, entity initialisation,
+spatial placement, collision activation, gameplay activation - and the rule each follows).
 
-| Layer | Owner | Decides | Reads | Never reads |
-|---|---|---|---|---|
-| World residency: landscape geometry | `world_cache.*`, landstream | which blocks are resident host-side, by camera priority and budget | the stage's BDT and archives, the camera | entity ranges, the layout, any entity state |
-| World residency: landscape collision | `world_collision.*` | which blocks' collision answers the queries Far World adds | the world cache | entity ranges (no entity asks it since the enemy split) |
-| World residency: far layout objects | `entity_range.cpp` (`far_class`, `spawn_test` / `leave_test`) | spawn of the (a) / (b) classes at 8x their authored range, leave at that + 10 % + 50 | the layout entry, the eye | - |
-| Gameplay activation | the original game (layout pass 0x800CAC08 / 0x800CAA2C, TrySpawn 0x800CA8D8, the range owner) | spawn, leave, registry, lock-on, AI, weapons, mission counters of every (c) / (d) / other class | the original range | anything Far World computes |
+- The original game decides every original object's life alone (range, pass, order, constructor, destructor,
+  colliders, update). Far World changes none of it.
+- Beside it, an entry of a far class has a **far life** while the camera is within its far range and the original
+  does not have the object: the real object of its class, built by its own constructor from its entry, drawn, but
+  inert - in the far arena (a guest-addressable region outside the game's heap, with its own stack), not in the task
+  tree, not bound to its slot, with no collider, no layout-state write, no sound, no kept random draw.
+- `orig_seen` (TrySpawn admits the entry): the far life is destroyed and the original object is built exactly as
+  without Far World. `orig_out` (the original object released its slot): the far life is built again at once.
+- Never far: (c) enemies and the objects coupled to them, (d) local effect volumes, every class not re-checked
+  (`enemy_split_classes.tsv`), and ART GADGET entries with a link id.
+- Replaces the proxy path (`scaffold/rw_driver/far_objects.*`, stand-ins the user rejected) and the step-14 far spawn
+  of the original object (whose colliders, callbacks, updates and persistent writes ran from the far spawn).
 
-- `orig_seen` remains only as the book-keeping of a far object: the first pass in which the original would have
-  spawned it ends its sound hold (B13); nothing else is held or handed over.
-- Replaces the proxy path (`scaffold/rw_driver/far_objects.*`, stand-ins the user rejected).
-- **Retired (2026-11-30):** the enemy far life and every hold around it - registry id, lock-on / damage hand-over,
-  search-cylinder hold, start-up capture, enemy alpha, enemy grounding (`WB_NOTES.md`, `ENEMY_SPLIT.md` "Removed").
-  Their leak (an enemy kept alive and active beyond the original leave radius, firing at a far player) is the reason.
-- **Never extended:** (c) enemies and the objects coupled to them, (d) local effect volumes, and every class whose far
-  life is not proven gameplay-neutral (`docs/far-world/enemy_split_classes.tsv`, all 286 factory rows).
-- **No fade-in:** the ART GADGET holder fade starts at full for far-spawned objects.
+### 2.3 Randomness - retired
 
-### 2.3 Randomness isolation - `runtime/src/far_world/rng_isolation.*`
-
-- The game's MT19937 (0x805E1894) is reached through four wrappers (0x8040FAE0, 0x8040FCD0, 0x8040FD48, 0x8040FEE0).
-- Feature ON: draws made by a far entity (before `orig_seen`), by effects (vtable +0x20 -> 0x80028754 -> 0x8040FEE0,
-  RE 02 finding) and by the enemy damage shake / RainEffect go to **keyed counter-based streams** (key: stage, slot,
-  respawn count, phase FAR/NEAR, draw counter). The global MT keeps player and system draws, so far content cannot
-  shift the player's randomness. Deterministic across runs.
+The keyed random streams (`rng_isolation.*`, B10 / B11) are gone: a far life runs no update and creates no effect,
+and the generator is restored after every far-life run, so every draw in the game is the original's.
 
 ### 2.4 Render distance, depth, culling - `runtime/src/far_world/far_render.*` + `lift/render`
 
@@ -97,8 +89,9 @@ halves are separate components with one-way interfaces:
 
 - All Far World data in native pools (outside the 24 MiB / window heap), each pool with a budget and LRU+priority
   eviction. Guest heap layout stays the original's for original content.
-- If a far entity needs guest-side memory (its object lives in the guest), the heap is extended for Far World ON
-  only (the existing `extend_legacy_heap` path), and the extension is recorded as a deviation.
+- Far lives need guest-side memory (their objects are guest objects): the far arena (`far_arena.*`, guest
+  0xA0000000) holds them, so the game's heap stays the console's and every original allocation keeps its address
+  (measured, ACTIVATION.md section 5).
 
 ## 3. Validation (no change to existing expectations)
 
@@ -114,7 +107,7 @@ halves are separate components with one-way interfaces:
 | WP | Branch | Owns |
 |---|---|---|
 | W-A world cache + memory budget + LOD data | `rewrite/far-world-cache` | 2.1, 2.6, offline LOD tool |
-| W-B entities + RNG isolation | `rewrite/far-world-entities` | 2.2, 2.3, removal of the proxy path |
+| W-B entities (since 2026-12-01: activation, `rewrite/ds-activation`) | `rewrite/far-world-entities` | 2.2, removal of the proxy path |
 | W-C render distance + haze | `rewrite/far-world-render` | 2.4 (renderer side), 2.5 |
 | W-D integration + gates | this branch | merge, settings, gates, DEVIATIONS.md |
 

@@ -1036,7 +1036,7 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_set_manager.cpp
     runtime/src/setobj/set_objects.cpp
     runtime/src/far_world/entity_range.cpp
-    runtime/src/far_world/rng_isolation.cpp
+    runtime/src/far_world/far_arena.cpp
     runtime/src/gekko/native_attached_effects.cpp
     runtime/src/gekko/native_shoe_jets.cpp
     runtime/src/gekko/native_gx_state.cpp
@@ -3232,25 +3232,18 @@ if(SHADOW_BUILD_TESTS)
             add_test(NAME setobj_contract_tests COMMAND setobj_contract_tests "${SHADOW_RECOMP_DOL}")
         endif()
         set_tests_properties(setobj_contract_tests PROPERTIES TIMEOUT 3600 LABELS "reference;native-contract")
-        # ds-enemy-split: enemies keep the original spawn and activation, world residency loads far (far_world/entity_range,
-        # docs/far-world/ENEMY_SPLIT.md). Replaces far_world_start_rule_tests (rule R3: enemies have no far life any more).
-        add_executable(far_world_enemy_rule_tests runtime/tests/far_world_enemy_rule_tests.cpp)
-        target_link_libraries(far_world_enemy_rule_tests PRIVATE shadow_lift shadow_runtime_reference)
+        # ds-activation: far lives are real objects, visible but inert until orig_seen, and the original objects live
+        # exactly as without Far World (docs/far-world/ACTIVATION.md). Replaces far_world_enemy_rule_tests (its
+        # classification checks are kept here) and far_world_sound_tests (the sound hold B13 is gone: a far life never
+        # runs an update, so it registers no emitter and makes no request).
+        add_executable(far_world_activation_tests runtime/tests/far_world_activation_tests.cpp)
+        target_link_libraries(far_world_activation_tests PRIVATE shadow_lift shadow_runtime_reference)
         if(MSVC)
-            target_compile_options(far_world_enemy_rule_tests PRIVATE /W4 /permissive-)
-            set_property(TARGET far_world_enemy_rule_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+            target_compile_options(far_world_activation_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_activation_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         endif()
-        add_test(NAME far_world_enemy_rule_tests COMMAND far_world_enemy_rule_tests)
-        set_tests_properties(far_world_enemy_rule_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
-        # ds-fix-sound: a far entity makes no sound-effect request before orig_seen (docs/distance-streaming/sound-fix).
-        add_executable(far_world_sound_tests runtime/tests/far_world_sound_tests.cpp)
-        target_link_libraries(far_world_sound_tests PRIVATE shadow_lift shadow_runtime_reference)
-        if(MSVC)
-            target_compile_options(far_world_sound_tests PRIVATE /W4 /permissive-)
-            set_property(TARGET far_world_sound_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        endif()
-        add_test(NAME far_world_sound_tests COMMAND far_world_sound_tests)
-        set_tests_properties(far_world_sound_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
+        add_test(NAME far_world_activation_tests COMMAND far_world_activation_tests)
+        set_tests_properties(far_world_activation_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
         # s1/target
         add_executable(s1_target2_contract_tests runtime/tests/s1_target2_contract_tests.cpp)
         target_link_libraries(s1_target2_contract_tests PRIVATE shadow_lift shadow_runtime_reference)

@@ -64,7 +64,8 @@ public:
     void set_object_range(NativeObjectRange* range) noexcept { range_ = range; }
     NativeObjectRange* object_range() const noexcept { return range_; }
 
-    // Far World: the extended range. Unset (always with Far World off) the passes are the original's.
+    // Far World: the extended range (pass_starting / extended_pass around every pass). Unset (always with Far World off)
+    // the passes are the original's.
     void set_extended_range(setobj::ExtendedRange* policy) noexcept { extended_ = policy; }
     setobj::ExtendedRange* extended_range() const noexcept { return extended_; }
 
@@ -74,7 +75,7 @@ public:
         u64 restores = 0;        // 0x40 / 0x800000 restores
         u64 arms = 0;            // 0x40 armed by the 0x10000 rule
         u64 gate_closed = 0;     // SpawnGate calls that ran no pass
-        u64 orig_seen = 0;       // extended lives that reached their original spawn moment
+        u64 far_life_writes_suppressed = 0;  // layout-state writes a far life's constructor / destructor asked for
     };
     const Stats& stats() const noexcept { return stats_; }
 

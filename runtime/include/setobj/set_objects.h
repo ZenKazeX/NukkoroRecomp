@@ -241,40 +241,17 @@ private:
 };
 
 // ---- the extended range (Far World): the interface the native layout pass offers ---------------------------------
-// The original rules stay the original's (spawn test, leave test, respawn arming, link release near, the pending gate).
-// A policy adds a second, render-only existence decision and is told the ORIGINAL moments:
-//  - orig_seen: the first layout pass in which the original TrySpawn of the entry would have spawned it. The native
-//    pass reports it at the entry's own slot position inside the pass (rule G3 of r2-02: after the creates of slots < i,
-//    before those of slots > i), so a policy that replays held registrations there keeps the original order.
-//  - orig_out: the original leave test (0x800C9D54's arithmetic), available to the policy at any time.
-// With no policy installed the pass is the original, bit for bit.
-struct SlotView {
-    u32 slot = 0;        // the slot's guest address
-    u32 entry = 0;       // its entry's guest address
-    u32 index = 0;       // slot index 0..0x7FF
-    u32 flags = 0;       // entry flags at the moment of the call
-};
-
+// The original rules stay the original's (spawn test, leave test, respawn arming, link release near, the pending gate)
+// and decide every original object's life alone. A policy keeps a second existence of its own beside the pass - Far
+// World's inert far lives (docs/far-world/ACTIVATION.md), which are never bound to a slot - and is told when each pass
+// starts and ends. With no policy installed the pass is the original, bit for bit.
 class ExtendedRange {
 public:
     virtual ~ExtendedRange() = default;
-    // True when the policy owns this live slot's life (it began beyond the original range) and the life has not yet
-    // reached orig_seen. Asked only for live slots, in slot order.
-    virtual bool holds_extended_life(const SlotView& slot) = 0;
-    // The original TrySpawn would have spawned this entry in this pass (enabled, not held, a class, InRange on eye 0,
-    // or eye 0 / eye 1 with two viewports). Called at the slot's position inside the pass.
-    virtual void orig_seen(const SlotView& slot) = 0;
-    // Called once after the original pass of the frame (never interleaved with original creates): the render-only
-    // spawns of the extended range.
-    virtual void extended_pass(u32 manager, std::span<const u32> eyes) = 0;
-    // Pending resource requests that extended-only lives issued (the spawn gate subtracts them, so a far constructor
-    // cannot freeze the original spawning; REWRITE SPEC area 01 (d) 4). 0 when the policy issues none.
-    virtual u32 extended_pending() = 0;
     // Called at the start of every pass call (before its table check), with the eyes the pass measures against.
-    virtual void pass_starting(u32 manager, std::span<const u32> eyes) {
-        (void)manager;
-        (void)eyes;
-    }
+    virtual void pass_starting(u32 manager, std::span<const u32> eyes) = 0;
+    // Called once after the original pass (never interleaved with original creates).
+    virtual void extended_pass(u32 manager, std::span<const u32> eyes) = 0;
 };
 
 }  // namespace setobj

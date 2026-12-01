@@ -2082,13 +2082,10 @@ int run(Options options) {
 
     gekko::System system;
     if (options.far_world) {
-        // Far World (far_world/far_world.h): set before System::start installs its hooks. Far entities live longer
-        // than the original's, so the game gets the larger heap the mods use (docs/far-world/DEVIATIONS.md).
+        // Far World (far_world/far_world.h): set before System::start installs its hooks. The game's heap stays the
+        // console's: far lives live in the far arena, outside it (docs/far-world/ACTIVATION.md "Heap").
         gekko::far_world::g_enabled = true;
-        if (system.guest_memory().extend_legacy_heap(gekko::GuestMemory::kLegacyHeapMaxEnd))
-            std::cout << "Far World: on (game memory 256 MiB)\n";
-        else
-            std::cerr << "Far World: on; warning: the game memory could not be extended\n";
+        std::cout << "Far World: on\n";
     }
     gekko::codes::GuestCodeMemory code_memory(system.guest_memory());
     gekko::codes::Engine code_engine(code_memory);
@@ -3874,6 +3871,22 @@ int run(Options options) {
             }
         }
         if (!input_tape.playing()) return;
+        // SHADOW_CHECK_LOG=<file> (measurement): the replay checkpoint of the playing tape every check interval, one
+        // line each ("tick groups"), for comparing two runs of a tape that carries no checkpoints of its own (the
+        // gate tapes; Far World on against off, docs/far-world/ACTIVATION.md).
+        static std::FILE* check_log = [] {
+            const char* path = std::getenv("SHADOW_CHECK_LOG");
+            return path != nullptr && path[0] != '\0' ? std::fopen(path, "wb") : nullptr;
+        }();
+        static gekko::u64 next_check_log = 0;
+        if (check_log != nullptr && tape_check_ticks != 0u && tick >= next_check_log) {
+            if (next_check_log != 0u) {
+                std::fprintf(check_log, "%llu %s\n", static_cast<unsigned long long>(tick - input_tape.start_tick()),
+                             checkpoint().c_str());
+                std::fflush(check_log);
+            }
+            next_check_log = tick + tape_check_ticks;
+        }
 #if defined(SHADOW_RENDER_LIFTED)
         for (const gekko::InputTape::Setting& s : input_tape.settings_at(tick))
             if (s.key == "draw_distance") lifted_render.set_draw_distance(std::stof(s.value));

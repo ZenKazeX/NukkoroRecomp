@@ -59,18 +59,15 @@ public:
     };
     void set_listener(Listener* listener) noexcept { listener_ = listener; }
 
-    // Far World (docs/far-world/ARCHITECTURE.md 2.2): the seam through which the far entity range takes part in the
-    // spawn and leave decisions. Unset (the default, and always with Far World off) the four functions above are the
-    // original's, unchanged.
+    // Far World (docs/far-world/ACTIVATION.md): told of every spawn the ORIGINAL range admits, before the factory
+    // creates the object - the moment (orig_seen) at which the entity range ends the entry's inert far life, so the
+    // original object is built exactly as without Far World. It never changes an answer: every spawn and leave
+    // decision is the original's. Unset (the default, and always with Far World off) nothing is called.
     class FarPolicy {
     public:
         virtual ~FarPolicy() = default;
-        // The spawn test of 0x800CA8D8 (manager, slot, entry, point): `within` is the original answer (flag 0x80800
-        // included). Returns the answer the spawn uses.
-        virtual bool spawn_test(Cpu& c, u32 manager, u32 slot, u32 entry, u32 point, bool within) = 0;
-        // A leave test 0x800C9D54 of `slot`: true when the policy decides it (`out` is then the answer), false to
-        // keep the original test.
-        virtual bool leave_test(Cpu& c, u32 slot, u32 entry, bool& out) = 0;
+        // TrySpawn 0x800CA8D8 of (manager, slot) will create the entry's object now.
+        virtual void spawn_admitted(Cpu& c, u32 manager, u32 slot) = 0;
     };
     void set_far_policy(FarPolicy* policy) noexcept { far_ = policy; }
 
@@ -96,9 +93,9 @@ public:
     // (NativeSetManager's pass): r3.. hold the arguments, LR the return site the caller passes (the spawn bookkeeping
     // keys on it); the result is left in r3 (f1 for the radius), exactly as the installed handler leaves it.
     void serve_in_range(Cpu& c) { in_range(c); }
-    // True when a listener or a Far World policy takes part in the range tests (their answers or bookkeeping then
-    // depend on each call, so a caller must make every call).
-    bool observed() const noexcept { return listener_ != nullptr || far_ != nullptr; }
+    // True when a listener takes part in the range tests (its bookkeeping then depends on each call, so a caller must
+    // make every call). The Far World policy is told only of admitted spawns, which every caller makes.
+    bool observed() const noexcept { return listener_ != nullptr; }
     void serve_out_of_range(Cpu& c) { out_of_range(c); }
 
     // The original arithmetic, exposed for the tests.

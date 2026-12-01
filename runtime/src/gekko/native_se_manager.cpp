@@ -2,6 +2,7 @@
 // replaces; docs/SE_MANAGER_MAP.md has the field layouts.
 
 #include "gekko/native_se_manager.h"
+#include "gekko/far_life_hook.h"
 
 #include "gekko/cpu.h"
 #include "gekko/guest_memory.h"
@@ -470,11 +471,10 @@ struct Context {
 
 Context context(Cpu& cpu, Services& services) noexcept { return Context{cpu, cpu.guest_memory(), services}; }
 
-// Far World's hold (native_se_manager.h, far_request_filter): a request of an entity the original game has not spawned
-// yet does not exist in the original; result 0 and nothing else. One load and compare while Far World is off.
+// Far World's hold (native_se_manager.h): a request made inside a far life's construction or destruction does not
+// exist in the original; result 0 and nothing else. One load and compare while Far World is off.
 bool far_held(Cpu& cpu, Services& services) noexcept {
-    const RequestFilter filter = far_request_filter;
-    if (filter == nullptr || !filter(cpu)) return false;
+    if (!far_life_hook::active) return false;
     ++services.report.far_held;
     cpu.gpr[3] = 0u;
     return true;
