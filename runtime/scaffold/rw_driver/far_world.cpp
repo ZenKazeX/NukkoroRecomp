@@ -85,7 +85,16 @@ u32 g_skip_layers = 0;
 // comparisons); "show" (diagnostics) the triangles the rule withholds are drawn anyway, in magenta, without depth test.
 enum class RegionMode { Off, On, Show };
 RegionMode g_region_mode = RegionMode::On;
+// SHADOW_FAR_WORLD_V7=0 (comparisons): without rule V7 "never nearer than the original" (REGION_VIS.md 4b); it is on
+// whenever the region rule is (SHADOW_FAR_WORLD_REGION=0 turns every rule off).
+bool g_near_rule = true;
 constexpr u32 kTbmOverride = 0x2E8u;  // s32[168]: 1 force in, 2 force out (BlockChange, consumed per build)
+// BuildMask's point (0x8003A8D4): TBlockManage +0x3C (f32[3]*) when set, else player 0's position, 0x80010244(
+// 0x80009548(), 0): the list [r13+0x2B34], its element vector at +0xC (8-byte elements, object at +0), the position at
+// object +8 (as gekko/native_object_range.cpp reads the same list).
+constexpr u32 kTbmPoint = 0x3Cu;
+constexpr u32 kSdaPlayerList = 0x2B34u, kPlayerListData = 0xCu, kPlayerListCount = 0x8u, kObjectPosition = 0x8u;
+bool guest_pointer(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
 
 void land_layer_trampoline(Cpu& c, u32 task, bool before) {
     if (RwDriver* d = RwDriver::installed())
@@ -95,6 +104,11 @@ void land_layer_trampoline(Cpu& c, u32 task, bool before) {
 void mask_overrides_trampoline(const s32* overrides, u32 count) {
     if (RwDriver* d = RwDriver::installed())
         d->far_world_mask_overrides(overrides, count);
+}
+
+void mask_point_trampoline(const float* point) {
+    if (RwDriver* d = RwDriver::installed())
+        d->far_world_mask_point(point);
 }
 
 ::far_world::Camera far_camera(const render::Camera& rc, float aspect, float height_px) {
@@ -174,6 +188,9 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     world_cache_ = std::make_unique<::far_world::WorldCache>(options, std::move(sources), std::move(sink));
     gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
     gekko::far_world_hook::mask_overrides = &mask_overrides_trampoline;
+    gekko::far_world_hook::mask_point = &mask_point_trampoline;
+    if (const char* v7 = std::getenv("SHADOW_FAR_WORLD_V7"))
+        g_near_rule = v7[0] != '0';
     if (const char* region = std::getenv("SHADOW_FAR_WORLD_REGION")) {
         if (region[0] == '0')
             g_region_mode = RegionMode::Off;
@@ -199,9 +216,11 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     }
     if (const char* layers = std::getenv("SHADOW_FAR_WORLD_SKIP_LAYERS"))
         g_skip_layers = static_cast<u32>(std::strtoul(layers, nullptr, 0));
-    std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s), region rule %s\n",
+    std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s), region rule %s, "
+                         "V7 %s\n",
                  static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers),
-                 g_region_mode == RegionMode::Off ? "off" : g_region_mode == RegionMode::Show ? "show" : "on");
+                 g_region_mode == RegionMode::Off ? "off" : g_region_mode == RegionMode::Show ? "show" : "on",
+                 g_region_mode != RegionMode::Off && g_near_rule ? "on" : "off");
 }
 
 // The guest's masks and resident slots, once per pass over the layers (the guest's land draw reads them the same way
@@ -238,6 +257,28 @@ void RwDriver::far_world_read_guest(Cpu& c) {
         for (u32 b = 0; b < ::far_world::kMaxBlocks; ++b)
             if (c.mem_read32(tbm + kTbmOverride + 4u * b) == 2u)
                 fw_.forced_out.set(b);
+    }
+    if (!fw_.point_tap) {
+        // V7 without the landstream owner: BuildMask's point read the same way, at the first layer of each pass.
+        fw_.has_mask_point = false;
+        const u32 point = c.mem_read32(tbm + kTbmPoint);
+        u32 at = 0u;
+        if (point != 0u) {
+            at = point;
+        } else {
+            const u32 list = c.mem_read32(c.gpr[13] + kSdaPlayerList);
+            if (guest_pointer(list) && c.mem_read32(list + kPlayerListCount) != 0u) {
+                const u32 data = c.mem_read32(list + kPlayerListData);
+                const u32 object = guest_pointer(data) ? c.mem_read32(data) : 0u;
+                if (guest_pointer(object))
+                    at = object + kObjectPosition;
+            }
+        }
+        if (guest_pointer(at)) {
+            for (u32 k = 0; k < 3u; ++k)
+                fw_.mask_point[k] = read_f32(c, at + 4u * k);
+            fw_.has_mask_point = true;
+        }
     }
     // The eye's regions: the current mask without its backdrop-only blocks (a backdrop block's boxes say where its
     // skyline is shown from, not where land is: far_world/region_vis.h "eye_regions").
@@ -281,6 +322,15 @@ void RwDriver::far_world_mask_overrides(const s32* overrides, u32 count) {
     for (u32 b = 0; b < count && b < ::far_world::kMaxBlocks; ++b)
         if (overrides[b] == 2)
             fw_.forced_out.set(b);
+}
+
+void RwDriver::far_world_mask_point(const float* point) {
+    // Right after the owner's mask build (group 10), before this frame's draw: the point the current mask came from.
+    fw_.point_tap = true;
+    fw_.has_mask_point = point != nullptr;
+    if (point != nullptr)
+        for (int k = 0; k < 3; ++k)
+            fw_.mask_point[k] = point[k];
 }
 
 void RwDriver::far_world_layer_drawn(Cpu& c, u32 task, bool before) {
@@ -463,9 +513,29 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             if (g_region_mode != RegionMode::Show)
                 continue;
         }
-        for (std::size_t j = 0; j < rl.materials.size(); ++j) {
+        // V7 (far_world/region_vis.h "never nearer than the original"): while a near cluster of this layer is nearer
+        // to the mask point than its d_own, the layer is drawn from its split set and such clusters are withheld;
+        // otherwise from the plain set, exactly as before.
+        const std::size_t split_first = std::min<std::size_t>(rl.split_first, rl.materials.size());
+        bool split = false;
+        if (region_applies && g_near_rule && fw_.has_mask_point && split_first < rl.materials.size() &&
+            ::far_world::near_hides(rl.near_all, fw_.mask_point)) {
+            for (std::size_t n = 1; n < rl.clusters.size() && !split; ++n)
+                split = ::far_world::near_hides(rl.clusters[n], fw_.mask_point);
+        }
+        if (split)
+            ++fw_.near_split;
+        const std::size_t first = split ? split_first : 0u, last = split ? rl.materials.size() : split_first;
+        for (std::size_t j = first; j < last; ++j) {
             const ::far_world::DrawMaterial& dm = rl.materials[j];
             bool withheld = colocated;
+            if (split && dm.cluster != 0u && dm.cluster < rl.clusters.size() &&
+                ::far_world::near_hides(rl.clusters[dm.cluster], fw_.mask_point)) {
+                ++fw_.near_hidden;
+                if (g_region_mode != RegionMode::Show)
+                    continue;
+                withheld = true;
+            }
             if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
                 ::far_world::region_hides(rl.region_groups[dm.region_group], fw_.eye_regions)) {
                 ++fw_.region_hidden;
@@ -531,6 +601,8 @@ void RwDriver::far_world_frame(Cpu& c) {
         if (tbm != fw_.tbm || bdt != fw_.bdt || count != fw_.records || fw_.stage != name) {
             fw_.override_tap = false;  // the owner's hook reports the new TBlockManage from its next build
             fw_.forced_out.reset();
+            fw_.point_tap = false;
+            fw_.has_mask_point = false;
             fw_.tbm = tbm;
             fw_.bdt = bdt;
             fw_.records = count;
@@ -579,7 +651,7 @@ void RwDriver::far_world_frame(Cpu& c) {
     }
     world_cache_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
     world_cache_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks, fw_.colocated_hidden,
-                                    fw_.placeless_hidden);
+                                    fw_.placeless_hidden, fw_.near_split, fw_.near_hidden);
     world_cache_->update(input);
     {
         std::lock_guard<std::mutex> lock(fw_text_mutex_);
@@ -589,6 +661,7 @@ void RwDriver::far_world_frame(Cpu& c) {
     fw_.blocks = fw_.draws = fw_.misses = 0u;
     fw_.region_hidden = fw_.forced_out_blocks = 0u;
     fw_.colocated_hidden = fw_.placeless_hidden = 0u;
+    fw_.near_split = fw_.near_hidden = 0u;
     fw_.masks_read = false;
     fw_.last_layer = 99;
     fw_.pending = 0u;
@@ -600,6 +673,7 @@ void RwDriver::far_world_shutdown() {
         return;
     gekko::far_world_hook::land_layer_drawn = nullptr;
     gekko::far_world_hook::mask_overrides = nullptr;
+    gekko::far_world_hook::mask_point = nullptr;
     world_cache_->stop(true);
 }
 
@@ -612,14 +686,15 @@ std::string RwDriver::far_world_report() const {
     if (!world_cache_)
         return {};
     const ::far_world::Telemetry& t = world_cache_->telemetry();
-    char line[1400];
+    char line[1600];
     std::snprintf(line, sizeof(line),
                   "[far-world] %s\n[far-world] stages %llu; loads %llu (failures %llu), evictions %llu, worker time "
                   "%.1f ms; draws %llu, misses %llu; textures %llu (names not found %llu); peak resident %.2f MiB; "
                   "collision %s, %zu triangles, %.2f MiB (game-thread wait %.1f ms); layer hooks %llu, layers drawn "
                   "%llu, deferred %llu\n[far-world] region rule: resident foreign triangles %llu, submesh draws "
                   "withheld %llu, force-out block draws withheld %llu, co-located block-layer draws withheld %llu, "
-                  "placeless glare draws withheld %llu\n",
+                  "placeless glare draws withheld %llu\n[far-world] V7 never nearer: resident near triangles %llu, "
+                  "split block-layer draws %llu, near submesh draws withheld %llu\n",
                   world_cache_->summary().c_str(), static_cast<unsigned long long>(t.stages),
                   static_cast<unsigned long long>(t.loads_done), static_cast<unsigned long long>(t.load_failures),
                   static_cast<unsigned long long>(t.evictions), t.load_ms_total,
@@ -633,7 +708,10 @@ std::string RwDriver::far_world_report() const {
                   static_cast<unsigned long long>(t.region_hidden_total),
                   static_cast<unsigned long long>(t.forced_out_total),
                   static_cast<unsigned long long>(t.colocated_hidden_total),
-                  static_cast<unsigned long long>(t.placeless_hidden_total));
+                  static_cast<unsigned long long>(t.placeless_hidden_total),
+                  static_cast<unsigned long long>(t.near_triangles),
+                  static_cast<unsigned long long>(t.near_split_layers_total),
+                  static_cast<unsigned long long>(t.near_hidden_total));
     return line;
 }
 

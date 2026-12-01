@@ -34,5 +34,12 @@ inline LandLayerHook land_layer_drawn = nullptr;
 using MaskOverridesHook = void (*)(const s32* overrides, u32 count);
 inline MaskOverridesHook mask_overrides = nullptr;
 
+// Far World region rule V7 ("never nearer than the original", docs/far-world/REGION_VIS.md section 4b): the same owner
+// reports, right after its mask build, the point that build tested (TBlockManage +0x3C when set, else player 0's
+// position as the build fetched it - the very value, no extra guest call), or null when the build tested no point (no
+// BDT, or every record forced by an override). Read only. Null without Far World.
+using MaskPointHook = void (*)(const float* point);
+inline MaskPointHook mask_point = nullptr;
+
 }  // namespace far_world_hook
 }  // namespace gekko

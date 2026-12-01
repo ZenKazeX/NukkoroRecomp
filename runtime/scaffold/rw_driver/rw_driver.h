@@ -344,6 +344,8 @@ public:
     void far_world_layer_drawn(Cpu& c, u32 task, bool before);
     // The landstream owner's hook (gekko/far_world_hook.h): the overrides the next mask build consumes (region rule V3).
     void far_world_mask_overrides(const s32* overrides, u32 count);
+    // The same owner's hook: the point its mask build tested (region rule V7); null when it tested none.
+    void far_world_mask_point(const float* point);
     // The land layer a render-class flags word names (layers.cpp).
     static shadow::render::EffectLayer land_layer_of(u32 flags) noexcept;
     // Diagnostics: GEKKO_MATERIAL_PROBE (material_probe.h).
@@ -1011,6 +1013,11 @@ private:
         // landstream owner's hook when it runs (exact), else read with the masks (TBlockManage +0x2E8).
         std::bitset<168> forced_out;
         bool override_tap = false;  // the owner's hook has reported this stage
+        // V7's mask point (docs/far-world/REGION_VIS.md 4b): the point the current mask was built from - from the
+        // owner's hook when it runs (the build's own value), else read with the masks (+0x3C, else player 0).
+        float mask_point[3] = {0.0f, 0.0f, 0.0f};
+        bool has_mask_point = false;
+        bool point_tap = false;     // the owner's hook has reported this stage
         std::bitset<168> eye_regions;  // the current mask without its backdrop-only blocks (region rule V1)
         std::bitset<168> colocated;    // blocks co-located with an eye region: not drawn this pass (V5)
         bool masks_read = false;
@@ -1022,6 +1029,7 @@ private:
         std::uint64_t blocks = 0, draws = 0, misses = 0;
         std::uint64_t region_hidden = 0, forced_out_blocks = 0;  // submeshes / blocks the region rule withheld
         std::uint64_t colocated_hidden = 0, placeless_hidden = 0;  // block layers (V5) / glare submeshes (V6) withheld
+        std::uint64_t near_split = 0, near_hidden = 0;  // V7: block layers drawn split / submeshes withheld
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

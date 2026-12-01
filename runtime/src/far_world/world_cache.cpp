@@ -111,6 +111,11 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     RegionGroups groups;
     // {foreign set, placeless, material}: placeless sorts after the placed triangles of the same set.
     std::map<std::tuple<std::uint16_t, bool, std::uint32_t>, std::vector<std::uint32_t>> by_group_material;
+    // V7 (region_vis.h): the same triangles by {foreign set, placeless, near cluster, material} - the split set.
+    std::map<std::tuple<std::uint16_t, bool, std::uint16_t, std::uint32_t>, std::vector<std::uint32_t>> by_near;
+    std::map<std::tuple<std::uint32_t, std::int32_t, std::int32_t, std::int32_t>, std::uint16_t> near_index;
+    const std::vector<Box>* own =
+        regions != nullptr && block >= 0 && block < kRegionBlocks ? &regions->own[static_cast<std::size_t>(block)] : nullptr;
     for (assets::WorldSector& s : world.sectors) {
         assets::MeshData& sm = s.mesh;
         if (sm.vertex_count == 0u || sm.indices.empty())
@@ -168,6 +173,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                                             sm.indices[sub.first_index + i + 2u]};
                 std::uint16_t group = 0;
                 bool placeless = false;
+                std::uint16_t cluster = 0;
                 if (regions != nullptr && t[0] < nv && t[1] < nv && t[2] < nv) {
                     float centroid[3];
                     for (int k = 0; k < 3; ++k)
@@ -182,19 +188,52 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                         placeless = true;
                         ++out->placeless_triangles;
                     }
+                    // V7: d_own, its bucket and the bucket's spatial cell name the triangle's near cluster.
+                    const float d_own = own != nullptr ? own_distance(*own, centroid) : 0.0f;
+                    const std::uint32_t bucket = near_bucket(d_own);
+                    if (bucket != 0u) {
+                        const float cell = near_cell(bucket);
+                        const auto key = std::make_tuple(bucket, static_cast<std::int32_t>(std::floor(centroid[0] / cell)),
+                                                         static_cast<std::int32_t>(std::floor(centroid[1] / cell)),
+                                                         static_cast<std::int32_t>(std::floor(centroid[2] / cell)));
+                        const auto found = near_index.find(key);
+                        if (found != near_index.end()) {
+                            cluster = found->second;
+                        } else if (out->clusters.size() < 0xFFFFu) {
+                            cluster = static_cast<std::uint16_t>(out->clusters.size());
+                            near_index.emplace(key, cluster);
+                            NearLimit n;
+                            for (int k = 0; k < 3; ++k)
+                                n.lo[k] = n.hi[k] = centroid[k];
+                            n.d_own = d_own;
+                            out->clusters.push_back(n);
+                        } else {
+                            // Never reached by the shipped data: the last cluster takes the union (withholds more,
+                            // never draws a triangle the rule withholds).
+                            cluster = static_cast<std::uint16_t>(out->clusters.size() - 1u);
+                        }
+                        NearLimit& n = out->clusters[cluster];
+                        for (int k = 0; k < 3; ++k) {
+                            n.lo[k] = std::min(n.lo[k], centroid[k]);
+                            n.hi[k] = std::max(n.hi[k], centroid[k]);
+                        }
+                        n.d_own = std::max(n.d_own, d_own);
+                        ++out->near_triangles;
+                    }
                 }
                 std::vector<std::uint32_t>& list = by_group_material[{group, placeless, sub.material}];
                 for (const std::uint32_t v : t)
                     list.push_back(base + v);
+                std::vector<std::uint32_t>& split = by_near[{group, placeless, cluster, sub.material}];
+                for (const std::uint32_t v : t)
+                    split.push_back(base + v);
             }
         }
         ++out->sectors;
     }
     out->region_groups = groups.sets();
-    for (auto& [key, list] : by_group_material) {
-        const std::uint32_t material = std::get<2>(key);
-        if (list.empty())
-            continue;
+    const auto add_submesh = [&](const std::vector<std::uint32_t>& list, std::uint32_t material, std::uint16_t group,
+                                 bool placeless, std::uint16_t cluster) {
         assets::MeshData::Submesh sub;
         sub.first_index = static_cast<std::uint32_t>(m.indices.size());
         sub.index_count = static_cast<std::uint32_t>(list.size());
@@ -210,9 +249,27 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
             sm.filter_address = r.texture.filter_address;
             sm.ka = r.ambient;
         }
-        sm.region_group = std::get<0>(key);
-        sm.placeless = std::get<1>(key);
+        sm.region_group = group;
+        sm.placeless = placeless;
+        sm.cluster = cluster;
         out->materials.push_back(std::move(sm));
+    };
+    for (auto& [key, list] : by_group_material) {
+        if (list.empty())
+            continue;
+        add_submesh(list, std::get<2>(key), std::get<0>(key), std::get<1>(key), 0);
+    }
+    out->split_first = static_cast<std::uint32_t>(out->materials.size());
+    out->base_index_count = m.indices.size();
+    // V7: the split set, only for a layer with a near cluster (every other layer is exactly as before).
+    if (out->clusters.size() > 1u) {
+        for (std::size_t i = 1; i < out->clusters.size(); ++i)
+            near_merge(out->near_all, out->clusters[i]);
+        for (auto& [key, list] : by_near) {
+            if (list.empty())
+                continue;
+            add_submesh(list, std::get<3>(key), std::get<0>(key), std::get<1>(key), std::get<2>(key));
+        }
     }
     if (m.vertex_count == 0u || m.indices.empty())
         return nullptr;
@@ -451,8 +508,9 @@ std::array<LayerClass, kLayerCount> classify_block(const BlockGeometry& geometry
         present[static_cast<std::size_t>(layer)] = geometry.layers[static_cast<std::size_t>(layer)] != nullptr;
     return classify_block_layers(present, geometry.coli_member, [&](int layer) {
         const LayerGeometry& lg = *geometry.layers[static_cast<std::size_t>(layer)];
+        // The plain set only: the V7 split set repeats the same triangles (LayerGeometry).
         const LayerTriangles triangles{lg.mesh.positions.data(), lg.mesh.positions.size() / 3u, lg.mesh.indices.data(),
-                                       lg.mesh.indices.size()};
+                                       lg.base_index_count};
         return region_median_distance(triangles, region_boxes.data(), region_boxes.size());
     });
 }
@@ -717,6 +775,7 @@ void WorldCache::integrate_geometry(Result& result) {
     bool any = false;
     std::size_t bytes = 0;
     block->foreign_triangles = 0;
+    block->near_triangles = 0;
     block->scene_foreign.reset();
     block->has_scene_bounds = false;
     block->light_only = false;
@@ -779,7 +838,13 @@ void WorldCache::integrate_geometry(Result& result) {
         for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j) {
             rl.materials[j].region_group = lg->materials[j].region_group;
             rl.materials[j].placeless = lg->materials[j].placeless;
+            rl.materials[j].cluster = lg->materials[j].cluster;
         }
+        // V7: the plain / split submesh sets and the near clusters.
+        rl.split_first = lg->split_first;
+        rl.clusters = std::move(lg->clusters);
+        rl.near_all = lg->near_all;
+        block->near_triangles += lg->near_triangles;
         // V5: the block's scene geometry (not its region backdrops) - its foreign sets, and its bounds without glare.
         const LayerClass lc = block->layer_class[static_cast<std::size_t>(layer)];
         if (lc == LayerClass::Scene || lc == LayerClass::LocalDetail) {
@@ -1052,7 +1117,9 @@ void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std
 }
 
 void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated,
-                                   std::uint64_t placeless) noexcept {
+                                   std::uint64_t placeless, std::uint64_t near_split, std::uint64_t near_hidden) noexcept {
+    telemetry_.near_split_layers_total += near_split;
+    telemetry_.near_hidden_total += near_hidden;
     telemetry_.colocated_hidden_total += colocated;
     telemetry_.placeless_hidden_total += placeless;
     telemetry_.region_hidden_frame = hidden;
@@ -1075,11 +1142,14 @@ void WorldCache::refresh_telemetry() {
     t.blocks_with_archive = 0;
     t.blocks_resident = 0;
     t.foreign_triangles = 0;
+    t.near_triangles = 0;
     for (const BlockInfo& b : blocks_) {
         t.blocks_with_archive += b.state != BlockState::NoArchive ? 1u : 0u;
         t.blocks_resident += b.state == BlockState::Resident ? 1u : 0u;
-        if (b.state == BlockState::Resident)
+        if (b.state == BlockState::Resident) {
             t.foreign_triangles += b.foreign_triangles;
+            t.near_triangles += b.near_triangles;
+        }
     }
     t.loads_in_flight = geometry_in_flight_ + other_in_flight_;
     t.collision_ready = collision_ != nullptr;

@@ -102,17 +102,28 @@ struct SubmeshMaterial {
     float ka = 1.0f;
     std::uint16_t region_group = 0;  // index into LayerGeometry::region_groups (0: drawn from every eye region)
     bool placeless = false;          // glare in no region box (region_vis.h V6): drawn only with its block current
+    std::uint16_t cluster = 0;          // index into LayerGeometry::clusters (V7 cluster; 0: never withheld by V7)
 };
 
 // One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material and
 // foreign set (far_world/region_vis.h: the triangles a region of another area holds are split off by the eye regions
 // that hide them; a block without such triangles keeps one submesh per material).
+//
+// V7 (region_vis.h "never nearer than the original"): a layer with triangles outside its block's own boxes gets a
+// second, SPLIT set of submeshes after the first `split_first` ones: the same triangles, grouped further by near
+// cluster, with their own copy of the indices (appended after `base_index_count`). The draw uses the first set while no
+// cluster is near the mask point (so the picture and draw order are step 16's there) and the split set otherwise.
 struct LayerGeometry {
     assets::MeshData mesh;
     std::vector<SubmeshMaterial> materials;  // per submesh
     std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);  // foreign sets; [0] is empty
     std::uint32_t foreign_triangles = 0;     // triangles with a non-empty foreign set
     std::uint32_t placeless_triangles = 0;   // glare triangles in no region box (V6)
+    std::uint32_t split_first = 0;           // submeshes [0, split_first): the plain set; [split_first, n): split (V7)
+    std::size_t base_index_count = 0;        // indices of the plain set (the split set's copies follow)
+    std::vector<NearLimit> clusters = std::vector<NearLimit>(1);  // V7 clusters; [0] is the empty one
+    NearLimit near_all;                      // union of the clusters (the layer's pre-test); d_own 0: none
+    std::uint32_t near_triangles = 0;        // triangles in a cluster (d_own >= kOwnDistanceMin)
     std::uint32_t world_format = 0;          // RpWorld flags: 0x08 prelit, 0x40 modulate, 0x04 / 0x80 textured
     std::uint32_t sectors = 0;
     std::uint32_t light_slot_vertices = 0;   // assets/light_slots.h, as the guest's sector import applies it
@@ -162,6 +173,7 @@ struct DrawMaterial {
     float ka = 1.0f;
     std::uint16_t region_group = 0;  // ResidentLayer::region_groups
     bool placeless = false;          // SubmeshMaterial::placeless
+    std::uint16_t cluster = 0;          // ResidentLayer::clusters (V7)
 };
 
 struct ResidentLayer {
@@ -169,6 +181,10 @@ struct ResidentLayer {
     std::vector<DrawMaterial> materials;     // per submesh
     // The submeshes' foreign sets (region_vis.h; [0] is empty: always drawn).
     std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);
+    // V7 (LayerGeometry): [0, split_first) the plain submeshes, [split_first, materials.size()) the split ones.
+    std::uint32_t split_first = 0;
+    std::vector<NearLimit> clusters = std::vector<NearLimit>(1);
+    NearLimit near_all;
     std::uint32_t world_format = 0;
     float centre[3] = {0, 0, 0};
     float radius = 0.0f;
@@ -194,6 +210,7 @@ struct BlockInfo {
     std::size_t measured_bytes = 0;  // bytes of the last load (eviction / admission estimate)
     std::uint32_t loads = 0, evictions = 0;
     std::uint64_t foreign_triangles = 0;  // of the resident layers (region_vis.h)
+    std::uint64_t near_triangles = 0;     // of the resident layers, in a V7 cluster
     // Region rule V5 (region_vis.h "co-located areas"), from the block's first load: the blocks its scene geometry is
     // foreign to (union of its non-backdrop layers' foreign sets) and the bounds of that geometry without glare.
     BlockSet scene_foreign;
@@ -218,6 +235,9 @@ struct Telemetry {
     std::uint64_t region_hidden_frame = 0, region_hidden_total = 0;  // submesh draws the eye region withheld
     std::uint64_t colocated_hidden_total = 0;  // block-layer draws withheld as a co-located area (V5)
     std::uint64_t placeless_hidden_total = 0;  // glare submesh draws withheld as placeless (V6)
+    std::uint64_t near_triangles = 0;          // resident triangles in a V7 cluster
+    std::uint64_t near_split_layers_total = 0; // block-layer draws that used the split set (a cluster near the point)
+    std::uint64_t near_hidden_total = 0;       // submesh draws withheld as nearer than the original (V7)
     std::uint64_t forced_out_frame = 0, forced_out_total = 0;        // block draws withheld by a BlockChange force-out
     bool collision_ready = false;
     std::size_t collision_triangles = 0;
@@ -251,7 +271,8 @@ public:
     void note_drawn(BlockInfo& block, std::uint64_t frame) noexcept { block.last_drawn = frame; }
     void note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept;
     void note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated = 0,
-                           std::uint64_t placeless = 0) noexcept;
+                           std::uint64_t placeless = 0, std::uint64_t near_split = 0,
+                           std::uint64_t near_hidden = 0) noexcept;
     // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
     const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }

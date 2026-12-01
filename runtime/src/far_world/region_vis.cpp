@@ -1,6 +1,7 @@
 #include "far_world/region_vis.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace far_world {
@@ -108,6 +109,47 @@ bool colocated(const Box& b_scene, const BlockSet& b_foreign, int c, const Box& 
     if (c < 0 || c >= kRegionBlocks || !b_foreign.test(static_cast<std::size_t>(c)))
         return false;
     return box_inside(c_scene, b_scene);
+}
+
+float own_distance(const std::vector<Box>& own, const float p[3]) noexcept {
+    if (own.empty())
+        return 0.0f;
+    float best = std::numeric_limits<float>::infinity();
+    for (const Box& b : own) {
+        float s = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            const float d = p[k] < b.lo[k] ? b.lo[k] - p[k] : p[k] > b.hi[k] ? p[k] - b.hi[k] : 0.0f;
+            s += d * d;
+        }
+        best = std::min(best, s);
+    }
+    return std::sqrt(best);
+}
+
+std::uint32_t near_bucket(float d_own) noexcept {
+    if (!(d_own >= kOwnDistanceMin))
+        return 0u;
+    const float b = std::floor(static_cast<float>(kNearBucketsPerOctave) * std::log2(d_own));
+    return 1u + static_cast<std::uint32_t>(std::clamp(b, 0.0f, 1000.0f));
+}
+
+float near_cell(std::uint32_t bucket) noexcept {
+    if (bucket == 0u)
+        return kNearCellMin;
+    const float lower = std::exp2(static_cast<float>(bucket - 1u) / static_cast<float>(kNearBucketsPerOctave));
+    return std::max(kNearCellMin, kNearCellShare * lower);
+}
+
+void near_merge(NearLimit& into, const NearLimit& n) noexcept {
+    if (into.d_own <= 0.0f) {
+        into = n;
+        return;
+    }
+    for (int k = 0; k < 3; ++k) {
+        into.lo[k] = std::min(into.lo[k], n.lo[k]);
+        into.hi[k] = std::max(into.hi[k], n.hi[k]);
+    }
+    into.d_own = std::max(into.d_own, n.d_own);
 }
 
 std::uint16_t RegionGroups::intern(const BlockSet& set) {

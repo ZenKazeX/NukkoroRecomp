@@ -1,4 +1,4 @@
-# Far World region visibility (rules V1-V6)
+# Far World region visibility (rules V1-V7)
 
 Piece `region-vis` of the Far World redesign after round 3 (`distance-streaming-re\REDESIGN_BRIEF.md`; record
 `distance-streaming-re\r3-01-madmatrix-live\README.md` sections 2, 6, 8). Branch `rewrite/ds-region-vis` from
@@ -121,6 +121,68 @@ scenery.
 
 The corridor start (block 60, before the arena) has no co-located block, so 55-57 are drawn from there when in view;
 the glow (V6) is gone everywhere in the corridors. See the results for the pictures.
+
+## 4b. Never nearer than the original (V7), added 2026-12-01
+
+Record: `distance-streaming-re\r4-01-madmatrix-session\README.md` section 2.1 (D1, the red tower entrance of Mad
+Matrix, rec-madmatrix1 frames 11,580-12,720). Block 90's `_O_` panel (16 triangles at z -11,565) stands in front of the
+warp hole cmn #312. Its boxes (BDT 128-130) give it the hub's southern band but leave out the entrance strip, so from
+the strip the original's mask never holds 90 and LandDispManager never draws the panel: it is a facade the hub sees,
+removed on approach. V1 / V5 / V6 do not see it (90 meets 79 and 91, so it is not exclusive; nothing is co-located), and
+the world cache drew the panel across the doorway (r4-01: SKIP_BLOCKS=90 makes ON = OFF over the whole approach).
+
+**The rule (VERIFIED as the original's consequence, 03 5.1 / 04):** the original draws a triangle of block B only while
+the mask point lies in one of B's own boxes. Let d_own(c) be the distance from the triangle's centroid c to the
+nearest of B's boxes (0 inside one). From a mask point nearer to c than d_own(c) the original therefore never shows the
+triangle. The host follows: **while B is outside the current mask, a triangle is not drawn when |mask point - c| <
+d_own(c).** It never removes something the original shows from that distance; it removes only "closer than the
+original ever lets you be". The mask point is the one BuildMask tested (TBlockManage +0x3C when set, else player 0),
+never the camera (section 5).
+
+**Implementation.**
+- Load (`world_cache.cpp merge_world`, on the cache's workers): per triangle d_own from the block's own BDT boxes
+  (`own_distance`, closed boxes). Triangles with d_own >= 1 unit (`kOwnDistanceMin`; below that a centroid lies on its
+  own box's face, the r4-01 oracle's filter) go into a **near cluster** keyed by the d_own bucket (4 per doubling,
+  `kNearBucketsPerOctave`) and a spatial cell of the bucket's scale (a quarter of the bucket's lower d_own, at least 64
+  units). A cluster keeps the bounds of its centroids and its largest d_own (`NearLimit`).
+- A layer that has clusters gets a second, **split** submesh set after the plain one: the same triangles grouped by
+  {foreign set, placeless, cluster, material}, with their own copy of the indices. The plain set is the step 16 set,
+  in its order; the layer classes are still decided from the plain set only.
+- Draw (`far_world.cpp`): for a block outside the current mask (region rule on, `SHADOW_FAR_WORLD_V7` not 0), the
+  layer's union of clusters is tested first; only when a cluster is nearer to the mask point than its largest d_own
+  (`near_hides`) is the layer drawn from its split set, without those clusters. Otherwise it is drawn from the plain set
+  exactly as in step 16. Cost: one point-box distance per drawn layer of a non-mask block with clusters, and one per
+  cluster only near the point.
+- The mask point comes from the landstream owner's new hook `far_world_hook::mask_point` (after its build, the very
+  value the build tested; the owner's work is unchanged), or, without the owner, from guest memory at the first layer of
+  each pass (+0x3C, else the list [r13+0x2B34] -> element 0 -> object + 8, as `native_object_range.cpp` reads it).
+
+**Conservative toward withholding, bounded.** A cluster is withheld when the point is nearer to its centroid bounds than
+its largest d_own; since |p - c| >= distance(p, bounds), **no triangle the rule withholds is ever drawn**. A triangle
+withheld together with it lies within (bucket ratio 1.19) x d_own + the cell diagonal of the point: measured worst
+1.42 x d_own over every layout point of every stage (`far_world_region_tests`). Such triangles are also never shown by
+the original from that point (their block is not in its mask); V7 only takes back a little more of Far World's addition
+near the facade, never content of the original's own view.
+
+**What it leaves alone, by construction:** every block of the current mask (the guest's, or the host's while loading);
+every triangle inside its own boxes (d_own 0); far land seen from farther than its d_own (Westopolis' far streets,
+Cosmic Fall's towers: nothing withheld from 5,000 units, test); V1-V6 unchanged (V7 is an extra condition on the same
+non-mask blocks). Constants are one value for every stage; no stage lists, no per-stage thresholds.
+
+**Tests** (`far_world_region_tests`): unit cases (d_own, buckets, cells, the panel's cluster at #312 and from 565
+units, the limit at exactly the largest d_own, the layer union); the **route oracle** (r4-01 `route_oracle.py` ported):
+every layout entry of every stage (26,567 points, the four layout files, raised 60 units), the original's mask, the
+host's whole draw decision (backdrop layers, V1 foreign sets against the eye regions, V5, V6, V7 with the plain / split
+choice), d_own recomputed in double precision: **zero triangles drawn nearer than their d_own on every stage**; Mad
+Matrix #312 withholds all 16 triangles of block 90 `_O_`; no hub point farther than 90's largest d_own withholds any of
+it; every split set holds the plain set's triangles; every triangle with d_own >= 1 lies in a cluster whose bounds and
+d_own cover it. `FAR_WORLD_ORACLE_NO_V7=1` runs the oracle on step 16's drawing (rows within 1,500 units, as the Python
+oracle lists them) and `FAR_WORLD_ORACLE_TSV=<file>` writes the rows.
+
+**Open to r4-02:** V7 is one more filter on the same draw decision; an extra condition from the stage-specific
+visibility study (`distance-streaming-re\r4-02-stage-specific-visibility\`) goes beside it in `far_world_draw_layer`
+(per block or per submesh) without touching V7's data. V7 does not settle D2 (the red tower interior and the hub see
+each other) or D3 (the goal-side spiral); see the results.
 
 ## 5. The eye when camera and player are in different regions
 

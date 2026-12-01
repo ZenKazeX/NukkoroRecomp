@@ -14,14 +14,26 @@
 //      foreign anywhere: legitimate far scenery stays;
 //    - every foreign triangle lies outside its own block's boxes and inside a box of every block of its set.
 //    The optional census output lists every (stage, block, layer, foreign set) with its triangles and area.
+// 3. Rule V7, "never nearer than the original" (REGION_VIS.md section 4b; distance-streaming-re/r4-01 section 3, the
+//    route oracle `route_oracle.py` ported): for EVERY layout entry of EVERY stage (stgNNNN_{cmn,nrm,hrd,ds1}.dat, the
+//    point raised by 60 units as the oracle does) the original's mask is built (BuildMask without overrides), the host's
+//    whole draw decision is applied to every cached block outside that mask (backdrop layers only with their block, V1
+//    foreign sets against the eye regions, V5 co-located blocks, V6 placeless glare and light-only blocks, V7 near
+//    clusters, exactly as far_world.cpp decides), and every triangle the host would still draw is checked against
+//    d_own, recomputed here in double precision from the BDT: no triangle may be drawn from a point nearer than its
+//    d_own (zero rows on every stage). Also: Mad Matrix's warp hole cmn #312 withholds all 16 triangles of block 90's
+//    `_O_`, no hub point farther than block 90's largest d_own withholds any of it, and Cosmic Fall / Westopolis lose
+//    nothing to V7 from 5,000 units and more.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <regex>
@@ -183,6 +195,41 @@ void unit_cases() {
     check(far_world::placeless(map, nowhere), "V6: a point in no region box");
     check(!far_world::placeless(map, foot), "V6: a point in a region box");
     check(far_world::placeless(map, beyond), "V6: a point in the whole-stage box only");
+
+    // V7: d_own, its buckets, the cluster test.
+    const std::vector<Box> own = {box(0, 0, 0, 100, 100, 100), box(500, 0, 0, 600, 100, 100)};
+    const float in_own[3] = {50, 50, 50}, face[3] = {100, 50, 50}, off[3] = {130, 50, 90}, above[3] = {50, 140, 50};
+    check(far_world::own_distance(own, in_own) == 0.0f && far_world::own_distance(own, face) == 0.0f,
+          "V7: d_own is 0 inside and on a box");
+    check(std::fabs(far_world::own_distance(own, off) - 30.0f) < 1e-4f, "V7: d_own to the nearest box");
+    check(std::fabs(far_world::own_distance(own, above) - 40.0f) < 1e-4f, "V7: d_own above a box");
+    check(far_world::own_distance({}, off) == 0.0f, "V7: a block without boxes has d_own 0");
+    check(far_world::near_bucket(0.5f) == 0u && far_world::near_bucket(1.0f) == 1u, "V7: buckets start at 1 unit");
+    bool monotone = true;
+    for (float d = 1.0f; d < 20000.0f; d *= 1.07f)
+        monotone = monotone && far_world::near_bucket(d * 1.07f) >= far_world::near_bucket(d);
+    check(monotone, "V7: buckets grow with d_own");
+    check(far_world::near_bucket(400.0f) != far_world::near_bucket(500.0f), "V7: 400 and 500 in different buckets");
+    check(far_world::near_cell(far_world::near_bucket(50.0f)) == far_world::kNearCellMin &&
+              far_world::near_cell(far_world::near_bucket(4000.0f)) > 800.0f,
+          "V7: cells follow the bucket's scale");
+    far_world::NearLimit panel;  // block 90's panel (r4-01 2.1): x -80..80, y 190..290, z -11,565; d_own up to 423
+    panel.lo[0] = -80, panel.lo[1] = 190, panel.lo[2] = -11565;
+    panel.hi[0] = 80, panel.hi[1] = 290, panel.hi[2] = -11565;
+    panel.d_own = 423.0f;
+    const float warp_312[3] = {0, 205, -11400};   // cmn #312 raised 60
+    const float hub_far[3] = {0, 240, -11000};    // 565 units in front of the panel
+    check(far_world::near_hides(panel, warp_312), "V7: the panel is withheld at the warp hole");
+    check(!far_world::near_hides(panel, hub_far), "V7: the panel is drawn from 565 units");
+    const float edge_in[3] = {0, 240, -11565 + 422.5f}, edge_out[3] = {0, 240, -11565 + 423.5f};
+    check(far_world::near_hides(panel, edge_in) && !far_world::near_hides(panel, edge_out),
+          "V7: the cluster's limit is its largest d_own");
+    far_world::NearLimit all;
+    far_world::NearLimit small;
+    small.lo[0] = small.hi[0] = 5000, small.d_own = 10.0f;
+    far_world::near_merge(all, panel);
+    far_world::near_merge(all, small);
+    check(all.d_own == 423.0f && all.lo[0] == -80.0f && all.hi[0] == 5000.0f, "V7: the layer's union");
 }
 
 struct Row {
@@ -203,6 +250,122 @@ std::string set_text(const BlockSet& s) {
         if (s.test(static_cast<std::size_t>(b)))
             out += (out.empty() ? "" : ",") + std::to_string(b);
     return out;
+}
+
+// ---- the route oracle (V7) -------------------------------------------------------------------------------------------
+
+// A layout entry's point: stgNNNN_{cmn,nrm,hrd,ds1}.dat ("sky2", u32 N, u32 M, then N 0x2C entries with the position
+// first; little-endian; distance-streaming-re/01 section 7.1), raised by `lift` as route_oracle.py does.
+struct RoutePoint {
+    std::string file;
+    int index = 0;
+    float p[3] = {0, 0, 0};
+};
+
+std::vector<RoutePoint> read_layout_points(const fs::path& dir, const std::string& stage, float lift) {
+    std::vector<RoutePoint> out;
+    for (const char* kind : {"cmn", "nrm", "hrd", "ds1"}) {
+        const std::vector<std::uint8_t> d = read_file(dir / (stage + "_" + kind + ".dat"));
+        if (d.size() < 0xCu || std::memcmp(d.data(), "sky2", 4) != 0)
+            continue;
+        const std::uint32_t n = assets::load_le32(d.data() + 4);
+        for (std::uint32_t i = 0; i < n && 0xCu + 0x2Cu * (i + 1u) <= d.size(); ++i) {
+            RoutePoint r;
+            r.file = kind;
+            r.index = static_cast<int>(i);
+            for (int k = 0; k < 3; ++k)
+                r.p[k] = assets::load_le_float(d.data() + 0xC + 0x2C * i + 4 * k);
+            r.p[1] += lift;
+            out.push_back(r);
+        }
+    }
+    return out;
+}
+
+// d_own recomputed independently (double precision) from the block's boxes: the distance to the nearest closed box.
+double own_distance_d(const std::vector<Box>& own, const float c[3]) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const Box& b : own) {
+        double s2 = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            const double lo = b.lo[k], hi = b.hi[k], v = c[k];
+            const double d = v < lo ? lo - v : v > hi ? v - hi : 0.0;
+            s2 += d * d;
+        }
+        best = std::min(best, s2);
+    }
+    return own.empty() ? 0.0 : std::sqrt(best);
+}
+
+double distance_d(const float a[3], const float b[3]) {
+    const double x = double(a[0]) - b[0], y = double(a[1]) - b[1], z = double(a[2]) - b[2];
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+// One cached layer as the draw path sees it: per triangle of the set the draw would use when split (the split set when
+// the layer has one, else the plain set) its centroid, foreign group, placeless flag and near cluster.
+struct OracleLayer {
+    int block = -1;
+    int layer = -1;
+    far_world::LayerClass cls = far_world::LayerClass::Absent;
+    std::vector<BlockSet> groups;
+    std::vector<far_world::NearLimit> clusters;
+    far_world::NearLimit near_all;
+    bool has_split = false;
+    std::vector<float> centroid;  // 3 per triangle
+    std::vector<double> d_own;    // recomputed here
+    std::vector<std::uint16_t> group, near_of;
+    std::vector<std::uint8_t> placeless;
+    double d_max = 0.0;           // the largest recomputed d_own (a prefilter only)
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};  // bounds of the centroids with d_own >= 1
+};
+
+OracleLayer oracle_layer(const far_world::LayerGeometry& lg, int block, int layer, far_world::LayerClass cls,
+                         const std::vector<Box>& own, unsigned* split_mismatch) {
+    OracleLayer o;
+    o.block = block;
+    o.layer = layer;
+    o.cls = cls;
+    o.groups = lg.region_groups;
+    o.clusters = lg.clusters;
+    o.near_all = lg.near_all;
+    o.has_split = lg.split_first < lg.materials.size();
+    const std::size_t first = o.has_split ? lg.split_first : 0u;
+    const std::size_t last = o.has_split ? lg.materials.size() : lg.split_first;
+    std::uint64_t plain = 0, split = 0;
+    for (std::size_t j = 0; j < lg.split_first; ++j)
+        plain += lg.mesh.submeshes[j].index_count / 3u;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int k = 0; k < 3; ++k)
+        o.lo[k] = inf, o.hi[k] = -inf;
+    for (std::size_t j = first; j < last; ++j) {
+        const auto& sub = lg.mesh.submeshes[j];
+        const far_world::SubmeshMaterial& sm = lg.materials[j];
+        for (std::uint32_t i = 0; i + 2u < sub.index_count; i += 3u) {
+            const std::uint32_t* t = lg.mesh.indices.data() + sub.first_index + i;
+            const float* a = lg.mesh.positions.data() + std::size_t{t[0]} * 3u;
+            const float* b = lg.mesh.positions.data() + std::size_t{t[1]} * 3u;
+            const float* c = lg.mesh.positions.data() + std::size_t{t[2]} * 3u;
+            const float ce[3] = {(a[0] + b[0] + c[0]) / 3.0f, (a[1] + b[1] + c[1]) / 3.0f, (a[2] + b[2] + c[2]) / 3.0f};
+            const double d = own_distance_d(own, ce);
+            o.centroid.insert(o.centroid.end(), ce, ce + 3);
+            o.d_own.push_back(d);
+            o.group.push_back(sm.region_group);
+            o.near_of.push_back(sm.cluster);
+            o.placeless.push_back(sm.placeless ? 1 : 0);
+            if (d >= far_world::kOwnDistanceMin) {
+                o.d_max = std::max(o.d_max, d);
+                for (int k = 0; k < 3; ++k) {
+                    o.lo[k] = std::min(o.lo[k], ce[k]);
+                    o.hi[k] = std::max(o.hi[k], ce[k]);
+                }
+            }
+            ++split;
+        }
+    }
+    if (o.has_split && split != plain)
+        ++*split_mismatch;
+    return o;
 }
 
 }  // namespace
@@ -241,6 +404,22 @@ int main(int argc, char** argv) {
     std::set<std::string> v5_stages;
     std::uint64_t placeless_total = 0;
     unsigned membership_errors = 0;
+    // V7 route oracle.
+    std::uint64_t oracle_points = 0, oracle_rows = 0, oracle_violations = 0, near_triangles_total = 0;
+    std::uint64_t v7_withheld = 0, v7_withheld_beyond = 0;  // withheld by V7; of them farther than their d_own
+    double v7_worst_ratio = 0.0;                             // max |p - c| / d_own over the withheld triangles
+    std::uint64_t v7_far_withheld = 0;                       // Cosmic Fall / Westopolis: withheld from >= 5,000
+    std::uint64_t v7_far_checked = 0;
+    unsigned split_mismatch = 0, near_cluster_errors = 0, near_cluster_missing = 0;
+    std::uint64_t mm312_withheld = ~std::uint64_t{0}, mm312_total = 0, mm_hub_points = 0, mm_hub_withheld = 0;
+    // FAR_WORLD_ORACLE_NO_V7=1 (validation of the oracle itself): V7 ignored and rows limited to 1,500 units, as
+    // route_oracle.py lists them for step 16's drawing (r4-01: 2,866 rows); the V7 check then fails by design.
+    const bool oracle_no_v7 = std::getenv("FAR_WORLD_ORACLE_NO_V7") != nullptr;
+    std::FILE* oracle_out = std::getenv("FAR_WORLD_ORACLE_TSV") != nullptr
+                                ? std::fopen(std::getenv("FAR_WORLD_ORACLE_TSV"), "w")
+                                : nullptr;
+    if (oracle_out != nullptr)
+        std::fprintf(oracle_out, "stage\tfile\tindex\tpoint\tmask\tblock\tlayer\ttris\tnearest\td_own_at_nearest\n");
     for (const fs::path& dir : stage_dirs) {
         const std::string stage = dir.filename().string();
         std::vector<fs::path> blocks;
@@ -280,6 +459,8 @@ int main(int argc, char** argv) {
             BlockSet foreign;
         };
         std::map<int, Scene> scenes;
+        std::vector<OracleLayer> oracle;
+        BlockSet light_only_blocks;
         for (const fs::path& path : blocks) {
             std::smatch m;
             const std::string name = path.filename().string();
@@ -313,6 +494,43 @@ int main(int argc, char** argv) {
             }
             if (backdrop_only && block >= 0 && block < far_world::kRegionBlocks)
                 backdrop_blocks.set(static_cast<std::size_t>(block));
+            {
+                // V6's light-only block (world_cache.cpp integrate_geometry) and the oracle's layers.
+                bool any = false, other = false;
+                for (int layer = 0; layer < far_world::kLayerCount; ++layer) {
+                    if (!geometry.layers[static_cast<std::size_t>(layer)])
+                        continue;
+                    any = true;
+                    other = other || (layer != far_world::kLayerG && layer != far_world::kLayerG + 1);
+                }
+                if (any && !other && block >= 0 && block < far_world::kRegionBlocks)
+                    light_only_blocks.set(static_cast<std::size_t>(block));
+                for (int layer = 0; layer < far_world::kLayerCount; ++layer) {
+                    const auto l = static_cast<std::size_t>(layer);
+                    if (!geometry.layers[l])
+                        continue;
+                    const far_world::LayerGeometry& lg = *geometry.layers[l];
+                    near_triangles_total += lg.near_triangles;
+                    // Every cluster's recorded bounds and d_own cover its triangles (the draw test's premise).
+                    oracle.push_back(oracle_layer(lg, block, layer, classes[l], own, &split_mismatch));
+                    const OracleLayer& o = oracle.back();
+                    for (std::size_t t = 0; t < o.d_own.size(); ++t) {
+                        const std::uint16_t n = o.near_of[t];
+                        const bool should = o.d_own[t] >= double(far_world::kOwnDistanceMin) * 1.001;
+                        if (should && n == 0u)
+                            ++near_cluster_missing;
+                        if (n != 0u) {
+                            const far_world::NearLimit& nl = o.clusters[n];
+                            const float* ce = o.centroid.data() + 3u * t;
+                            bool inside = double(nl.d_own) >= o.d_own[t] * (1.0 - 1e-5) - 1e-3;
+                            for (int k = 0; k < 3; ++k)
+                                inside = inside && ce[k] >= nl.lo[k] && ce[k] <= nl.hi[k];
+                            if (!inside)
+                                ++near_cluster_errors;
+                        }
+                    }
+                }
+            }
             for (int layer = 0; layer < far_world::kLayerCount; ++layer) {
                 const auto l = static_cast<std::size_t>(layer);
                 if (!geometry.layers[l])
@@ -338,7 +556,8 @@ int main(int argc, char** argv) {
                 const float* pos = lg.mesh.positions.data();
                 std::map<std::uint16_t, Row> rows;
                 std::uint64_t layer_triangles = 0, layer_foreign = 0;
-                for (std::size_t j = 0; j < lg.mesh.submeshes.size(); ++j) {
+                // The plain submesh set (the V7 split set repeats the same triangles: checked by the oracle below).
+                for (std::size_t j = 0; j < lg.split_first; ++j) {
                     const auto& sub = lg.mesh.submeshes[j];
                     const std::uint16_t group = lg.materials[j].region_group;
                     const BlockSet& fs_ = lg.region_groups[group];
@@ -429,6 +648,129 @@ int main(int argc, char** argv) {
         }
         if (!pairs.empty())
             std::printf("  %s: co-located (V5):%s\n", stage.c_str(), pairs.c_str());
+
+        // ---- V7 route oracle: every layout point of the stage, the host's whole draw decision, d_own per triangle.
+        const std::vector<RoutePoint> points = read_layout_points(dir, stage, 60.0f);
+        const bool far_stage = stage == "stg0603" || stage == "stg0100";
+        std::uint64_t oracle_stage_rows = 0;
+        double block90_dmax = 0.0;
+        std::vector<const OracleLayer*> block90;
+        if (stage == "stg0403")
+            for (const OracleLayer& o : oracle)
+                if (o.block == 90) {
+                    block90.push_back(&o);
+                    for (const double d : o.d_own)
+                        block90_dmax = std::max(block90_dmax, d);
+                }
+        for (const RoutePoint& rp : points) {
+            ++oracle_points;
+            const BlockSet mask = box_mask(map, rp.p);
+            const BlockSet eye = mask & ~backdrop_blocks;
+            // V5 as far_world_read_guest decides it.
+            BlockSet colocated;
+            for (const auto& [b, sc] : scenes) {
+                if (!sc.has || b < 0 || b >= far_world::kRegionBlocks || mask.test(static_cast<std::size_t>(b)))
+                    continue;
+                const BlockSet cand = sc.foreign & eye;
+                for (std::size_t c = 0; c < cand.size(); ++c) {
+                    if (!cand.test(c))
+                        continue;
+                    const auto found = scenes.find(static_cast<int>(c));
+                    if (found != scenes.end() && found->second.has &&
+                        far_world::colocated(sc.bounds, sc.foreign, static_cast<int>(c), found->second.bounds)) {
+                        colocated.set(static_cast<std::size_t>(b));
+                        break;
+                    }
+                }
+            }
+            const bool mm312 = stage == "stg0403" && rp.file == "cmn" && rp.index == 312;
+            for (const OracleLayer& o : oracle) {
+                const auto id = static_cast<std::size_t>(o.block);
+                if (o.block < 0 || o.block >= far_world::kRegionBlocks || mask.test(id))
+                    continue;  // in the mask: the guest's (or drawn whole), as the original
+                if (o.cls == far_world::LayerClass::Backdrop || colocated.test(id))
+                    continue;  // backdrop layers only with their block current; V5
+                const bool glare_layer = o.layer == far_world::kLayerG || o.layer == far_world::kLayerG + 1;
+                if (light_only_blocks.test(id) && glare_layer)
+                    continue;  // V6: a light-only block outside the mask
+                // The prefilter: no triangle of the layer can be nearer than its d_own when p is farther than the
+                // largest d_own from the bounds of all its outside-box centroids; the same for the far check.
+                double pre = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    const double v = rp.p[k], d = v < o.lo[k] ? o.lo[k] - v : v > o.hi[k] ? v - o.hi[k] : 0.0;
+                    pre += d * d;
+                }
+                const bool check_far = far_stage && o.has_split;
+                if (o.d_max < far_world::kOwnDistanceMin || (std::sqrt(pre) >= o.d_max && !check_far && !mm312))
+                    continue;
+                // far_world.cpp: the split set when a cluster is nearer than its d_own, else the plain set.
+                bool split = false;
+                if (o.has_split && far_world::near_hides(o.near_all, rp.p))
+                    for (std::size_t n = 1; n < o.clusters.size() && !split; ++n)
+                        split = far_world::near_hides(o.clusters[n], rp.p);
+                std::uint64_t tris = 0, withheld_here = 0;
+                double nearest = std::numeric_limits<double>::infinity(), d_at = 0.0;
+                for (std::size_t t = 0; t < o.d_own.size(); ++t) {
+                    const float* ce = o.centroid.data() + 3u * t;
+                    if (o.group[t] != 0u && far_world::region_hides(o.groups[o.group[t]], eye))
+                        continue;  // V1
+                    if (o.placeless[t] != 0u)
+                        continue;  // V6
+                    const double dist = distance_d(rp.p, ce);
+                    const bool v7 = !oracle_no_v7 && split && o.near_of[t] != 0u && far_world::near_hides(o.clusters[o.near_of[t]], rp.p);
+                    if (v7) {
+                        ++v7_withheld;
+                        ++withheld_here;
+                        if (dist >= o.d_own[t]) {
+                            ++v7_withheld_beyond;
+                            v7_worst_ratio = std::max(v7_worst_ratio, dist / o.d_own[t]);
+                        }
+                        if (far_stage && dist >= 5000.0)
+                            ++v7_far_withheld;
+                        continue;
+                    }
+                    if (far_stage && dist >= 5000.0)
+                        ++v7_far_checked;
+                    if (o.d_own[t] >= far_world::kOwnDistanceMin && dist < o.d_own[t] && (!oracle_no_v7 || dist < 1500.0)) {
+                        ++tris;
+                        if (dist < nearest)
+                            nearest = dist, d_at = o.d_own[t];
+                    }
+                }
+                if (mm312 && o.block == 90 && o.layer == 4) {
+                    mm312_withheld = withheld_here;
+                    mm312_total = o.d_own.size();
+                }
+                if (tris != 0u) {
+                    ++oracle_stage_rows;
+                    oracle_violations += tris;
+                    if (oracle_out != nullptr)
+                        std::fprintf(oracle_out, "%s\t%s\t%d\t(%.0f,%.0f,%.0f)\t%s\t%d\t%s\t%llu\t%.0f\t%.0f\n",
+                                     stage.c_str(), rp.file.c_str(), rp.index, rp.p[0], rp.p[1], rp.p[2],
+                                     set_text(mask).c_str(), o.block, far_world::kLayerTags[o.layer],
+                                     static_cast<unsigned long long>(tris), nearest, d_at);
+                }
+            }
+            // Mad Matrix hub points: block 90 outside the mask and every centroid of 90 farther than its largest
+            // d_own - nothing of block 90 may be withheld by V7 (the host draws it as far scenery).
+            if (stage == "stg0403" && !mask.test(90) && !block90.empty()) {
+                bool far_from_all = true;
+                for (const OracleLayer* o : block90)
+                    for (std::size_t t = 0; t < o->d_own.size() && far_from_all; ++t)
+                        far_from_all = distance_d(rp.p, o->centroid.data() + 3u * t) > block90_dmax;
+                if (far_from_all) {
+                    ++mm_hub_points;
+                    for (const OracleLayer* o : block90)
+                        for (std::size_t n = 1; n < o->clusters.size(); ++n)
+                            if (far_world::near_hides(o->clusters[n], rp.p))
+                                ++mm_hub_withheld;
+                }
+            }
+        }
+        oracle_rows += oracle_stage_rows;
+        if (!points.empty())
+            std::printf("  %s: V7 oracle %zu points, %llu rows\n", stage.c_str(), points.size(),
+                        static_cast<unsigned long long>(oracle_stage_rows));
         if (stage_foreign != 0u)
             std::printf("  %s: %llu foreign triangles, %llu of them withheld in the game (area %.3g)\n", stage.c_str(),
                         static_cast<unsigned long long>(stage_foreign), static_cast<unsigned long long>(in_game),
@@ -461,6 +803,31 @@ int main(int argc, char** argv) {
     check(v5_stages.count("stg0100") == 0u && v5_stages.count("stg0604") == 0u && v5_stages.count("stg0603") == 0u &&
               v5_stages.count("stg0402") == 0u && v5_stages.count("stg0201") == 0u,
           "no co-located areas in Westopolis, Final Haunt, Cosmic Fall, Sky Troops, Glyphic Canyon");
+    // V7.
+    if (oracle_out != nullptr)
+        std::fclose(oracle_out);
+    std::printf("V7: %llu triangles in near clusters; route oracle %llu points, %llu rows (%llu triangles drawn nearer "
+                "than their d_own); V7 withheld %llu triangle-points, %llu of them from farther than their d_own "
+                "(worst %.2f x d_own); Mad Matrix #312: %llu of %llu of block 90 _O_ withheld; %llu hub points beyond "
+                "%s, %llu cluster draws of 90 withheld there; Cosmic Fall + Westopolis from >= 5,000: %llu withheld, %llu "
+                "drawn\n",
+                static_cast<unsigned long long>(near_triangles_total), static_cast<unsigned long long>(oracle_points),
+                static_cast<unsigned long long>(oracle_rows), static_cast<unsigned long long>(oracle_violations),
+                static_cast<unsigned long long>(v7_withheld), static_cast<unsigned long long>(v7_withheld_beyond),
+                v7_worst_ratio, static_cast<unsigned long long>(mm312_withheld),
+                static_cast<unsigned long long>(mm312_total), static_cast<unsigned long long>(mm_hub_points),
+                "block 90's largest d_own", static_cast<unsigned long long>(mm_hub_withheld),
+                static_cast<unsigned long long>(v7_far_withheld), static_cast<unsigned long long>(v7_far_checked));
+    check(oracle_points > 20000u, "the layout entries of every stage were read");
+    check(split_mismatch == 0u, "V7: every split set holds the plain set's triangles");
+    std::printf("V7 cluster checks: %u triangles with d_own >= 1 outside a cluster, %u outside their cluster's limits\n",
+                near_cluster_missing, near_cluster_errors);
+    check(near_cluster_missing == 0u, "V7: every triangle with d_own >= 1 is in a cluster");
+    check(near_cluster_errors == 0u, "V7: every triangle with d_own >= 1 is in a cluster whose bounds and d_own cover it");
+    check(oracle_rows == 0u, "V7 route oracle: no triangle drawn nearer than its d_own, on every stage");
+    check(mm312_total == 16u && mm312_withheld == 16u, "V7: Mad Matrix #312 withholds all 16 triangles of block 90 _O_");
+    check(mm_hub_points > 0u && mm_hub_withheld == 0u, "V7: no hub point beyond 90's d_own withholds any of block 90");
+    check(v7_far_checked > 0u && v7_far_withheld == 0u, "V7: Cosmic Fall and Westopolis lose nothing from 5,000 units");
     std::printf("%s (%d failure(s))\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

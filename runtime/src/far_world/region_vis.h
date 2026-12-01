@@ -99,4 +99,50 @@ private:
 // The draw decision for a submesh of a block outside the eye mask: hidden when its foreign set meets the eye mask.
 inline bool region_hides(const BlockSet& foreign, const BlockSet& eye_mask) noexcept { return (foreign & eye_mask).any(); }
 
+// ---- Region rule V7, "never nearer than the original" (REGION_VIS.md section 4b; record
+// distance-streaming-re/r4-01-madmatrix-session section 2.1) ------------------------------------------------------------
+//
+// The original shows a triangle of block B only while the mask point (TBlockManage +0x3C when set, else player 0:
+// BuildMask 0x8003A8D4) lies in one of B's own BDT boxes. Let d_own(c) be the distance from the triangle's centroid c to
+// the nearest of B's boxes (0 inside one). From a mask point nearer to c than d_own(c) the original therefore never shows
+// the triangle - B is not in that point's mask. The host follows: while B is outside the current mask, a triangle is
+// not drawn when |mask point - c| < d_own(c). Mad Matrix's red tower entrance (block 90's `_O_` panel, d_own 346-423)
+// is the case that showed it: a facade the hub sees from its own band and the original removes on approach.
+//
+// Granularity: at load, triangles with d_own >= kOwnDistanceMin are grouped into "near clusters" by a quantised d_own
+// (kNearBucketsPerOctave buckets per doubling) and a spatial cell of the cluster's scale; a cluster keeps the bounds of
+// its centroids and its largest d_own. At the draw a cluster is withheld when the mask point is nearer to its centroid
+// bounds than that largest d_own: no triangle the rule withholds is ever drawn (|p - c| >= distance(p, bounds)), and a
+// triangle withheld with it lies within about 1.6 d_own of the mask point (bucket ratio plus cell size). The constants
+// are one value for every stage (no stage lists, no per-stage tuning).
+inline constexpr float kOwnDistanceMin = 1.0f;   // below: on its own box's face (the r4-01 oracle's d >= 1 filter)
+inline constexpr int kNearBucketsPerOctave = 4;  // d_own buckets: ratio 2^(1/4) = 1.19
+inline constexpr float kNearCellShare = 0.25f;   // a cluster's cell edge: this share of its bucket's lower d_own...
+inline constexpr float kNearCellMin = 64.0f;     // ...but at least this many units
+
+// d_own: the distance from p to the nearest box (closed bounds; 0 inside or on one). No boxes: 0 (nothing withheld).
+float own_distance(const std::vector<Box>& own, const float p[3]) noexcept;
+// The d_own bucket: 0 below kOwnDistanceMin (never withheld), else 1 + floor(kNearBucketsPerOctave * log2(d)).
+std::uint32_t near_bucket(float d_own) noexcept;
+// The bucket's spatial cell edge.
+float near_cell(std::uint32_t bucket) noexcept;
+
+// One near cluster: the bounds of its triangles' centroids and the largest d_own among them. Index 0 of a layer's
+// table is the empty cluster (never withheld).
+struct NearLimit {
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    float d_own = 0.0f;
+};
+// Whether the cluster is withheld from mask point p: p is nearer to its centroid bounds than its largest d_own.
+inline bool near_hides(const NearLimit& n, const float p[3]) noexcept {
+    float s = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        const float d = p[k] < n.lo[k] ? n.lo[k] - p[k] : p[k] > n.hi[k] ? p[k] - n.hi[k] : 0.0f;
+        s += d * d;
+    }
+    return s < n.d_own * n.d_own;
+}
+// Grows `into` by `n` (bounds union, largest d_own): a layer's pre-test, which no cluster passes unless it does.
+void near_merge(NearLimit& into, const NearLimit& n) noexcept;
+
 }  // namespace far_world
