@@ -1057,6 +1057,7 @@ private:
         bool has_clock = false;
         u32 clock_task = 0, clock_slot_word = 0, clock_handle = 0;  // the oldest land set found last (revalidated)
         std::uint64_t pattern_draws = 0;               // submesh draws with a pattern frame, whole run (telemetry)
+        std::uint64_t dual_draws = 0;                  // FW-T2: submesh draws with the dual pass, whole run
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

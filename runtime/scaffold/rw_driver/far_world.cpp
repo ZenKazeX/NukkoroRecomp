@@ -639,6 +639,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
         const bool prelit = (rl.world_format & 0x08u) != 0u;
         const bool modulate = (rl.world_format & 0x40u) != 0u;
+        const bool second_uv = (rl.world_format & 0x80u) != 0u;  // kGeometryTextured2: the dual pass reads UV1
         // V1 / V2: the eye region (the current mask) withholds the triangles of this block that lie in the region of
         // a block it is never shown with (far_world/region_vis.h). A block of the current mask itself (drawn here only
         // while the guest has not loaded it) is shown whole, as the original shows it.
@@ -687,7 +688,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             const ::far_world::BlockInfo& b;
             const render::Recipe& r;
             float cutoff;
-            bool prelit, modulate, colocated, region_applies, patterned;
+            bool prelit, modulate, second_uv, colocated, region_applies, patterned;
             GEKKO_ALWAYS_INLINE void operator()(std::size_t j, bool near_withheld) const {
                 const ::far_world::DrawMaterial& dm = rl.materials[j];
                 bool withheld = colocated || near_withheld;
@@ -731,6 +732,18 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                     m.texture = render::TextureHandle{texture};
                     m.sampler = d.sampler_of(dm.filter_address);
                 }
+                if (dm.dual != 0u && dm.dual <= rl.duals.size()) {
+                    // FW-T2: the MatFX DUAL second pass, as matfx_layers builds it for the game's own sectors.
+                    const ::far_world::DualPass& dp = rl.duals[dm.dual - 1u];
+                    m.extra.kind = render::ExtraPass::Kind::Dual;
+                    m.extra.texture = render::TextureHandle{dp.texture};
+                    m.extra.sampler = dp.texture != 0u ? d.sampler_of(dp.filter_address) : render::Sampler{};
+                    m.extra.src = dp.src >= 1u && dp.src <= 10u ? static_cast<render::Blend>(dp.src - 1u) : render::Blend::One;
+                    m.extra.dst = dp.dst >= 1u && dp.dst <= 10u ? static_cast<render::Blend>(dp.dst - 1u) : render::Blend::One;
+                    m.extra.second_uv_set = second_uv;
+                    m.extra.alpha_cutoff = dp.has_alpha ? cutoff : 0.0f;
+                    ++d.fw_.dual_draws;
+                }
                 render::Recipe dr = r;
                 dr.alpha_cutoff = has_alpha ? cutoff : 0.0f;
                 if (g_far_world_xray)
@@ -747,7 +760,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             }
         };
         const SubmeshDraw draw_submesh{
-            *this, c, rl, b, r, cutoff, prelit, modulate, colocated, region_applies, patterned};
+            *this, c, rl, b, r, cutoff, prelit, modulate, second_uv, colocated, region_applies, patterned};
         if (!split) {
             for (std::size_t j = 0; j < split_first; ++j)
                 draw_submesh(j, false);
@@ -918,7 +931,10 @@ std::string RwDriver::far_world_report() const {
                   "[far-world] FW-T1 patterns: ADBs %zu (%zu with every frame in the dictionary), submesh draws with a "
                   "pattern frame %llu" "\n",
                   fw_.adbs.size(), usable, static_cast<unsigned long long>(fw_.pattern_draws));
-    return std::string(line) + patterns;
+    char duals[160];
+    std::snprintf(duals, sizeof(duals), "[far-world] FW-T2 dual: submesh draws with the MatFX DUAL second pass %llu" "\n",
+                  static_cast<unsigned long long>(fw_.dual_draws));
+    return std::string(line) + patterns + duals;
 }
 
 }  // namespace gekko::scaffold

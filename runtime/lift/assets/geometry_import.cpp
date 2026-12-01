@@ -21,6 +21,7 @@ constexpr std::uint32_t kFlagNative = 0x01000000;
 
 constexpr std::uint32_t kChunkMeshPlugin = 0x50E;
 constexpr std::uint32_t kChunkPreparedData = 0x510;
+constexpr std::uint32_t kChunkMatFxSector = 0x120;  // the MatFX plugin's world-sector extension: u32 effects enabled
 constexpr std::uint32_t kChunkSkin = 0x116;
 constexpr std::uint32_t kChunkDeltaMorph = 0x122;
 
@@ -409,6 +410,8 @@ bool import_sector(ByteView bytes, const Chunk& sector, WorldSector* out, std::s
     std::vector<Chunk> plugins;
     if (extension == nullptr || !children(bytes, *extension, &plugins))
         return fail(error, "atomic sector without its extension");
+    if (const Chunk* fx = find(plugins, kChunkMatFxSector); fx != nullptr && fx->size >= 4)
+        out->matfx = load_le32(bytes.data + fx->body()) != 0u;
     const Chunk* prepared = find(plugins, kChunkPreparedData);
     if (prepared == nullptr)
         return true;  // an empty sector

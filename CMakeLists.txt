@@ -4062,6 +4062,16 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME far_world_pattern_tests COMMAND far_world_pattern_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(far_world_pattern_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
+        # Far World FW-T2 (docs/far-world/REGION_VIS.md 4d): the MatFX DUAL second pass of the cached land - which
+        # submeshes carry it, against the asset census of every stage on the disc.
+        add_executable(far_world_dual_tests runtime/tests/far_world_dual_tests.cpp)
+        target_link_libraries(far_world_dual_tests PRIVATE shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_dual_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_dual_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_dual_tests COMMAND far_world_dual_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(far_world_dual_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

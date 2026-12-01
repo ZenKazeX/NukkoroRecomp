@@ -116,6 +116,9 @@ struct WorldSector {
     std::uint32_t attributes = 0;             // bit mask: 1 position, 2 colour, 4 UV0, 8 UV1
     std::uint32_t strips = 0;
     std::uint32_t strip_vertices = 0;
+    // The sector's MatFX extension (0x120) with effects on: the game draws its meshes through the MatFX sector pipeline,
+    // which adds the materials' MatFX layers (RpMatFXWorldSectorEnableEffects; scaffold pipelines.cpp pipeline_sector).
+    bool matfx = false;
 };
 
 struct World {

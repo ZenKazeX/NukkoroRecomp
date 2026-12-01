@@ -117,6 +117,25 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     std::map<std::tuple<std::uint32_t, std::int32_t, std::int32_t, std::int32_t>, std::uint16_t> near_index;
     const std::vector<Box>* own =
         regions != nullptr && block >= 0 && block < kRegionBlocks ? &regions->own[static_cast<std::size_t>(block)] : nullptr;
+    // FW-T2: which materials draw a DUAL second pass. The game adds it per sector (the MatFX sector pipeline); a material
+    // whose triangles lie in MatFX and in plain sectors is split by that (its MatFX part keyed with kDualKey), every
+    // other material keeps its one key (so the submesh order of a layer without such a mix is unchanged).
+    constexpr std::uint32_t kDualKey = 0x80000000u;
+    std::vector<std::uint8_t> dual_effect(world.materials.size(), 0u), in_fx(world.materials.size(), 0u),
+        in_plain(world.materials.size(), 0u);
+    for (std::size_t i = 0; i < world.materials.size(); ++i) {
+        const assets::EffectKind k = world.materials[i].effect;
+        dual_effect[i] = k == assets::EffectKind::Dual || k == assets::EffectKind::DualUvTransform ? 1u : 0u;
+        out->dual_materials += k == assets::EffectKind::Dual ? 1u : 0u;
+    }
+    for (const assets::WorldSector& s : world.sectors) {
+        out->matfx_sectors += s.matfx ? 1u : 0u;
+        if (s.mesh.vertex_count == 0u || s.mesh.indices.empty())
+            continue;
+        for (const assets::MeshData::Submesh& sub : s.mesh.submeshes)
+            if (sub.material < world.materials.size())
+                (s.matfx ? in_fx : in_plain)[sub.material] = 1u;
+    }
     for (assets::WorldSector& s : world.sectors) {
         assets::MeshData& sm = s.mesh;
         if (sm.vertex_count == 0u || sm.indices.empty())
@@ -169,6 +188,12 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
         }
         m.vertex_count += sm.vertex_count;
         for (const assets::MeshData::Submesh& sub : sm.submeshes) {
+            // FW-T2: a mixed dual material's MatFX part takes its own key (see kDualKey).
+            const std::uint32_t key_material =
+                s.matfx && sub.material < world.materials.size() && dual_effect[sub.material] != 0u &&
+                        in_plain[sub.material] != 0u
+                    ? sub.material | kDualKey
+                    : sub.material;
             for (std::uint32_t i = 0; i + 2u < sub.index_count; i += 3u) {
                 const std::uint32_t t[3] = {sm.indices[sub.first_index + i], sm.indices[sub.first_index + i + 1u],
                                             sm.indices[sub.first_index + i + 2u]};
@@ -222,10 +247,10 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                         ++out->near_triangles;
                     }
                 }
-                std::vector<std::uint32_t>& list = by_group_material[{group, placeless, sub.material}];
+                std::vector<std::uint32_t>& list = by_group_material[{group, placeless, key_material}];
                 for (const std::uint32_t v : t)
                     list.push_back(base + v);
-                std::vector<std::uint32_t>& split = by_near[{group, placeless, sub.material, cluster}];
+                std::vector<std::uint32_t>& split = by_near[{group, placeless, key_material, cluster}];
                 for (const std::uint32_t v : t)
                     split.push_back(base + v);
             }
@@ -237,8 +262,12 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     out->world_textures.reserve(world.materials.size());
     for (const assets::MaterialRecord& r : world.materials)
         out->world_textures.push_back(r.texture.present ? r.texture.name : std::string{});
-    const auto add_submesh = [&](const std::vector<std::uint32_t>& list, std::uint32_t material, std::uint16_t group,
+    const auto add_submesh = [&](const std::vector<std::uint32_t>& list, std::uint32_t key_material, std::uint16_t group,
                                  bool placeless, std::uint16_t cluster) {
+        const std::uint32_t material = key_material & ~kDualKey;
+        // FW-T2: the pass the game draws: a dual material in MatFX sectors only, or the MatFX part of a mixed one.
+        const bool dual = material < world.materials.size() && dual_effect[material] != 0u &&
+                          ((key_material & kDualKey) != 0u || (in_fx[material] != 0u && in_plain[material] == 0u));
         assets::MeshData::Submesh sub;
         sub.first_index = static_cast<std::uint32_t>(m.indices.size());
         sub.index_count = static_cast<std::uint32_t>(list.size());
@@ -253,6 +282,20 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
             sm.texture = r.texture.name;
             sm.filter_address = r.texture.filter_address;
             sm.ka = r.ambient;
+            if (dual) {
+                // matfx_layers: DUAL's slot, or DUALUVTRANSFORM's second (the UV transform is in the other slot).
+                for (std::uint32_t k = 0; k < r.slot_count && k < 2u; ++k) {
+                    const assets::EffectSlot& slot = r.slots[k];
+                    if (slot.type != 4u)
+                        continue;
+                    sm.dual = true;
+                    sm.dual_texture = slot.texture.present ? slot.texture.name : std::string{};
+                    sm.dual_filter = slot.texture.filter_address;
+                    sm.dual_src = slot.src_blend;
+                    sm.dual_dst = slot.dst_blend;
+                    break;
+                }
+            }
         }
         sm.region_group = group;
         sm.placeless = placeless;
@@ -864,6 +907,32 @@ void WorldCache::integrate_geometry(Result& result) {
                 dm.colour[k] = static_cast<float>(sm.colour[k]) / 255.0f;
             dm.filter_address = sm.filter_address;
             dm.ka = sm.ka;
+            if (sm.dual) {
+                // FW-T2: the dual pass (shared by the submeshes that draw the same one, at most 255 per layer).
+                DualPass dp;
+                if (!sm.dual_texture.empty()) {
+                    const auto found = textures_.find(upper(sm.dual_texture));
+                    if (found != textures_.end()) {
+                        dp.texture = found->second.handle;
+                        dp.has_alpha = found->second.has_alpha;
+                    } else {
+                        ++telemetry_.textures_missing;
+                    }
+                }
+                dp.filter_address = sm.dual_filter;
+                dp.src = sm.dual_src;
+                dp.dst = sm.dual_dst;
+                std::size_t k = 0;
+                while (k < rl.duals.size() &&
+                       !(rl.duals[k].texture == dp.texture && rl.duals[k].has_alpha == dp.has_alpha &&
+                         rl.duals[k].filter_address == dp.filter_address && rl.duals[k].src == dp.src &&
+                         rl.duals[k].dst == dp.dst))
+                    ++k;
+                if (k == rl.duals.size() && k < 255u)
+                    rl.duals.push_back(dp);
+                if (k < rl.duals.size())
+                    dm.dual = static_cast<std::uint8_t>(k + 1u);
+            }
             if (sm.textured) {
                 const auto found = textures_.find(upper(sm.texture));
                 if (found != textures_.end()) {

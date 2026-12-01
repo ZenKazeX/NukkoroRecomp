@@ -109,6 +109,12 @@ struct SubmeshMaterial {
     std::uint32_t piece_first = 0, pieces = 0;
     // FW-T1 (patterns.h): the world material the submesh's triangles use (index into LayerGeometry::world_textures).
     std::uint32_t world_material = 0xFFFFFFFFu;
+    // FW-T2: the MatFX DUAL second pass the game draws for these triangles (their sector runs the MatFX pipeline and
+    // the material has a DUAL / DUALUVTRANSFORM effect: pipelines.cpp matfx_layers): the second texture's name in the
+    // stage's dictionary (empty: none), its filter / addressing word and the blend pair (the asset's RW enumeration).
+    bool dual = false;
+    std::string dual_texture;
+    std::uint32_t dual_filter = 0, dual_src = 0, dual_dst = 0;
 };
 
 // One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material and
@@ -136,6 +142,8 @@ struct LayerGeometry {
     // FW-T1 (patterns.h): each world material's texture name in material order ("" without a texture), the input of
     // 0x8004FC8C's matching.
     std::vector<std::string> world_textures;
+    // FW-T2 census: the world's materials with a DUAL effect, its sectors with MatFX on.
+    std::uint32_t dual_materials = 0, matfx_sectors = 0;
     std::uint32_t world_format = 0;          // RpWorld flags: 0x08 prelit, 0x40 modulate, 0x04 / 0x80 textured
     std::uint32_t sectors = 0;
     std::uint32_t light_slot_vertices = 0;   // assets/light_slots.h, as the guest's sector import applies it
@@ -186,6 +194,15 @@ struct DrawMaterial {
     std::uint16_t region_group = 0;  // ResidentLayer::region_groups
     bool placeless = false;          // SubmeshMaterial::placeless
     std::uint32_t world_material = 0xFFFFFFFFu;  // SubmeshMaterial (FW-T1)
+    std::uint8_t dual = 0;  // FW-T2: 1 + index into ResidentLayer::duals (0: no second pass)
+};
+
+// FW-T2: a submesh's MatFX DUAL second pass as the renderer draws it (render::ExtraPass::Kind::Dual).
+struct DualPass {
+    std::uint32_t texture = 0;  // renderer handle (0: the material names none, or the dictionary lacks it)
+    bool has_alpha = false;     // the second texture's has-alpha word: the layer's cut-off applies to the pass
+    std::uint32_t filter_address = 0;
+    std::uint32_t src = 0, dst = 0;  // the RW blend enumeration (1..10)
 };
 
 // V7's draw data of a layer that has a split set (LayerGeometry): held apart from ResidentLayer so that the draw's hot
@@ -210,6 +227,7 @@ struct ResidentLayer {
     // FW-T1 (LayerGeometry::world_textures) and the driver's draw-time match of it against the stage's ADB list: per
     // submesh the ADB index or -1, valid for the list epoch it was made for.
     std::vector<std::string> world_textures;
+    std::vector<DualPass> duals;  // FW-T2 (DrawMaterial::dual)
     std::vector<std::int16_t> patterns;
     std::uint32_t patterns_epoch = 0;
     std::uint32_t world_format = 0;

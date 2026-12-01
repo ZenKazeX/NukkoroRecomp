@@ -241,6 +241,39 @@ cap counted in pairs), frame names;
 over every stage on the disc: the stage's ADBs against every cached layer, Mad Matrix's matches are the data streams
 `s0403_knp*` on glare layers only, and every frame of a matched pattern is in its stage's texCM.
 
+## 4d. MatFX DUAL second pass on cached land (FW-T2), added 2026-12-01
+
+Record: `distance-streaming-re\r4-02-stage-specific-visibility\README.md` E4 / 3.4. The cache drew every submesh with
+one texture (`render::Combine::OneStage`, no extra pass); the guest draws a land sector's DUAL materials with a second
+textured pass (`pipelines.cpp` pipeline_sector -> matfx_layers, `render::ExtraPass::Kind::Dual`). Far land of Sky Troops
+(51 DUAL land materials), Prison Island (38), Glyphic Canyon (20) and 8 more stages lost its second layer.
+
+**The original's condition (VERIFIED in our guest path, which draws the original's sectors):** a mesh gets the dual pass
+when its sector runs the MatFX sector pipeline (the sector's MatFX extension 0x120 enabled; pipeline_sector compares the
+sector's pipeline with the MatFX one) and its material's MatFX effect is DUAL (4) or DUALUVTRANSFORM (6). The pass takes
+the dual slot's texture and its filter / addressing, the slot's blend pair (RW enumeration 1..10), UV set 1 when the
+world has two UV sets (flag 0x80), the layer's cut-off when the second texture has alpha. DUALUVTRANSFORM's matrices
+are set at run time by UV animations; land has none (r4-02 census: no UV animation on land), so both layers draw with
+the identity, as the guest's do.
+
+**The host:**
+- Import (`assets/geometry_import.*`): an atomic sector records its MatFX extension (`WorldSector::matfx`).
+- Load (`world_cache.cpp` merge_world): a submesh carries the pass (`SubmeshMaterial::dual`, the second texture's name,
+  filter and blend pair) exactly when its triangles come from MatFX sectors and its material has the effect. A DUAL
+  material that also has triangles in plain sectors is split by that (its MatFX part under its own key); every other
+  material keeps its single key, so a layer without such a mix keeps step 16's submesh order. uv1 is already merged.
+- Integration: the second texture resolved in the stage's dictionary (`ResidentLayer::duals`, shared by the submeshes
+  that draw the same pass; `DrawMaterial::dual` indexes it).
+- Draw (`far_world.cpp`): the same `ExtraPass` matfx_layers builds for the guest's own sectors.
+
+**Tests** (`far_world_dual_tests`): every block of every stage on the disc: the land DUAL materials per stage equal the
+asset census (r4-02 E4: 0402 51, 0301 38, 0201 20, 0503 17, 0404 16, 0501 15, 0600 15, 0603 10, 0302 9, 0602 3, 0300
+2); per layer, the triangles of the submeshes that carry the pass equal an independent recount (the layer's world
+imported again: triangles of MatFX sectors with a DUAL / DUALUVTRANSFORM material; 0 differences); the 205 MatFX
+sectors of the census; the blend pairs are listed (MEASURED: 5/6 x107, 5/2 x88, 1/2 x6, 1/5 x6 cached submeshes) and
+the second textures missing from texCM (one: stg0603 `stg0603tn038`, drawn without its second texture, the cache
+having only texCM; INFERRED: the guest finds it in a layer's own `_TEX` set).
+
 ## 5. The eye when camera and player are in different regions
 
 The eye region is the original's: player 0's point (or TBlockManage +0x3C), never the camera. When the camera stands
