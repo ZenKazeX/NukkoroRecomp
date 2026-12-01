@@ -1,4 +1,4 @@
-# Region visibility: results (2026-12-01)
+# Region visibility: results (2026-12-01; V7 in section 7)
 
 Design: `REGION_VIS.md`. Exe `.build\rv1\ShadowTheHedgehog.exe`, md5 b67e9ebd194e35d560bfb20eb5fee06f (commit b51d34c;
 later commits change tests and docs only). Every run went through `.coord\coord.ps1 -Session ds-region-vis`. Scripts and
@@ -269,6 +269,104 @@ headless A/B of 6.5 measures it), the GPU frame time (the renderer leaves `gpu_f
 timer queries), and retired instructions (no hardware-counter access without administrator rights). Cycles are
 QueryThreadCycleTime.
 
+## 7. V7, never nearer than the original (2026-12-01)
+
+Design: `REGION_VIS.md` 4b. Branch `rewrite/ds-region-v7` from ds-integration aaf2ec5 (step 16). Exe
+`.build\v7\ShadowTheHedgehog.exe`, md5 88e0067e5063bf915b0e1b5de4a7c762 (commit f3c1312; later commits change docs
+only). Every run went through `.coord\coord.ps1 -Session ds-region-v7`; scripts in `.build\v7-scratch\`
+(`v7_accept.ps1`, `recs.cmd`, `rep.cmd`, `d3.cmd`), runs in `.build\v7runs\`. Effective settings were read from each
+run's own output (`result.json` env, the errata line, `[far-world] on: ... region rule on, V7 on|off`). MEASURED
+unless marked.
+
+### 7.1 Static (far_world_region_tests, every stage on the disc)
+
+| Check | Result |
+|---|---|
+| Route oracle (r4-01 `route_oracle.py` ported): 26,567 layout points of 44 stages, the host's whole draw decision | **0 rows** on every stage (no triangle drawn nearer than its d_own) |
+| The same oracle on step 16's drawing (`FAR_WORLD_ORACLE_NO_V7=1`, rows within 1,500 units) | 3,134 rows on 20 stages (Python r4-01: 2,866 on 19). Equal on 14 stages; the differences come from the host rules the Python re-statement leaves out or words differently (eye regions without backdrop-only blocks, local `_N_` / `_D_` details, backdrop layers only in the mask): stg0404 0 vs 177 (its rows are backdrop layers, never drawn outside the mask), 0501 927 vs 531, 0201 188 vs 100, 0401 141 vs 173, 0403 114 vs 117, 0202 134 vs 138 (INFERRED from the rule differences, not row by row) |
+| Mad Matrix #312 (warp hole, raised 60) | all 16 triangles of block 90 `_O_` withheld (nearest 166, d_own 423) |
+| Hub points farther than block 90's largest d_own (580 layout points) | nothing of block 90 withheld |
+| Cosmic Fall + Westopolis, every layout point, triangles 5,000 units or more away | 0 withheld (24.2 million triangle-points drawn) |
+| Near clusters | 92,382 triangles with d_own >= 1; each lies in a cluster whose bounds and d_own cover it; the pieces of every cut submesh hold exactly its triangles |
+| Over-withholding (withheld with a cluster although farther than its own d_own) | 310,139 of 1,269,076 withheld triangle-points; worst 2.28 x d_own (cells of at least 128 units) |
+
+### 7.2 Original compatibility and modern path
+
+- Original compatibility (`-Env @('SHADOW_RETAIL_SHOE_JETS=1','SHADOW_ERRATA_E7=0')`, gate.ps1 in-process): **PASS 12 /
+  12**, references untouched (`.build\gate\v7-original`); E7 constructed 0 in every run.
+- Modern (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12, the two differing checks are exactly step 16's state digests
+  (Westopolis 3180204493e7, Final Haunt 4700079a19a9); every other check equal; E7 constructed 6 / 8 (> 0).
+
+### 7.3 Far World ON = OFF (modern defaults)
+
+| Recording | ON vs OFF | ON vs step 16 ON |
+|---|---|---|
+| Westopolis gate tape (`SHADOW_CHECK_LOG`) | 315 / 315 | 315 / 315 |
+| Final Haunt gate tape | 119 / 119 | 119 / 119 |
+| rec-west1, 3 jets / 4 jets | 239 / 239, 239 / 239 | equal |
+| rec-play1 | every group but mission (84 lines differ in the mission pointer words only, as step 16) | equal |
+| rec-madmatrix1 (the user's session) | 444 / 444 recorded checkpoints in both; ON = OFF on every line | - |
+
+Westopolis and Final Haunt Far World ON captures (step 16's ten each): **byte-identical to step 16** (concatenated md5
+02f4e31690e7 / cd1cde1c576b). V7 acts on Westopolis (rec-west1: 736 cut submesh draws, 11,041 pieces withheld) but
+nothing it withholds is in view at those ten frames.
+
+### 7.4 Mad Matrix pictures, 1920x1080 (`.build\v7runs\pics\`)
+
+ON vs OFF mean picture difference (96x54, 0-255), every 60 frames from 11,400 (`on_vs_off_diff.tsv`):
+
+| Frames | Before (V7 off, same exe) | After (V7) |
+|---|---|---|
+| 12,600 / 12,660 / 12,720 (the entrance) | 7.17 / 23.08 / 33.17 | **0.00 / 0.00 / 0.00** |
+| 11,580 .. 13,020 | 1.55 .. 33.17 | 0.00 .. 0.03 |
+| 11,520 | 0.23 | **0.13** (over the 0.1 limit) |
+| 11,400 / 11,460 | 0.07 / 0.08 | 0.07 / 0.08 |
+
+The panel is gone (`entrance_12600.png`, `entrance_12660.png`, `entrance_12720.png`: before / after / Far World OFF):
+after = OFF. The one frame over 0.1 is 11,520 (0.13): small dark gaps beside the hub-side doorway (`g11520.png`). It is
+not block 90: r4-01's run with block 90 skipped shows 0.20 there (`b3_s90_diff.tsv`); it is other cached land seen
+through the doorway from the hub band, which V7 keeps (the eye is farther than its d_own). Not settled per block (open).
+
+D2 (the interior and the hub see each other) is **not** changed by V7: 10.27 / 11.61 / 3.35 at 17,700 / 18,000 /
+18,300, 7.25 / 8.87 at 21,900 / 22,800, 8.03 at 24,300 - the values r4-01 measured on step 16. r4-01's expectation that
+V7 removes the near part of block 98's pillars from the lanes was INFERRED; with the interior's eye farther than the
+hub towers' d_own nothing is withheld there. D2 stays a policy question (V8, undecided).
+
+### 7.5 Speed (exclusive interleaved A/B against step 16 c6ad8117, `ab_summary.py`, median [min .. max])
+
+| A/B | Game-thread CPU, step 16 -> V7 | Cycles | Verdict |
+|---|---|---|---|
+| Westopolis x10, Far World OFF | 20.656 [20.344 .. 20.797] -> 20.695 [20.562 .. 20.828] s (+0.19 %) | +0.28 % | inside the spread |
+| Westopolis x5, Far World ON | 22.609 [22.391 .. 22.875] -> 22.750 [22.562 .. 22.922] s (+0.62 %, B lower 0/5) | +0.65 % | inside the spread |
+
+Deterministic counters equal in every run of both arms. The first version (whole layer from a full split set while any
+cluster was near) cost +10 % cache draws and +1.38 % game-thread CPU on Westopolis ON, **outside** the spread; the
+piece version (only the cut submeshes) adds 0.6 % cache draws (4,801,563 -> 4,831,177). ON is still higher in every
+round (0 / 5): no gain or parity claimed, inside the spread by the rule.
+
+### 7.6 D3, the goal-side spiral (rec-madmatrix1 frame 24,300, `pics\d3_24300.png`)
+
+One run per switch at frame 24,300 (Far World ON, V7 exe; settings read back from each run's `env.txt` / log; all runs
+419 / 419 checkpoints). The current mask at the goal is {89, 97, 98} (r4-01), so the guest draws those and the cache
+draws 90-96 among others.
+
+| Run | Pink spiral | Red glow behind it |
+|---|---|---|
+| ON | yes | yes |
+| `SKIP_LAYERS=0x6000` (`_G_`, `_GL_` off) | **yes** (bluish, without its bloom) | gone |
+| `SKIP_BLOCKS=90..94` | yes | gone (the hub arch and its blue rig behind it appear) |
+| `SKIP_BLOCKS=95,96` | **gone** (a small remnant at its foot) | yes |
+| `SKIP_BLOCKS=89..98` | gone | gone |
+| OFF | no (a small hook of guest land only) | no |
+
+**Cause (MEASURED by the switches):** the spiral is land geometry (not glare) of the tube blocks 95 / 96, the red glow
+is the glare of blocks 90-94; all are cached blocks outside the interior's mask, drawn by the host. It is not glare
+alone, not an entity and not W-E. The tube lies outside the interior's boxes (V1 does not fire), is not co-located with
+it (V5), its glare stands in its own region (V6), and the goal is farther from it than its d_own (V7 keeps it: the
+original shows it from inside the tube's own boxes at that distance). It is the D2 case (separate spaces joined by the
+tube, V8) plus beyond-far glare (V9); both are user decisions not taken, so **D3 is not fixed under V7** and nothing
+was implemented for it.
+
 ## Open
 
 - (First pass, resolved by V5 / V6 in section 6.) The arena's remaining cache picture: the hub's glow and underside
@@ -282,3 +380,8 @@ QueryThreadCycleTime.
 - V3 (BlockChange) is exercised by no tape; the hook and its fallback are covered by code reading only.
 - The symmetric case (corridor geometry seen from the hub) is handled by the same rule (97 / 98 inside the hub's lower
   boxes are withheld from hub eyes); not checked live (rec-play1 never stands in the hub).
+- V7 (section 7): rec-madmatrix1 frame 11,520 stays at 0.13 ON vs OFF (limit 0.1): cached land seen through the
+  entrance from the hub band, not block 90 (r4-01's block-90 skip gives 0.20 there); not identified per block.
+- V7 leaves D2 and D3 unchanged (7.4, 7.6): separate spaces (V8) and beyond-far glare (V9) await the user's decision.
+- V7 withholds a little more than the exact per-triangle rule (clusters; worst 2.28 x d_own); only Far World's own
+  addition is affected, never the original's view.
