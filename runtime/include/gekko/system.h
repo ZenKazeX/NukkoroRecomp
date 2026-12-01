@@ -231,9 +231,6 @@ public:
     bool install_event_far_erratum(bool far_world) {
         return errata::install_event_far_erratum(cpu_, errata_stats_, far_world);
     }
-    bool install_soldier_look_erratum(bool far_world) {
-        return errata::install_soldier_look_erratum(cpu_, errata_stats_, far_world);
-    }
     NativeIpl& ipl() noexcept { return *ipl_; }
     const NativeIpl& ipl() const noexcept { return *ipl_; }
     // The host side of OSReport (gekko/native_os_report.h): the lines the game printed to the debug console.

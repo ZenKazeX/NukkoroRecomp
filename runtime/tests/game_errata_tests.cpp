@@ -30,6 +30,10 @@
 //   - 0x80038148's only call site is the RG1 callback 0x80046438; the init and the update store the clock;
 //   - errata::install registers the hook at 0x80038148, and SHADOW_ERRATA_E3=0 leaves it out.
 //
+// E7 BK_SOLDIER look-at flag (added 2026-12-01; new checks, no earlier expectation changed): the errata entry clears
+// a garbage +0x359 and counts it, leaves a 0 byte alone; errata::install registers the hook at the base constructor
+// 0x8018CDB0 in every mode (no Far World argument), and SHADOW_ERRATA_E7=0 leaves it out.
+//
 // usage: game_errata_tests <sys/main.dol>
 
 #include "gekko/cpu.h"
@@ -427,15 +431,49 @@ int main(int argc, char** argv) {
             Cpu cpu{bus};
             errata::Stats stats;
             check(errata::install(cpu, stats), "install");
-            bool hooked = false, hooked_e2 = false, hooked_e3 = false;
+            bool hooked = false, hooked_e2 = false, hooked_e3 = false, hooked_e7 = false;
             for (const auto& entry : cpu.hle_entries()) {
                 hooked |= entry.address == errata::kEnemyBaseAiConstructor;
                 hooked_e2 |= entry.address == errata::kPlayerMotionConstructor;
                 hooked_e3 |= entry.address == errata::kLandLayerReady;
+                hooked_e7 |= entry.address == errata::kBkSoldierConstructor;
             }
             check(hooked, "the fix is hooked at the EnemyBaseAI constructor");
             check(hooked_e2, "E2 is hooked at the PlayerMotion constructor");
             check(hooked_e3, "E3 is hooked at 0x80038148");
+            check(hooked_e7, "E7 is hooked at the BK_SOLDIER base constructor");
+        }
+        {
+            _putenv_s("SHADOW_ERRATA_E7", "0");
+            GuestMemory bus;
+            Cpu cpu{bus};
+            errata::Stats stats;
+            bool hooked_e7 = false;
+            check(errata::install(cpu, stats), "install without E7");
+            for (const auto& entry : cpu.hle_entries()) hooked_e7 |= entry.address == errata::kBkSoldierConstructor;
+            check(!hooked_e7, "SHADOW_ERRATA_E7=0 leaves E7 out");
+            _putenv_s("SHADOW_ERRATA_E7", "");
+        }
+        {
+            // E7's entry on a soldier whose look-at byte holds garbage, then on one whose byte is 0.
+            GuestMemory bus;
+            Cpu cpu{bus};
+            errata::Stats stats;
+            cpu.reset();
+            cpu.set_msr(cpu.msr() | kMsrDR | kMsrIR | kMsrFP);
+            cpu.gpr[3] = kObject;
+            bus.write8(kObject + errata::kBkSoldierLookOffset, 0xA7u);
+            bus.write8(kObject + errata::kBkSoldierLookOffset - 1u, 0x5Au);
+            bus.write8(kObject + errata::kBkSoldierLookOffset + 1u, 0x3Cu);
+            const bool served = errata::bk_soldier_constructor_entry(cpu, stats);
+            check(!served, "E7 declines (the constructor's own body runs)");
+            check(bus.read8(kObject + errata::kBkSoldierLookOffset) == 0u, "E7 clears a garbage look-at byte");
+            check(bus.read8(kObject + errata::kBkSoldierLookOffset - 1u) == 0x5Au &&
+                      bus.read8(kObject + errata::kBkSoldierLookOffset + 1u) == 0x3Cu,
+                  "E7 touches only +0x359");
+            (void)errata::bk_soldier_constructor_entry(cpu, stats);
+            check(stats.soldiers_constructed == 2u && stats.soldier_look_cleared == 1u,
+                  "E7 stats: two constructions, one garbage byte cleared");
         }
         {
             _putenv_s("SHADOW_ERRATA_E3", "0");

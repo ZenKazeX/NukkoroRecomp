@@ -135,18 +135,6 @@ bool bk_soldier_constructor_entry(Cpu& c, Stats& stats) {
     return false;
 }
 
-bool install_soldier_look_erratum(Cpu& cpu, Stats& stats, bool far_world) {
-    const char* env = std::getenv("SHADOW_ERRATA");
-    if (env != nullptr && env[0] == '0') return false;
-    const char* e7 = std::getenv("SHADOW_ERRATA_E7");
-    const bool on = e7 != nullptr && (e7[0] == '0' || e7[0] == '1') ? e7[0] == '1' : far_world;
-    if (!on || cpu.has_hle(kBkSoldierConstructor)) return false;
-    cpu.install_hle(
-        kBkSoldierConstructor, [&stats](Cpu& c) { return bk_soldier_constructor_entry(c, stats); },
-        "errata E7: BK_SOLDIER look-at flag +0x359 initialised to 0 (declines)");
-    return true;
-}
-
 bool install(Cpu& cpu, Stats& stats) {
     const char* env = std::getenv("SHADOW_ERRATA");
     if (env != nullptr && env[0] == '0') return false;
@@ -162,6 +150,12 @@ bool install(Cpu& cpu, Stats& stats) {
     cpu.install_hle(
         kPlayerMotionConstructor, [&stats](Cpu& c) { return player_motion_constructor_entry(c, stats); },
         "errata E2: PlayerMotion toggle counter +0x3EC initialised to 0 (declines)");
+    // SHADOW_ERRATA_E7=0 leaves E7 out (the original's stale byte).
+    const char* e7 = std::getenv("SHADOW_ERRATA_E7");
+    if (e7 == nullptr || e7[0] != '0')
+        cpu.install_hle(
+            kBkSoldierConstructor, [&stats](Cpu& c) { return bk_soldier_constructor_entry(c, stats); },
+            "errata E7: BK_SOLDIER look-at flag +0x359 initialised to 0 (declines)");
     return true;
 }
 

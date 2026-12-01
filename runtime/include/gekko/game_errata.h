@@ -69,18 +69,18 @@
 //   On with --far-world (W-C), off otherwise; SHADOW_ERRATA_E6=1 / =0 overrides either way; SHADOW_ERRATA=0 keeps it
 //   off.
 //
-// E7 (Far World, 2026-12-01) BK_SOLDIER's look-at flag +0x359 is never initialised.
+// E7 (user 2026-12-01, both modes) BK_SOLDIER's look-at flag +0x359 is never initialised.
 //   BK_SOLDIER's constructor (create 0x8018CAD0 -> 0x8018CCEC -> base 0x8018CDB0) does not write the byte at +0x359;
 //   only its AI states store it (0 / 1: 0x8017F5EC, 0x8017FA80 and siblings, through the AI's owner). Its head-bone
 //   callback 0x8018F9E4 (registered on node 0x15 by 0x8018E3BC) reads it every frame: nonzero, and the target in sight
 //   (0x8018D4D4), it turns the head toward the target. Before the first state stores it the byte is whatever the
 //   0x438-byte block's earlier user left in the heap - so the soldier's aim (and what follows from it) depends on the
-//   game heap's history. Far World changes that history (inactive far entities live in the far arena), so with Far
-//   World on a soldier can start with another stale byte than the original: found on the user's Westopolis recording
-//   rec-west1 (allocation 992900, byte 0x359 alone restores ON == OFF on every checkpoint; docs/far-world/ACTIVATION.md
-//   section 8). Fix (with --far-world only, so Far World off stays the original bit for bit): the byte is 0 - the value
-//   the states store when the soldier does not aim - when the base constructor starts (no constructor in the chain
-//   writes it). SHADOW_ERRATA_E7=1 / =0 overrides either way; SHADOW_ERRATA=0 keeps it off.
+//   game heap's history: on the user's Westopolis recording rec-west1 the original's result there changes with the
+//   shoe-jet count alone (3 or 4 jets allocate differently), and Far World changes the history too (found by bisection:
+//   allocation 992900, byte 0x359 alone; docs/far-world/ACTIVATION.md section 9). Fix, in both modes like E1 / E2
+//   (the user's decision): the byte is 0 - the value the states store when the soldier does not aim - when the base
+//   constructor starts (no constructor in the chain writes it). SHADOW_ERRATA_E7=0 leaves it out; SHADOW_ERRATA=0
+//   keeps every erratum off.
 
 #include "gekko/types.h"
 
@@ -161,11 +161,9 @@ bool event_script_loaded_entry(Cpu& c, Stats& stats);
 // owner of 0x8017438C applies it; otherwise a declining hook does. Returns whether E6 is on.
 bool e6_requested(bool far_world) noexcept;
 bool install_event_far_erratum(Cpu& cpu, Stats& stats, bool far_world);
-// E7 at BK_SOLDIER's base constructor entry (r3 = this): +0x359 becomes 0. Declines.
+// E7 at BK_SOLDIER's base constructor entry (r3 = this): +0x359 becomes 0. Declines. Installed by install()
+// (SHADOW_ERRATA_E7=0 leaves it out).
 bool bk_soldier_constructor_entry(Cpu& c, Stats& stats);
-// E7: on with --far-world, off without it; SHADOW_ERRATA_E7=1 / =0 overrides; SHADOW_ERRATA=0 keeps it off. Returns
-// whether E7 is on.
-bool install_soldier_look_erratum(Cpu& cpu, Stats& stats, bool far_world);
 // E4 is installed with the native message system (native_message_voice_owner.cpp), not here: it needs the owner.
 
 }  // namespace errata
