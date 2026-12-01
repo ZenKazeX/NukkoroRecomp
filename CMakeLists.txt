@@ -3232,15 +3232,16 @@ if(SHADOW_BUILD_TESTS)
             add_test(NAME setobj_contract_tests COMMAND setobj_contract_tests "${SHADOW_RECOMP_DOL}")
         endif()
         set_tests_properties(setobj_contract_tests PROPERTIES TIMEOUT 3600 LABELS "reference;native-contract")
-        # fix-misc: Far World rule R3 - one 0x801A9088 per far life across the orig_seen hand-over (far_world/entity_range).
-        add_executable(far_world_start_rule_tests runtime/tests/far_world_start_rule_tests.cpp)
-        target_link_libraries(far_world_start_rule_tests PRIVATE shadow_lift shadow_runtime_reference)
+        # ds-enemy-split: enemies keep the original spawn and activation, world residency loads far (far_world/entity_range,
+        # docs/far-world/ENEMY_SPLIT.md). Replaces far_world_start_rule_tests (rule R3: enemies have no far life any more).
+        add_executable(far_world_enemy_rule_tests runtime/tests/far_world_enemy_rule_tests.cpp)
+        target_link_libraries(far_world_enemy_rule_tests PRIVATE shadow_lift shadow_runtime_reference)
         if(MSVC)
-            target_compile_options(far_world_start_rule_tests PRIVATE /W4 /permissive-)
-            set_property(TARGET far_world_start_rule_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+            target_compile_options(far_world_enemy_rule_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_enemy_rule_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         endif()
-        add_test(NAME far_world_start_rule_tests COMMAND far_world_start_rule_tests)
-        set_tests_properties(far_world_start_rule_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
+        add_test(NAME far_world_enemy_rule_tests COMMAND far_world_enemy_rule_tests)
+        set_tests_properties(far_world_enemy_rule_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
         # ds-fix-sound: a far entity makes no sound-effect request before orig_seen (docs/distance-streaming/sound-fix).
         add_executable(far_world_sound_tests runtime/tests/far_world_sound_tests.cpp)
         target_link_libraries(far_world_sound_tests PRIVATE shadow_lift shadow_runtime_reference)

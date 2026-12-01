@@ -45,22 +45,28 @@ reverse-engineering record `H:\ShadowTheHedgehogDiskGC_Extract\distance-streamin
 - **Collision:** far entities need ground. The cache exposes its blocks to collision queries issued by **far
   entities and Far-World-added queries only**; original queries see the original block set (decision 4, default).
 
-### 2.2 Entity range (objects and enemies) - `runtime/src/far_world/entity_range.*`
+### 2.2 World residency vs gameplay activation - `runtime/src/far_world/entity_range.*` (revised 2026-11-30)
 
+The user's split (2026-11-30, `ENEMY_SPLIT.md`): what loads and renders far is the **world**; **enemies and
+everything that spawns, carries or triggers them** spawn and activate exactly as the original game does. The two
+halves are separate components with one-way interfaces:
+
+| Layer | Owner | Decides | Reads | Never reads |
+|---|---|---|---|---|
+| World residency: landscape geometry | `world_cache.*`, landstream | which blocks are resident host-side, by camera priority and budget | the stage's BDT and archives, the camera | entity ranges, the layout, any entity state |
+| World residency: landscape collision | `world_collision.*` | which blocks' collision answers the queries Far World adds | the world cache | entity ranges (no entity asks it since the enemy split) |
+| World residency: far layout objects | `entity_range.cpp` (`far_class`, `spawn_test` / `leave_test`) | spawn of the (a) / (b) classes at 8x their authored range, leave at that + 10 % + 50 | the layout entry, the eye | - |
+| Gameplay activation | the original game (layout pass 0x800CAC08 / 0x800CAA2C, TrySpawn 0x800CA8D8, the range owner) | spawn, leave, registry, lock-on, AI, weapons, mission counters of every (c) / (d) / other class | the original range | anything Far World computes |
+
+- `orig_seen` remains only as the book-keeping of a far object: the first pass in which the original would have
+  spawned it ends its sound hold (B13); nothing else is held or handed over.
 - Replaces the proxy path (`scaffold/rw_driver/far_objects.*`, stand-ins the user rejected).
-- **Spawn** at the far range (render range per class family), **leave** at far range + hysteresis. The original
-  range test is still evaluated every frame per entry: the first frame it would have spawned the entity sets
-  `orig_seen` - from then on the entity has its full original behaviour.
-- **Gated until `orig_seen`** (from `fardist\PLAN.md` audit + RE 02): lock-on/target-list registration (0x801E7438),
-  enemy registry registration (0x801A2D6C) and its id, damageability, search cylinders reaching beyond the original
-  range, unranged target searches (0x802074A8, 0x80295E2C, 0x8020695C, 0x803492C4), mission counters, switches,
-  pending-resource requests that would pause spawning (SuctionPillar, bosses).
-- **Allowed before `orig_seen`:** drawing, animation, idle motion and patrol inside the authored move area (Tier B,
-  the user's choice) - recorded in `DEVIATIONS.md`.
-- **Never extended:** local effect volumes (PARTICLE emitters, sound volumes, LIGHT_COLI / SETCOLLISION), BK_LARVA
-  nests, containers / physics bodies, vehicles, SET_CHARACTOR, SET GENERATOR, ShootingGame, bosses, appear-gated
-  enemies (13 classes, RE 02) - their authored range stays.
-- **No fade-in:** spawn fade starts at full (enemy alpha +0xEC, ART GADGET holder fade) for far-spawned entities.
+- **Retired (2026-11-30):** the enemy far life and every hold around it - registry id, lock-on / damage hand-over,
+  search-cylinder hold, start-up capture, enemy alpha, enemy grounding (`WB_NOTES.md`, `ENEMY_SPLIT.md` "Removed").
+  Their leak (an enemy kept alive and active beyond the original leave radius, firing at a far player) is the reason.
+- **Never extended:** (c) enemies and the objects coupled to them, (d) local effect volumes, and every class whose far
+  life is not proven gameplay-neutral (`docs/far-world/enemy_split_classes.tsv`, all 286 factory rows).
+- **No fade-in:** the ART GADGET holder fade starts at full for far-spawned objects.
 
 ### 2.3 Randomness isolation - `runtime/src/far_world/rng_isolation.*`
 
