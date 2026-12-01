@@ -230,6 +230,36 @@ void unit_cases() {
     far_world::near_merge(all, panel);
     far_world::near_merge(all, small);
     check(all.d_own == 423.0f && all.lo[0] == -80.0f && all.hi[0] == 5000.0f, "V7: the layer's union");
+    // The grouped test: a grid of clusters of mixed d_own, every point of a coarse lattice, against one by one.
+    std::vector<far_world::NearLimit> grid(1);
+    for (int i = 0; i < 40; ++i)
+        for (int j = 0; j < 40; ++j) {
+            far_world::NearLimit n;
+            n.lo[0] = 150.0f * i, n.lo[1] = 0.0f, n.lo[2] = 150.0f * j;
+            n.hi[0] = n.lo[0] + 100.0f, n.hi[1] = 50.0f, n.hi[2] = n.lo[2] + 100.0f;
+            n.d_own = 2.0f + static_cast<float>((i * 7 + j * 13) % 900);
+            grid.push_back(n);
+        }
+    std::vector<far_world::NearGroup> ngroups;
+    std::vector<std::uint16_t> order;
+    far_world::build_near_groups(grid, &ngroups, &order);
+    bool every_once = order.size() == grid.size() - 1u;
+    std::vector<int> seen(grid.size(), 0);
+    for (const std::uint16_t n : order)
+        every_once = every_once && n >= 1u && n < grid.size() && ++seen[n] == 1;
+    check(every_once && ngroups.size() > 1u && ngroups.size() < grid.size() - 1u,
+          "V7: every cluster in exactly one group, fewer groups than clusters");
+    unsigned grouped_mismatch = 0, points_with_hidden = 0;
+    std::vector<std::uint8_t> hidden;
+    for (float x = -1000.0f; x <= 7000.0f; x += 97.0f)
+        for (float z = -1000.0f; z <= 7000.0f; z += 89.0f) {
+            const float p[3] = {x, 25.0f, z};
+            const bool any_hidden = far_world::near_withheld(grid, ngroups, order, p, &hidden);
+            points_with_hidden += any_hidden ? 1u : 0u;
+            for (std::size_t n = 1; n < grid.size(); ++n)
+                grouped_mismatch += far_world::near_hides(grid[n], p) != (any_hidden && hidden[n] != 0u) ? 1u : 0u;
+        }
+    check(grouped_mismatch == 0u && points_with_hidden > 0u, "V7: the grouped test equals the one-by-one test");
 }
 
 struct Row {
@@ -311,6 +341,8 @@ struct OracleLayer {
     std::vector<BlockSet> groups;
     std::vector<far_world::NearLimit> clusters;
     far_world::NearLimit near_all;
+    std::vector<far_world::NearGroup> near_groups;
+    std::vector<std::uint16_t> near_order;
     bool has_split = false;
     std::vector<float> centroid;  // 3 per triangle
     std::vector<double> d_own;    // recomputed here
@@ -329,6 +361,8 @@ OracleLayer oracle_layer(const far_world::LayerGeometry& lg, int block, int laye
     o.groups = lg.region_groups;
     o.clusters = lg.clusters;
     o.near_all = lg.near_all;
+    o.near_groups = lg.near_groups;
+    o.near_order = lg.near_order;
     o.has_split = lg.split_first < lg.materials.size();
     // What the draw can show: every plain submesh, or, for one with pieces, its pieces (one per near cluster).
     std::vector<std::size_t> drawn;
@@ -421,6 +455,7 @@ int main(int argc, char** argv) {
     std::uint64_t v7_far_withheld = 0;                       // Cosmic Fall / Westopolis: withheld from >= 5,000
     std::uint64_t v7_far_checked = 0;
     unsigned split_mismatch = 0, near_cluster_errors = 0, near_cluster_missing = 0;
+    std::uint64_t near_group_mismatch = 0, near_tests_brute = 0, near_tests_grouped = 0;  // near_withheld vs each cluster
     std::uint64_t mm312_withheld = ~std::uint64_t{0}, mm312_total = 0, mm_hub_points = 0, mm_hub_withheld = 0;
     // FAR_WORLD_ORACLE_NO_V7=1 (validation of the oracle itself): V7 ignored and rows limited to 1,500 units, as
     // route_oracle.py lists them for step 16's drawing (r4-01: 2,866 rows); the V7 check then fails by design.
@@ -703,6 +738,25 @@ int main(int argc, char** argv) {
                 const bool glare_layer = o.layer == far_world::kLayerG || o.layer == far_world::kLayerG + 1;
                 if (light_only_blocks.test(id) && glare_layer)
                     continue;  // V6: a light-only block outside the mask
+                // The draw's two-level cluster test (region_vis.h near_withheld) against every cluster tested alone.
+                if (o.has_split) {
+                    std::vector<std::uint8_t> grouped;
+                    const bool any = far_world::near_withheld(o.clusters, o.near_groups, o.near_order, rp.p, &grouped);
+                    bool brute_any = false;
+                    for (std::size_t n = 1; n < o.clusters.size(); ++n) {
+                        const bool h = far_world::near_hides(o.clusters[n], rp.p);
+                        brute_any = brute_any || h;
+                        if (h != (any && grouped[n] != 0u))
+                            ++near_group_mismatch;
+                    }
+                    if (any != brute_any)
+                        ++near_group_mismatch;
+                    near_tests_brute += o.clusters.size() - 1u;
+                    near_tests_grouped += o.near_groups.size();
+                    for (const far_world::NearGroup& g : o.near_groups)
+                        if (far_world::near_hides(g.limit, rp.p))
+                            near_tests_grouped += g.count;
+                }
                 // The prefilter: no triangle of the layer can be nearer than its d_own when p is farther than the
                 // largest d_own from the bounds of all its outside-box centroids; the same for the far check.
                 double pre = 0.0;
@@ -834,6 +888,10 @@ int main(int argc, char** argv) {
                 near_cluster_missing, near_cluster_errors);
     check(near_cluster_missing == 0u, "V7: every triangle with d_own >= 1 is in a cluster");
     check(near_cluster_errors == 0u, "V7: every triangle with d_own >= 1 is in a cluster whose bounds and d_own cover it");
+    std::printf("V7 grouped cluster test: %llu mismatches; %llu cluster tests one by one, %llu with the groups\n",
+                static_cast<unsigned long long>(near_group_mismatch), static_cast<unsigned long long>(near_tests_brute),
+                static_cast<unsigned long long>(near_tests_grouped));
+    check(near_group_mismatch == 0u, "V7: the grouped cluster test withholds exactly the clusters tested one by one");
     check(oracle_rows == 0u, "V7 route oracle: no triangle drawn nearer than its d_own, on every stage");
     check(mm312_total == 16u && mm312_withheld == 16u, "V7: Mad Matrix #312 withholds all 16 triangles of block 90 _O_");
     check(mm_hub_points > 0u && mm_hub_withheld == 0u, "V7: no hub point beyond 90's d_own withholds any of block 90");

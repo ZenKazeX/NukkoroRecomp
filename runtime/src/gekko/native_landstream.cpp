@@ -206,7 +206,6 @@ struct Adapter {
     std::shared_ptr<ls::Bdt> bdt = std::make_shared<ls::Bdt>();
     ls::BlockManage::Fields fields;
     ls::Vec3 point{};
-    bool has_point = false;  // +0x3C was set at load (the build tests `point`, not player 0)
 
     // Reads the guest object into the native one. False: a BDT record outside the arrays (no shipped BDT).
     bool load(Run& g, u32 t) {
@@ -256,10 +255,8 @@ struct Adapter {
         if (p != 0) {
             point = {std::bit_cast<float>(g.r32(p)), std::bit_cast<float>(g.r32(p + 4u)), std::bit_cast<float>(g.r32(p + 8u))};
             tbm.set_point(&point);
-            has_point = true;
         } else {
             tbm.set_point(nullptr);
-            has_point = false;
         }
         return true;
     }
@@ -308,24 +305,13 @@ void tbm_exec(Run& g, Adapter& a, u32 t) {
         if (far_world_hook::mask_overrides != nullptr)
             far_world_hook::mask_overrides(a.tbm.overrides().data(), static_cast<u32>(ls::kBlocks));
         g.frame(build_sp, e - 0x10u, 0x8003AB00u);
+        a.tbm.build_mask(player0);
         if (far_world_hook::mask_point != nullptr) {
-            // V7 reads the point this build tests: +0x3C's when set (Adapter::load), else player 0's as fetched -
-            // the same calls as without the hook, their result only copied.
-            bool seen = false;
-            ls::Vec3 tested{};
-            a.tbm.build_mask([&player0, &seen, &tested]() -> ls::Vec3 {
-                tested = player0();
-                seen = true;
-                return tested;
-            });
-            if (a.has_point) {
-                tested = a.point;
-                seen = true;
-            }
-            const float p[3] = {tested.x, tested.y, tested.z};
-            far_world_hook::mask_point(seen ? p : nullptr);
-        } else {
-            a.tbm.build_mask(player0);
+            // V7 reads the point this build tested (BlockManage::tested_point: +0x3C's when set, else player 0's as
+            // the build fetched it) - a copy of the build's own value, read after it.
+            const ls::Vec3* tested = a.tbm.tested_point();
+            const float p[3] = {tested ? tested->x : 0.0f, tested ? tested->y : 0.0f, tested ? tested->z : 0.0f};
+            far_world_hook::mask_point(tested ? p : nullptr);
         }
     }
     g.frame(pool.stream_sp(), e - 0x10u, 0x8003AB08u);

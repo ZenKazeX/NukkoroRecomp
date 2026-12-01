@@ -51,13 +51,26 @@ void BlockManage::build_mask(const PlayerPosition& player0) {
     if (!bdt_) return;
     std::array<std::int16_t, kBlocks> tmp{};
     const std::int32_t cur = current_;
+    player0_tested_ = false;
     for (std::int32_t r = 0; r < bdt_->count; ++r) {
         const BdtRecord& rec = bdt_->records[static_cast<std::size_t>(r)];
         const std::size_t b = static_cast<std::size_t>(rec.block);
         const std::int32_t ov = overrides_[b];
         if (ov == 2) tmp[b] = 0;             // force out (every record of b writes 0)
         else if (ov == 1) tmp[b] = 1;        // force in
-        else if (point_test(rec, player0)) tmp[b] = 1;  // 0, negative or > 2: the box test (OR over records)
+        else {
+            // 0, negative or > 2: the box test (OR over records) - point_test's, with player 0's fetch kept for
+            // tested_point() (one fetch per record, as the original's PointInBox makes it).
+            bool in;
+            if (point_) {
+                in = point_in_box(rec.min, rec.max, *point_);
+            } else {
+                player0_last_ = player0();
+                player0_tested_ = true;
+                in = point_in_box(rec.min, rec.max, player0_last_);
+            }
+            if (in) tmp[b] = 1;
+        }
     }
     bool changed = force_flip_ != 0;
     force_flip_ = 0;

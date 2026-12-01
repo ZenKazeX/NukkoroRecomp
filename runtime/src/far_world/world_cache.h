@@ -127,6 +127,8 @@ struct LayerGeometry {
     std::size_t base_index_count = 0;        // indices of the plain set (the split set's copies follow)
     std::vector<NearLimit> clusters = std::vector<NearLimit>(1);  // V7 clusters; [0] is the empty one
     NearLimit near_all;                      // union of the clusters (the layer's pre-test); d_own 0: none
+    std::vector<NearGroup> near_groups;      // the clusters by bucket and coarse cell (region_vis.h near_withheld)
+    std::vector<std::uint16_t> near_order;
     std::uint32_t near_triangles = 0;        // triangles in a cluster (d_own >= kOwnDistanceMin)
     std::uint32_t world_format = 0;          // RpWorld flags: 0x08 prelit, 0x40 modulate, 0x04 / 0x80 textured
     std::uint32_t sectors = 0;
@@ -177,8 +179,18 @@ struct DrawMaterial {
     float ka = 1.0f;
     std::uint16_t region_group = 0;  // ResidentLayer::region_groups
     bool placeless = false;          // SubmeshMaterial::placeless
-    std::uint16_t cluster = 0;          // ResidentLayer::clusters (V7)
-    std::uint32_t piece_first = 0, pieces = 0;  // SubmeshMaterial (V7)
+};
+
+// V7's draw data of a layer that has a split set (LayerGeometry): held apart from ResidentLayer so that the draw's hot
+// path (the plain submeshes of every other layer) reads step 16's structures.
+struct NearLayer {
+    std::uint32_t split_first = 0;  // [0, split_first) the plain submeshes, [split_first, n) the pieces
+    std::vector<NearLimit> clusters = std::vector<NearLimit>(1);
+    NearLimit near_all;
+    std::vector<NearGroup> near_groups;
+    std::vector<std::uint16_t> near_order;
+    std::vector<std::uint32_t> piece_first, pieces;  // per plain submesh: its pieces (0: none)
+    std::vector<std::uint16_t> piece_cluster;        // per piece (index - split_first): its near cluster
 };
 
 struct ResidentLayer {
@@ -186,10 +198,8 @@ struct ResidentLayer {
     std::vector<DrawMaterial> materials;     // per submesh
     // The submeshes' foreign sets (region_vis.h; [0] is empty: always drawn).
     std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);
-    // V7 (LayerGeometry): [0, split_first) the plain submeshes, [split_first, materials.size()) the split ones.
-    std::uint32_t split_first = 0;
-    std::vector<NearLimit> clusters = std::vector<NearLimit>(1);
-    NearLimit near_all;
+    // V7 (LayerGeometry): the split set and its clusters; null when the layer has none (materials are then all plain).
+    std::unique_ptr<NearLayer> near_layer;
     std::uint32_t world_format = 0;
     float centre[3] = {0, 0, 0};
     float radius = 0.0f;

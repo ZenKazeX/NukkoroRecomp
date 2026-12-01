@@ -78,6 +78,10 @@ public:
     // ---- the frame (Exec 0x8003AAE8) --------------------------------------------------------------------------------
     void exec(SlotPool& land, const PlayerPosition& player0);
     void build_mask(const PlayerPosition& player0);  // 0x8003A8D4
+    // Host-only (Far World V7, docs/far-world/REGION_VIS.md 4b): the point the last build_mask tested - +0x3C's when
+    // set, else player 0's position as that build fetched it (its last fetch); nullptr when it tested none (every
+    // record forced by an override). A copy of the build's own value: no extra call, nothing written to the guest.
+    const Vec3* tested_point() const noexcept { return point_ != nullptr ? point_ : player0_tested_ ? &player0_last_ : nullptr; }
     void stream(SlotPool& land);                      // 0x8003A6DC
 
     // ---- queries ------------------------------------------------------------------------------------------------------
@@ -141,6 +145,9 @@ private:
     // +0x979, which Reset cleared (r2-04 1.5(g)); every other reader runs after the first Stream. 0 natively.
     std::uint8_t not_ready_ = 0;
     std::uint8_t ready_latched_ = 0;
+    // tested_point(): player 0's position as the last build_mask fetched it, and whether it fetched it.
+    Vec3 player0_last_{};
+    bool player0_tested_ = false;
 };
 
 // BlockChange::ProcessHits 0x800ED948, for one contact that is a Player::Player (participant +0x5C == 1): the

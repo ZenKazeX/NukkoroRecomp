@@ -269,6 +269,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
     if (out->clusters.size() > 1u) {
         for (std::size_t i = 1; i < out->clusters.size(); ++i)
             near_merge(out->near_all, out->clusters[i]);
+        build_near_groups(out->clusters, &out->near_groups, &out->near_order);
         for (auto it = by_near.begin(); it != by_near.end();) {
             const auto prefix = std::make_tuple(std::get<0>(it->first), std::get<1>(it->first), std::get<2>(it->first));
             auto end = it;
@@ -858,14 +859,26 @@ void WorldCache::integrate_geometry(Result& result) {
         for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j) {
             rl.materials[j].region_group = lg->materials[j].region_group;
             rl.materials[j].placeless = lg->materials[j].placeless;
-            rl.materials[j].cluster = lg->materials[j].cluster;
-            rl.materials[j].piece_first = lg->materials[j].piece_first;
-            rl.materials[j].pieces = lg->materials[j].pieces;
         }
-        // V7: the plain / split submesh sets and the near clusters.
-        rl.split_first = lg->split_first;
-        rl.clusters = std::move(lg->clusters);
-        rl.near_all = lg->near_all;
+        // V7: the plain / split submesh sets and the near clusters, only for a layer with a split set.
+        rl.near_layer.reset();
+        if (lg->split_first < lg->materials.size()) {
+            auto nl = std::make_unique<NearLayer>();
+            nl->split_first = lg->split_first;
+            nl->clusters = std::move(lg->clusters);
+            nl->near_all = lg->near_all;
+            nl->near_groups = std::move(lg->near_groups);
+            nl->near_order = std::move(lg->near_order);
+            nl->piece_first.resize(lg->split_first);
+            nl->pieces.resize(lg->split_first);
+            for (std::size_t j = 0; j < lg->split_first; ++j) {
+                nl->piece_first[j] = lg->materials[j].piece_first;
+                nl->pieces[j] = lg->materials[j].pieces;
+            }
+            for (std::size_t j = lg->split_first; j < lg->materials.size(); ++j)
+                nl->piece_cluster.push_back(lg->materials[j].cluster);
+            rl.near_layer = std::move(nl);
+        }
         block->near_triangles += lg->near_triangles;
         // V5: the block's scene geometry (not its region backdrops) - its foreign sets, and its bounds without glare.
         const LayerClass lc = block->layer_class[static_cast<std::size_t>(layer)];

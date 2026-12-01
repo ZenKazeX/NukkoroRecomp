@@ -156,9 +156,18 @@ never the camera (section 5).
   one per cluster only near the point, and extra draws only for the submeshes actually cut. (A first version drew the
   whole layer from a fully split set while any cluster was near: +10 % cache draws and +1.4 % game-thread CPU on
   Westopolis Far World ON, outside the spread; replaced, see the results.)
-- The mask point comes from the landstream owner's new hook `far_world_hook::mask_point` (after its build, the very
-  value the build tested; the owner's work is unchanged), or, without the owner, from guest memory at the first layer of
-  each pass (+0x3C, else the list [r13+0x2B34] -> element 0 -> object + 8, as `native_object_range.cpp` reads it).
+- Draw cost (2026-12-01, second pass; the decisions and draws are unchanged, results 8): the clusters are tested in two
+  levels (`near_withheld`): at load they are grouped by d_own bucket and a coarse cell (8 cluster cells per edge,
+  `build_near_groups`), a group keeps the union of its clusters' bounds and their largest d_own, and a group the point
+  is not nearer to than that d_own is skipped whole (exact: it holds no withheld cluster; the unit case and the route
+  oracle compare it with every cluster tested alone). V7's resident data lives apart (`NearLayer`, only for a layer
+  with a split set), so the draw's per-submesh record and per-layer record are step 16's again; the per-submesh draw
+  is one force-inlined body for both loops (`SubmeshDraw`).
+- The mask point comes from the landstream owner's hook `far_world_hook::mask_point`, called after its build with
+  `BlockManage::tested_point()` (the build records the point it tested: +0x3C's when set, else player 0's position as
+  it fetched it; nothing else changes in the build, no extra call), or, without the owner, from guest memory at the
+  first layer of each pass (+0x3C, else the list [r13+0x2B34] -> element 0 -> object + 8, as
+  `native_object_range.cpp` reads it).
 
 **Conservative toward withholding, bounded.** A cluster is withheld when the point is nearer to its centroid bounds than
 its largest d_own; since |p - c| >= distance(p, bounds), **no triangle the rule withholds is ever drawn**. A triangle

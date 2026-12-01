@@ -145,4 +145,40 @@ inline bool near_hides(const NearLimit& n, const float p[3]) noexcept {
 // Grows `into` by `n` (bounds union, largest d_own): a layer's pre-test, which no cluster passes unless it does.
 void near_merge(NearLimit& into, const NearLimit& n) noexcept;
 
+// The draw's cluster test in two levels (speed only; the answer is the per-cluster test's). At load the clusters of a
+// layer are grouped by d_own bucket and a coarse cell (kNearGroupCells cluster cells per edge); a group keeps the union
+// of its clusters' bounds and their largest d_own, so a group the point is not nearer to than its d_own holds no
+// withheld cluster, and its clusters are not tested. `order` lists the cluster indices group by group.
+inline constexpr float kNearGroupCells = 8.0f;
+struct NearGroup {
+    NearLimit limit;
+    std::uint32_t first = 0, count = 0;  // into the layer's `order`
+};
+// Builds the groups of a layer's clusters ([0] is the empty cluster and belongs to no group).
+void build_near_groups(const std::vector<NearLimit>& clusters, std::vector<NearGroup>* groups,
+                       std::vector<std::uint16_t>* order);
+// The withheld clusters from mask point p: hidden[n] = near_hides(clusters[n], p) for every n >= 1 (hidden is resized
+// and cleared only when a cluster is withheld); returns whether any is. Equal to testing every cluster (unit test and
+// the route oracle).
+inline bool near_withheld(const std::vector<NearLimit>& clusters, const std::vector<NearGroup>& groups,
+                          const std::vector<std::uint16_t>& order, const float p[3],
+                          std::vector<std::uint8_t>* hidden) {
+    bool any = false;
+    for (const NearGroup& g : groups) {
+        if (!near_hides(g.limit, p))
+            continue;
+        for (std::uint32_t i = g.first; i < g.first + g.count; ++i) {
+            const std::uint16_t n = order[i];
+            if (!near_hides(clusters[n], p))
+                continue;
+            if (!any) {
+                hidden->assign(clusters.size(), 0u);
+                any = true;
+            }
+            (*hidden)[n] = 1u;
+        }
+    }
+    return any;
+}
+
 }  // namespace far_world

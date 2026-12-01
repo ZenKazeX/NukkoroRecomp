@@ -516,79 +516,89 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         // V7 (far_world/region_vis.h "never nearer than the original"): while a near cluster of this layer is nearer
         // to the mask point than its d_own, a plain submesh holding such a cluster is drawn as its other pieces;
         // every other submesh, and the whole layer otherwise, exactly as before.
-        const std::size_t split_first = std::min<std::size_t>(rl.split_first, rl.materials.size());
+        const ::far_world::NearLayer* nl = rl.near_layer.get();
+        const std::size_t split_first =
+            nl != nullptr ? std::min<std::size_t>(nl->split_first, rl.materials.size()) : rl.materials.size();
         bool split = false;
-        if (region_applies && g_near_rule && fw_.has_mask_point && split_first < rl.materials.size() &&
-            ::far_world::near_hides(rl.near_all, fw_.mask_point)) {
-            fw_.cluster_hidden.assign(rl.clusters.size(), 0u);
-            for (std::size_t n = 1; n < rl.clusters.size(); ++n)
-                if (::far_world::near_hides(rl.clusters[n], fw_.mask_point)) {
-                    fw_.cluster_hidden[n] = 1u;
-                    split = true;
+        if (nl != nullptr && region_applies && g_near_rule && fw_.has_mask_point &&
+            ::far_world::near_hides(nl->near_all, fw_.mask_point))
+            split = ::far_world::near_withheld(nl->clusters, nl->near_groups, nl->near_order, fw_.mask_point,
+                                               &fw_.cluster_hidden);
+        // The per-submesh draw, force-inlined into both loops (the hot path is then step 16's loop body in line).
+        struct SubmeshDraw {
+            RwDriver& d;
+            const ::far_world::ResidentLayer& rl;
+            const ::far_world::BlockInfo& b;
+            const render::Recipe& r;
+            float cutoff;
+            bool prelit, modulate, colocated, region_applies;
+            GEKKO_ALWAYS_INLINE void operator()(std::size_t j, bool near_withheld) const {
+                const ::far_world::DrawMaterial& dm = rl.materials[j];
+                bool withheld = colocated || near_withheld;
+                if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
+                    ::far_world::region_hides(rl.region_groups[dm.region_group], d.fw_.eye_regions)) {
+                    ++d.fw_.region_hidden;
+                    if (g_region_mode != RegionMode::Show)
+                        return;
+                    withheld = true;
                 }
-        }
-        const auto draw_submesh = [&](std::size_t j, bool near_withheld) {
-            const ::far_world::DrawMaterial& dm = rl.materials[j];
-            bool withheld = colocated || near_withheld;
-            if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
-                ::far_world::region_hides(rl.region_groups[dm.region_group], fw_.eye_regions)) {
-                ++fw_.region_hidden;
-                if (g_region_mode != RegionMode::Show)
-                    return;
-                withheld = true;
+                // V6: glare standing in no region is the light of its own block's region only.
+                if (region_applies && (dm.placeless || b.light_only)) {
+                    ++d.fw_.placeless_hidden;
+                    if (g_region_mode != RegionMode::Show)
+                        return;
+                    withheld = true;
+                }
+                render::Material m;
+                m.combine = render::Combine::OneStage;
+                m.vertex_colours = prelit;
+                m.modulate = modulate;
+                m.colour = render::Float4{dm.colour[0], dm.colour[1], dm.colour[2], dm.colour[3]};
+                if (g_far_world_tint) {
+                    // Diagnostics (SHADOW_FAR_WORLD_TINT=1): the cache's draws in red, to see which pixels are its.
+                    m.modulate = true;
+                    m.colour = render::Float4{1.0f, 0.2f, 0.2f, dm.colour[3]};
+                }
+                m.ka = dm.ka;
+                if (dm.texture != 0u) {
+                    m.texture = render::TextureHandle{dm.texture};
+                    m.sampler = d.sampler_of(dm.filter_address);
+                }
+                render::Recipe dr = r;
+                dr.alpha_cutoff = dm.has_alpha ? cutoff : 0.0f;
+                if (g_far_world_xray)
+                    dr.depth_test = false;
+                if (withheld) {
+                    // Diagnostics (SHADOW_FAR_WORLD_REGION=show): what the region rule withholds, magenta, over
+                    // everything.
+                    m.modulate = true;
+                    m.colour = render::Float4{1.0f, 0.0f, 1.0f, 1.0f};
+                    dr.depth_test = false;
+                }
+                d.builder_.draw(render::MeshHandle{rl.mesh}, static_cast<std::uint32_t>(j), m, render::Float3x4{}, dr);
+                ++d.fw_.draws;
             }
-            // V6: glare standing in no region is the light of its own block's region only.
-            if (region_applies && (dm.placeless || b.light_only)) {
-                ++fw_.placeless_hidden;
-                if (g_region_mode != RegionMode::Show)
-                    return;
-                withheld = true;
-            }
-            render::Material m;
-            m.combine = render::Combine::OneStage;
-            m.vertex_colours = prelit;
-            m.modulate = modulate;
-            m.colour = render::Float4{dm.colour[0], dm.colour[1], dm.colour[2], dm.colour[3]};
-            if (g_far_world_tint) {
-                // Diagnostics (SHADOW_FAR_WORLD_TINT=1): the cache's draws in red, to see which pixels are its.
-                m.modulate = true;
-                m.colour = render::Float4{1.0f, 0.2f, 0.2f, dm.colour[3]};
-            }
-            m.ka = dm.ka;
-            if (dm.texture != 0u) {
-                m.texture = render::TextureHandle{dm.texture};
-                m.sampler = sampler_of(dm.filter_address);
-            }
-            render::Recipe dr = r;
-            dr.alpha_cutoff = dm.has_alpha ? cutoff : 0.0f;
-            if (g_far_world_xray)
-                dr.depth_test = false;
-            if (withheld) {
-                // Diagnostics (SHADOW_FAR_WORLD_REGION=show): what the region rule withholds, magenta, over everything.
-                m.modulate = true;
-                m.colour = render::Float4{1.0f, 0.0f, 1.0f, 1.0f};
-                dr.depth_test = false;
-            }
-            builder_.draw(render::MeshHandle{rl.mesh}, static_cast<std::uint32_t>(j), m, render::Float3x4{}, dr);
-            ++fw_.draws;
         };
+        const SubmeshDraw draw_submesh{*this, rl, b, r, cutoff, prelit, modulate, colocated, region_applies};
         if (!split) {
             for (std::size_t j = 0; j < split_first; ++j)
                 draw_submesh(j, false);
         } else {
+            // `split` implies `nl` (a cluster was withheld).
+            const std::size_t n = rl.materials.size();
             for (std::size_t j = 0; j < split_first; ++j) {
-                const ::far_world::DrawMaterial& dm = rl.materials[j];
+                const std::uint32_t first = nl->piece_first[j], pieces = nl->pieces[j];
                 bool cut = false;
-                if (dm.pieces != 0u && dm.piece_first + dm.pieces <= rl.materials.size())
-                    for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces && !cut; ++k)
-                        cut = fw_.cluster_hidden[rl.materials[k].cluster] != 0u;
+                if (pieces != 0u && first >= split_first && first + pieces <= n)
+                    for (std::uint32_t k = first; k < first + pieces && !cut; ++k)
+                        cut = fw_.cluster_hidden[nl->piece_cluster[k - split_first]] != 0u;
                 if (!cut) {
                     draw_submesh(j, false);
                     continue;
                 }
                 ++fw_.near_split;
-                for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces; ++k) {
-                    if (fw_.cluster_hidden[rl.materials[k].cluster] != 0u) {
+                for (std::uint32_t k = first; k < first + pieces; ++k) {
+                    if (fw_.cluster_hidden[nl->piece_cluster[k - split_first]] != 0u) {
                         ++fw_.near_hidden;
                         if (g_region_mode == RegionMode::Show)
                             draw_submesh(k, true);

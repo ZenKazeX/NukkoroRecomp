@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <tuple>
 
 namespace far_world {
 
@@ -150,6 +152,33 @@ void near_merge(NearLimit& into, const NearLimit& n) noexcept {
         into.hi[k] = std::max(into.hi[k], n.hi[k]);
     }
     into.d_own = std::max(into.d_own, n.d_own);
+}
+
+void build_near_groups(const std::vector<NearLimit>& clusters, std::vector<NearGroup>* groups,
+                       std::vector<std::uint16_t>* order) {
+    groups->clear();
+    order->clear();
+    // {bucket, coarse cell of the cluster's bounds centre} -> its clusters, in index order.
+    std::map<std::tuple<std::uint32_t, std::int32_t, std::int32_t, std::int32_t>, std::vector<std::uint16_t>> by_key;
+    for (std::size_t n = 1; n < clusters.size(); ++n) {
+        const NearLimit& c = clusters[n];
+        const std::uint32_t bucket = near_bucket(c.d_own);
+        const float coarse = kNearGroupCells * near_cell(bucket);
+        std::int32_t cell[3];
+        for (int k = 0; k < 3; ++k)
+            cell[k] = static_cast<std::int32_t>(std::floor(0.5f * (c.lo[k] + c.hi[k]) / coarse));
+        by_key[{bucket, cell[0], cell[1], cell[2]}].push_back(static_cast<std::uint16_t>(n));
+    }
+    for (const auto& [key, members] : by_key) {
+        NearGroup g;
+        g.first = static_cast<std::uint32_t>(order->size());
+        g.count = static_cast<std::uint32_t>(members.size());
+        for (const std::uint16_t n : members) {
+            near_merge(g.limit, clusters[n]);
+            order->push_back(n);
+        }
+        groups->push_back(g);
+    }
 }
 
 std::uint16_t RegionGroups::intern(const BlockSet& set) {
