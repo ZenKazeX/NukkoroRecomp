@@ -107,7 +107,7 @@ collision result or enemy behaviour reaches rng, player, mission (defeats, gauge
 | Westopolis gate tape | 315 / 315 (act9 and act11) | |
 | Final Haunt gate tape | 119 / 119 (act9 and act11) | |
 | `rec-play1` (Sky Troops, 602, Mad Matrix) | 154 / 419 whole lines; **every group but mission 419 / 419**; mission: the differing words are the mission manager's words 0, 2, 5, 6, 7 and in all 265 lines both values are guest heap pointers; every other mission word (state words, gauges, checkpoint, defeats) equal (act10, `SHADOW_CHECK_LOG_WORDS=1`) | internal layout only: the mission manager keeps pointers to heap objects the stage-602 load allocates, at other addresses because the allocation history differs (accepted, section 7.3) |
-| `rec-west1` (the user's Westopolis run to the goal, 239 checkpoints) | **239 / 239 (act29, no heap fill; digest 2ED869A3 both)**; before erratum E7: 177 / 239, player and camera from 178 s (act11) | the divergence was BK_SOLDIER reading its never-written look-at byte +0x359 (erratum E7, section 9): its stale heap contents differ because the allocation history differs. Found by bisection: zero-filling allocation 992900 alone, then byte 0x359 alone, restores ON = OFF |
+| `rec-west1` (the user's Westopolis run to the goal, 239 checkpoints) | **239 / 239 with 4 jets (act29 and act30, no heap fill; digest 2ED869A3 both) and with the retail 3 jets (act30, EF7E2750 both)**; before erratum E7: 177 / 239, player and camera from 178 s (act11) | the divergence was BK_SOLDIER reading its never-written look-at byte +0x359 (erratum E7, section 9): its stale heap contents differ because the allocation history differs. Found by bisection: zero-filling allocation 992900 alone, then byte 0x359 alone, restores ON = OFF |
 
 ### The hand-over as drawn (`SHADOW_FAR_WORLD_HANDOVER`, `analyze_one.py`; "seen": drawn in the frames before and after)
 
@@ -185,9 +185,8 @@ runs; retired instructions are not counted by the tools (cycles are).
 
 ## 6. Open
 
-- **Erratum E7 needs the user's decision** (docs/GAME_ERRATA.md E7): it is on with `--far-world` only. With Far World
-  off the original's stale byte stays (bit for bit); with it on the byte is 0. ON equals OFF wherever OFF's stale byte
-  behaves as 0 - on all four recordings it does; elsewhere the original's own aim is heap-history dependent.
+- **Erratum E7 is on in both modes** (the user's decision, 2026-12-01; docs/GAME_ERRATA.md E7): with Far World only,
+  `rec-west1` matched with 4 jets but not with the retail 3 (the original's stale byte made that soldier aim there).
 - **Other stale readers.** E7 is the only reader the four recordings exposed (VERIFIED by the bisection: one
   allocation, one byte). Any other original read of unwritten heap memory can still make Far World ON differ from OFF
   on another run; the method (section 9) finds each one.
@@ -291,9 +290,11 @@ The decompiles: BK_SOLDIER's constructors (0x8018CCEC -> base 0x8018CDB0) never 
 1 there (0x8017F5EC, 0x8017FA80 and their siblings); its head-bone callback 0x8018F9E4 (node 0x15, registered by
 0x8018E3BC) reads it every frame and, when nonzero and the target is in sight (0x8018D4D4), turns the head toward the
 target - so the soldier's aim, and what its shots do to the player, follows a stale heap byte until the first state
-stores it. Erratum E7 (docs/GAME_ERRATA.md) clears the byte at the base constructor's entry, **with `--far-world`
-only**, so Far World off stays the original bit for bit. Result: `rec-west1` 239 / 239 (section 5); the other three
-recordings unchanged. Run on `rec-west1` ON: 20 BK_SOLDIER constructed, 9 of them with a nonzero stale byte.
+stores it. Erratum E7 (docs/GAME_ERRATA.md) clears the byte at the base constructor's entry. First delivered with
+`--far-world` only (act29); with the retail 3 shoe jets `rec-west1` then still diverged from 178 s - not a second
+reader: the same byte, whose stale value in the original is nonzero in that configuration (Far World ON without E7
+equalled OFF there, OFF with E7 equalled ON). The original's result depends on heap contents the jet count alone
+changes, so the user chose E7 in both modes (act30, commit 0f4a527): `rec-west1` 239 / 239 with 3 and with 4 jets.
 
 ### 9.3 Acceptance of the delivered exe (act29, md5 63b473bf, commit 21fc8c6)
 
@@ -306,3 +307,12 @@ recordings unchanged. Run on `rec-west1` ON: 20 BK_SOLDIER constructed, 9 of the
 - A/B Westopolis Far World ON x5 vs step 14 ON: cycles 112.01 [111.86..137.39] G vs 67.32 [67.03..67.60] G (-39.9 %),
   CPU 37.55 vs 22.42 s (-40.3 %), peak resident 454.7 vs 223.7 MB, guest committed 256.0 vs 25.3 MB.
 - This exe OFF vs ON x5: cycles +9.4 % (61.73 -> 67.55 G), peak resident +3.1 %.
+
+### 9.4 E7 in both modes (act30, md5 d915e381, commit 0f4a527)
+
+- `rec-west1` ON = OFF: 239 / 239 with 4 jets (2ED869A3) and with the retail 3 jets (EF7E2750). Westopolis, Final
+  Haunt, `rec-play1`: every checkpoint identical to act29 (ON and OFF).
+- Gate (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12 - the two state.json memory digests change by E7's cleared bytes
+  (docs/GAME_ERRATA.md E7); behaviour, audio and screenshots equal. With `SHADOW_ERRATA_E7=0`: 12 / 12.
+- A/B Westopolis Far World OFF x10 vs step 15 (fcee6b64): cycles 62.34 [61.69..66.09] G vs 62.75 [61.99..65.93] G
+  (+0.67 %, spreads overlap), CPU 20.84 vs 20.92 s, peak resident 216.8 vs 217.0 MB: not slower beyond the spread.

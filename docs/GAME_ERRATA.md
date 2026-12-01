@@ -220,18 +220,38 @@ the owner of 0x8017438C applies it before its swaps; otherwise the declining hoo
 original reads the word is `fog::event_far_of`, proven against EventScr_Tick 0x801740B8 (`fog_contract_tests`).
 Code: `game_errata.h` / `game_errata.cpp`, `native_fog.cpp`.
 
-## E7 - BK_SOLDIER's look-at flag +0x359 never initialised (Far World, 2026-12-01; guest state, on with --far-world; needs the user's decision)
+## E7 - BK_SOLDIER's look-at flag +0x359 never initialised (user decision 2026-12-01: both modes)
 
 BK_SOLDIER's constructors (create 0x8018CAD0 -> 0x8018CCEC -> base 0x8018CDB0) never write the byte at +0x359. Its AI
 states store 0 or 1 there (0x8017F5EC, 0x8017FA80 and siblings, through the AI's owner); its head-bone callback
 0x8018F9E4 (registered on node 0x15 by 0x8018E3BC) reads it every frame and, when nonzero and the target is in sight
 (0x8018D4D4), turns the head toward the target. Until the first state stores it the byte is whatever the 0x438-byte
-block's earlier user left: the soldier's aim depends on the game heap's history. Far World changes that history, and
-the user's Westopolis recording `rec-west1` diverged from 178 s because of this byte alone (bisection: allocation
-992900, byte 0x359; docs/far-world/ACTIVATION.md section 9).
+block's earlier user left: the soldier's aim, and what its shots do, depends on the game heap's history.
+
+How it was found: the user's Westopolis recording `rec-west1` diverged with Far World on from 178 s (player, camera).
+Bisecting a zero fill of the game heap (`SHADOW_HEAP_FILL_RANGE`, then `SHADOW_HEAP_FILL_BYTES`) gave one allocation
+(992900, BK_SOLDIER's create at frame 10459) and one byte, +0x359 (docs/far-world/ACTIVATION.md section 9).
+
+Why both modes (the user's decision, 2026-12-01): the original's result there is not decided by the game's inputs.
+On `rec-west1` the shoe-jet count alone changes it - with 4 jets the original's stale byte makes no difference, with
+the retail 3 jets (`SHADOW_RETAIL_SHOE_JETS=1`) it makes that soldier aim and the run differs from 178 s - and Far
+World's own allocations change it again. A fix with Far World only could equal the original in one configuration and
+not the other (measured on the step-15 exe: E7 with Far World only matched with 4 jets and not with 3; without E7
+the reverse). With E7 in both modes Far World on equals off in both.
 
 Fix at the base constructor's entry: the byte is 0 (the value the states store when the soldier does not aim; no
-constructor in the chain writes it). Switch: on with `--far-world`, off otherwise (Far World off stays the original bit
-for bit); `SHADOW_ERRATA_E7=1` / `=0` overrides either way; `SHADOW_ERRATA=0` keeps it off. Effect with Far World on:
-ON equals OFF wherever the original's stale byte behaves as 0 (all four recordings: `rec-west1` 239 / 239). Counted in
-the errata line (`E7 BK_SOLDIER constructed`, `look-at garbage cleared`). Code: `game_errata.h` / `game_errata.cpp`.
+constructor in the chain writes it). Installed with E1 / E2 by `errata::install` in every mode; `SHADOW_ERRATA_E7=0`
+leaves it out (the original's stale byte), `SHADOW_ERRATA=0` keeps every erratum off. Counted in the errata line
+(`E7 BK_SOLDIER constructed`, `look-at garbage cleared`; `rec-west1`: 20 constructed, 7 cleared with Far World off and
+4 jets, 11 with 3 jets).
+
+Measured (exe act30, md5 d915e381, commit 0f4a527): gate with `SHADOW_RETAIL_SHOE_JETS=1` 10 / 12 against the
+references: the two state.json memory digests change (Westopolis 3180204493e7 instead of 6d9d956eec70, two 64-KiB
+memory blocks; Final Haunt 4700079a19a9 instead of 46e94ea3142c) because E7 clears the byte of 3 of Westopolis's 6
+soldiers and 5 of Final Haunt's 8; behaviour (`behaviour_diff --exact`), audio and screenshots stay equal. With
+`SHADOW_ERRATA_E7=0` the same exe passes 12 / 12, so E7 is the only change. The gate references are not updated here
+(an intended change of the default game's memory; whoever owns the references decides). `rec-west1` Far World ON =
+OFF 239 / 239 with 3 jets and with 4 jets; Westopolis, Final Haunt and `rec-play1` checkpoints identical to the
+E7-with-Far-World-only build. With 3 jets and Far World off the
+run now differs from the original from 178 s (the soldier no longer aims from the stale byte) - the intended change.
+Code: `game_errata.h` / `game_errata.cpp`; tests: `game_errata_tests` (E7 checks).
