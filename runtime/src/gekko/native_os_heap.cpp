@@ -7,6 +7,7 @@
 #include "gekko/native_os_heap.h"
 
 #include "gekko/cpu.h"
+#include "gekko/far_life_hook.h"
 
 #include <string>
 
@@ -111,6 +112,12 @@ void serve_set_current_heap(Cpu& cpu) {
 
 bool serve_alloc_from_heap(Cpu& cpu) {
     auto& g = cpu.gpr;
+    // Far World: a far life's constructor allocates from the far arena, never from the game's heap
+    // (gekko/far_life_hook.h); false while Far World is off.
+    if (far_life_hook::active) {
+        g[3] = far_life_hook::alloc(g[4]);
+        return true;
+    }
     const u32 descriptor = rd(cpu, g[13] + kHeapArray) + g[3] * 12u;
     // The rounded size is compared as a signed word, as the original does.
     const u32 need = (g[4] + 0x3Fu) & kAlign;
@@ -147,11 +154,17 @@ bool serve_alloc_from_heap(Cpu& cpu) {
     if (head != 0u) wr(cpu, head, cell);
     wr(cpu, descriptor + 8u, cell);
     g[3] = cell + 0x20u;
+    if (far_life_hook::heap_observer != nullptr) far_life_hook::heap_observer(cpu, 'O', g[4], g[3]);
     return true;
 }
 
 bool serve_free_to_heap(Cpu& cpu) {
     auto& g = cpu.gpr;
+    if (far_life_hook::in_arena(g[4])) {  // a far life's block (an empty range while Far World is off)
+        far_life_hook::free(g[4]);
+        return true;
+    }
+    if (far_life_hook::heap_observer != nullptr) far_life_hook::heap_observer(cpu, 'o', 0u, g[4]);
     const u32 cell = g[4] - 0x20u;
     const u32 descriptor = rd(cpu, g[13] + kHeapArray) + g[3] * 12u;
     u32 allocated = rd(cpu, descriptor + 8u);

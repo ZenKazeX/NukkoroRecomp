@@ -219,3 +219,19 @@ and on-screen tests), so it is never on in the default, non-Far-World game. With
 the owner of 0x8017438C applies it before its swaps; otherwise the declining hook does. The tick's far rule as the
 original reads the word is `fog::event_far_of`, proven against EventScr_Tick 0x801740B8 (`fog_contract_tests`).
 Code: `game_errata.h` / `game_errata.cpp`, `native_fog.cpp`.
+
+## E7 - BK_SOLDIER's look-at flag +0x359 never initialised (Far World, 2026-12-01; guest state, on with --far-world; needs the user's decision)
+
+BK_SOLDIER's constructors (create 0x8018CAD0 -> 0x8018CCEC -> base 0x8018CDB0) never write the byte at +0x359. Its AI
+states store 0 or 1 there (0x8017F5EC, 0x8017FA80 and siblings, through the AI's owner); its head-bone callback
+0x8018F9E4 (registered on node 0x15 by 0x8018E3BC) reads it every frame and, when nonzero and the target is in sight
+(0x8018D4D4), turns the head toward the target. Until the first state stores it the byte is whatever the 0x438-byte
+block's earlier user left: the soldier's aim depends on the game heap's history. Far World changes that history, and
+the user's Westopolis recording `rec-west1` diverged from 178 s because of this byte alone (bisection: allocation
+992900, byte 0x359; docs/far-world/ACTIVATION.md section 9).
+
+Fix at the base constructor's entry: the byte is 0 (the value the states store when the soldier does not aim; no
+constructor in the chain writes it). Switch: on with `--far-world`, off otherwise (Far World off stays the original bit
+for bit); `SHADOW_ERRATA_E7=1` / `=0` overrides either way; `SHADOW_ERRATA=0` keeps it off. Effect with Far World on:
+ON equals OFF wherever the original's stale byte behaves as 0 (all four recordings: `rec-west1` 239 / 239). Counted in
+the errata line (`E7 BK_SOLDIER constructed`, `look-at garbage cleared`). Code: `game_errata.h` / `game_errata.cpp`.

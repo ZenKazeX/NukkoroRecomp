@@ -2082,13 +2082,10 @@ int run(Options options) {
 
     gekko::System system;
     if (options.far_world) {
-        // Far World (far_world/far_world.h): set before System::start installs its hooks. Far entities live longer
-        // than the original's, so the game gets the larger heap the mods use (docs/far-world/DEVIATIONS.md).
+        // Far World (far_world/far_world.h): set before System::start installs its hooks. The game's heap stays the
+        // console's: far lives live in the far arena, outside it (docs/far-world/ACTIVATION.md "Heap").
         gekko::far_world::g_enabled = true;
-        if (system.guest_memory().extend_legacy_heap(gekko::GuestMemory::kLegacyHeapMaxEnd))
-            std::cout << "Far World: on (game memory 256 MiB)\n";
-        else
-            std::cerr << "Far World: on; warning: the game memory could not be extended\n";
+        std::cout << "Far World: on\n";
     }
     gekko::codes::GuestCodeMemory code_memory(system.guest_memory());
     gekko::codes::Engine code_engine(code_memory);
@@ -3500,6 +3497,9 @@ int run(Options options) {
     // (docs/GAME_ERRATA.md E6).
     if (system.install_event_far_erratum(options.far_world))
         std::cerr << "[errata] E6 on: event script far planes as authored\n";
+    // Erratum E7 (Far World): BK_SOLDIER's look-at flag initialised (docs/GAME_ERRATA.md E7).
+    if (system.install_soldier_look_erratum(options.far_world))
+        std::cerr << "[errata] E7 on: BK_SOLDIER look-at flag initialised\n";
     // The generated code has no original body for a native owner: every one
     // must be installed before recompiled code runs.
     if (options.recompiled && gekko::recomp::kFunctionCount != 0) {
@@ -3874,6 +3874,37 @@ int run(Options options) {
             }
         }
         if (!input_tape.playing()) return;
+        // SHADOW_CHECK_LOG=<file> (measurement): the replay checkpoint of the playing tape every check interval, one
+        // line each ("tick groups"), for comparing two runs of a tape that carries no checkpoints of its own (the
+        // gate tapes; Far World on against off, docs/far-world/ACTIVATION.md).
+        static std::FILE* check_log = [] {
+            const char* path = std::getenv("SHADOW_CHECK_LOG");
+            return path != nullptr && path[0] != '\0' ? std::fopen(path, "wb") : nullptr;
+        }();
+        static gekko::u64 next_check_log = 0;
+        if (check_log != nullptr && tape_check_ticks != 0u && tick >= next_check_log) {
+            if (next_check_log != 0u) {
+                std::fprintf(check_log, "%llu %s", static_cast<unsigned long long>(tick - input_tape.start_tick()),
+                             checkpoint().c_str());
+                // SHADOW_CHECK_LOG_WORDS=1: the mission group's words too (which of them differ between two runs).
+                static const bool words = [] {
+                    const char* w = std::getenv("SHADOW_CHECK_LOG_WORDS");
+                    return w != nullptr && w[0] == '1';
+                }();
+                if (words) {
+                    std::fputs(" words=", check_log);
+                    const std::pair<gekko::u32, gekko::u32> ranges[] = {
+                        {0x80576FBCu, 0x40u}, {0x80577788u, 24u}, {0x8057707Cu, 4u}, {0x80580C0Cu, 16u}};
+                    for (const auto& [base, bytes] : ranges)
+                        for (gekko::u32 o = 0; o < bytes; o += 4u)
+                            std::fprintf(check_log, "%08X%s", system.guest_memory().read32(base + o),
+                                         o + 4u < bytes ? "," : "|");
+                }
+                std::fputc('\n', check_log);
+                std::fflush(check_log);
+            }
+            next_check_log = tick + tape_check_ticks;
+        }
 #if defined(SHADOW_RENDER_LIFTED)
         for (const gekko::InputTape::Setting& s : input_tape.settings_at(tick))
             if (s.key == "draw_distance") lifted_render.set_draw_distance(std::stof(s.value));
@@ -9029,7 +9060,8 @@ int run(Options options) {
                       << "; E2 PlayerMotion constructed " << errata.motion_constructed << ", counter garbage cleared "
                       << errata.motion_counter_cleared << "; E3 land layers loaded " << errata.land_layers_ready
                       << ", land pattern sets seen " << errata.land_pattern_sets << ", clocks aligned "
-                      << errata.land_clocks_aligned << '\n';
+                      << errata.land_clocks_aligned << "; E7 BK_SOLDIER constructed " << errata.soldiers_constructed
+                      << ", look-at garbage cleared " << errata.soldier_look_cleared << '\n';
             gekko::message_voice_owner::print_report(stdout);
             const auto& exit_stats = system.main_menu_exit_stats();
             std::cout << "main menu EXIT (gekko/main_menu_exit.h): " << (gekko::main_menu_exit::enabled() ? "on" : "off")

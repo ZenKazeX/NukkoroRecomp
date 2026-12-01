@@ -5,6 +5,17 @@ Work package W-B of docs/far-world/ARCHITECTURE.md (sections 2.2 and 2.3). Evide
 and decompiles cited below, and the runs under "Results". Scratch (scripts, run outputs, traces, screenshots):
 `H:\ShadowTheHedgehogDiskGC_Extract\far-world-scratch\entities`. Deviations from the original: DEVIATIONS.md.
 
+## Superseded by the activation redesign (2026-12-01, `ACTIVATION.md`)
+
+The classification below still decides WHICH classes are far. HOW they are far changed: a far-class entry no longer
+gets its original object early (step 14: colliders, attack callbacks, every update, SAVEPOINT's 0x200 write and the
+guest heap use ran from the far spawn). It gets an inert far life - the real object of its class, in the far arena,
+outside the task tree, unbound, with no collider and no layout-state write - and the original object is built at
+`orig_seen` exactly as without Far World. The randomness isolation (B10 / B11, section 7 below), the sound hold
+(B13), the far leave (B2), the fade start (B6) and the 256 MiB heap (B8) are gone; ART GADGET entries with a link id
+are no longer far. Tests: `far_world_activation_tests` replaces `far_world_enemy_rule_tests` and
+`far_world_sound_tests`.
+
 ## Superseded in part by the enemy split (2026-11-30, `ENEMY_SPLIT.md`)
 
 The user played the step-11 build and rejected enemies with a far life: they appeared far too early, and soldiers

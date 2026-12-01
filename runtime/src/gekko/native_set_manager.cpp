@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "gekko/cpu.h"
+#include "gekko/far_life_hook.h"
 #include "gekko/native_guest_call.h"
 #include "gekko/native_object_range.h"
 
@@ -768,16 +769,6 @@ void spawn_pass(X& x, u32 manager, const u32* eyes, u32 eye_count) {
         if (restricted && e != 0u && (flags & kLayerDs1) == 0u) continue;
         if (e != 0u && (flags & kLive) != 0u) {
             ++live;
-            if (policy != nullptr) {
-                const setobj::SlotView view{slot, e, i, flags};
-                before_call(i, e, slot);
-                if (policy->holds_extended_life(view) &&
-                    NativeSetManager::original_would_spawn(x.c, manager, slot, eyes, eye_count)) {
-                    ++x.m.mutable_stats().orig_seen;
-                    policy->orig_seen(view);
-                }
-                after_call();
-            }
             continue;
         }
         if ((flags & kEnabled) != 0u) {
@@ -853,7 +844,6 @@ void spawn_gate(X& x, u32 holder) {
     }
     const u32 resources = x.call(kResourceManager, kLink800CB9B8, {});
     s32 pending = static_cast<s32>(x.r32(resources + 0x10u));
-    if (setobj::ExtendedRange* policy = x.m.extended_range()) pending -= static_cast<s32>(policy->extended_pending());
     if (pending != 0) {
         ++x.m.mutable_stats().gate_closed;
         return;
@@ -1725,13 +1715,23 @@ const Owner kOwners[] = {
          if (object != 0u) {
              x.w32(object + 0x18u, kGadgetVtable);
              const u32 slot = x.r32(object + 0x28u);
-             if (slot != 0u) {
+             u32 released = 0u, flags_before = 0u;
+             if (far_life_hook::active) {
+                 // An inactive far entity ends (gekko/far_life_hook.h): it is not bound to its slot (never bound, or
+                 // its deactivation released the slot already): nothing to release.
+                 x.w32(object + 0x28u, 0u);
+             } else if (slot != 0u) {
+                 released = slot;
+                 flags_before = x.r32(entry_of(x, slot) + kEntryFlags);
                  x.link(kLink8015ADC4);
                  slot_release(x, slot);
                  x.w32(object + 0x28u, 0u);
              }
              x.call(kTaskDtor, kLink8015ADD8, {object, 0u});
              if (static_cast<s16>(how_word & 0xFFFFu) > 0) x.call(kOperatorDelete, kLink8015ADE8, {object});
+             // Far World: the original object is gone; the entry's far life may begin now (gekko/far_life_hook.h).
+             if (released != 0u && far_life_hook::slot_released != nullptr)
+                 far_life_hook::slot_released(x.c, released, flags_before);
          }
          R3 = object;
      }},
@@ -1741,13 +1741,20 @@ const Owner kOwners[] = {
          f.stmw(30, 0x8u);
          x.nv(30, object);
          x.nv(31, slot);
-         x.call(kTaskCtor, kLink8015AE1C, {object, parent, slot});
+         // A far life (gekko/far_life_hook.h): its task joins no part of the task tree and its slot is not bound - the
+         // object reads its entry through +0x28 like any other, but the layout state stays the original's.
+         const bool far = far_life_hook::active;
+         x.call(kTaskCtor, kLink8015AE1C, {object, far ? 0u : parent, slot});
          x.w32(object + 0x18u, kGadgetVtable);
          x.w32(object, x.r32(x.c.gpr[13] + kSdaGadgetBase));
          x.w32(object + 0x28u, 0u);
          if (slot != 0u) {
              x.w32(object + 0x28u, slot);
-             slot_bind(x, x.r32(object + 0x28u), object);
+             if (!far) slot_bind(x, x.r32(object + 0x28u), object);
+             else if (slot == far_life_hook::constructing_slot && far_life_hook::constructed_object == 0u) {
+                 far_life_hook::constructed_object = object;
+                 far_life_hook::constructed_parent = parent;  // the task parent its activation links it under
+             }
          }
          R3 = object;
      }},
@@ -1817,9 +1824,69 @@ const Owner* find_owner(u32 address) {
     return nullptr;
 }
 
+// Far World (gekko/far_life_hook.h): the owners that write persistent layout state - entry flags, misc, slot aux, the
+// global leave flag, kills - write nothing while a far life's constructor or destructor runs; a far life exists outside
+// the original game's layout state. Slot_ReadMisc copies without its data-error flag writes. Returns true when the
+// call was served that way.
+bool serve_far_life(X& x, u32 address) {
+    switch (address) {
+        case kSetDataError: case kGlobalLeaveClear: case kGlobalLeaveSet: case kGlobalLeaveClearAll:
+        case kGlobalLeaveClearAll2: case kMarkKilled: case kDeleteAux: case kSetAux: case kSlotReset:
+        case kRemoveRespawnable: case kRemoveKilled: case kRemove: case kRelease: case kBind: case kClearEdited:
+        case kFlagsClear: case kFlagsSet: case kCommitKills: case kGadgetKill: case kGadgetRemove:
+        case kGadgetRemoveRespawnable: case kGadgetSetDataError:
+            ++x.m.mutable_stats().far_life_writes_suppressed;
+            // Held for the entity's activation, which makes it at orig_seen (gekko/far_life_hook.h).
+            if (far_life_hook::write_observed != nullptr)
+                far_life_hook::write_observed(x.c, address, x.c.gpr[3], x.c.gpr[4], x.c.gpr[5], x.c.gpr[6], true);
+            return true;
+        case kWriteMisc: {
+            const u32 e = entry_of(x, x.c.gpr[3]);
+            ++x.m.mutable_stats().far_life_writes_suppressed;
+            if (far_life_hook::write_observed != nullptr)
+                far_life_hook::write_observed(x.c, address, x.c.gpr[3], x.c.gpr[4], x.c.gpr[5], x.c.gpr[6], true);
+            x.c.gpr[3] = x.r32(e + kEntryMisc);
+            return true;
+        }
+        case kReadMisc: {
+            const u32 slot = x.c.gpr[3], buffer = x.c.gpr[4], size = x.c.gpr[5];
+            const u32 e = entry_of(x, slot);
+            if (static_cast<s32>(size) == static_cast<s32>(x.r32(e + kEntryMiscSize)))
+                x.copy(buffer, x.r32(e + kEntryMisc), size);
+            x.c.gpr[3] = buffer;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+// The owners that make every live object leave or reset the layout: the entity range ends every far life first.
+bool resets_layout(u32 address) {
+    switch (address) {
+        case kRestart: case kAllLeaveA: case kFullReset: case kAllLeaveB: case kHolderRestart: case kHolderAllLeaveA:
+        case kHolderFullReset: case kHolderAllLeaveB: case kHolderUnload:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void run_owner(NativeSetManager& manager, const Owner& owner, Cpu& c) {
     X x{c, manager};
     try {
+        if (far_life_hook::active && serve_far_life(x, owner.address)) return;
+        if (far_life_hook::layout_reset != nullptr && resets_layout(owner.address)) far_life_hook::layout_reset(c);
+        // Far World: a layout-state write an original construction makes is noted for the entity's reactivations
+        // (the original game makes it again at every spawn; gekko/far_life_hook.h).
+        if (far_life_hook::recording && far_life_hook::write_observed != nullptr &&
+            (owner.address == kFlagsClear || owner.address == kFlagsSet || owner.address == kSetAux ||
+             owner.address == kWriteMisc)) {
+            const u32 r3 = c.gpr[3], r4 = c.gpr[4], r5 = c.gpr[5], r6 = c.gpr[6];
+            owner.serve(x);
+            far_life_hook::write_observed(c, owner.address, r3, r4, r5, r6, false);
+            return;
+        }
         owner.serve(x);
     } catch (const Stopped&) {
         // The run is stopped (guest_call or a bounds stop); nothing more is written.

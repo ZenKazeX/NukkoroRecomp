@@ -141,8 +141,8 @@ void NativeObjectRange::in_range(Cpu& c) {
 
     if ((c.mem_read32(entry + kEntryFlags) & kAlwaysInRange) != 0u) {
         ++stats_.always_in_range;
-        // Far World: the spawn of an always-in-range entry is still a spawn the far range keeps its books of.
-        if (spawn && far_ != nullptr) (void)far_->spawn_test(c, c.gpr[3], c.gpr[4], entry, point, true);
+        // Far World: the spawn of an always-in-range entry is still an original spawn.
+        if (spawn && far_ != nullptr) far_->spawn_admitted(c, c.gpr[3], c.gpr[4]);
         c.gpr[3] = 1u;
         return;
     }
@@ -150,9 +150,9 @@ void NativeObjectRange::in_range(Cpu& c) {
     read_position(c, entry, position);
     read_position(c, point, at);
     // fcmpu, then cror eq <- lt | eq: within or on the boundary; NaN is out.
-    bool within = distance_squared(position, at) <= in_range_limit(c.mem_read8(entry + kEntryRange));
-    // Far World: the spawn may come from the far range (the policy keeps the original answer as orig_seen).
-    if (spawn && far_ != nullptr) within = far_->spawn_test(c, c.gpr[3], c.gpr[4], entry, point, within);
+    const bool within = distance_squared(position, at) <= in_range_limit(c.mem_read8(entry + kEntryRange));
+    // Far World: the original admits the spawn (orig_seen); the entry's far life ends before the factory runs.
+    if (spawn && within && far_ != nullptr) far_->spawn_admitted(c, c.gpr[3], c.gpr[4]);
     if (spawn && within) {
         ++stats_.spawns;
         if (listener_ != nullptr) {
@@ -172,14 +172,6 @@ void NativeObjectRange::out_of_range(Cpu& c) {
     if ((c.mem_read32(entry + kEntryFlags) & kNeverOutOfRange) != 0u) {
         c.gpr[3] = 0u;
         return;
-    }
-    // Far World: an entity alive by the far range leaves by the far range (the policy declines everything else).
-    if (far_ != nullptr) {
-        bool far_out = false;
-        if (far_->leave_test(c, c.gpr[3], entry, far_out)) {
-            c.gpr[3] = far_out ? 1u : 0u;
-            return;
-        }
     }
     float position[3];
     read_position(c, entry, position);

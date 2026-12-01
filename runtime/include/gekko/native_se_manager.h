@@ -69,15 +69,10 @@ struct Services {
     sound_tables::Report& tables;
 };
 
-// Far World (docs/distance-streaming/sound-fix/README.md). Far World spawns entities beyond their authored range;
-// until the original would have spawned one (orig_seen) the original game has no such entity, so it makes no sound
-// request either. The filter is asked at the start of PlaySimple / PlayFlags / Play3D (registers as the caller set
-// them): true = the request belongs to such an entity and is held - no gate, lookup or channel, result 0, counted in
-// Report::far_held only. Without it the far entities' keep-alive loops (dozens of ART GADGET emitters in Sky Troops)
-// outnumber the 32 normal channels, steal each other's channels every frame and silence every other sound effect.
-// Null (Far World off, the default): nothing is asked, the original behaviour.
-using RequestFilter = bool (*)(Cpu& cpu);
-inline RequestFilter far_request_filter = nullptr;
+// Far World (docs/far-world/ACTIVATION.md): a request made while a far life's constructor or destructor runs
+// (gekko/far_life_hook.h `active`) is not made - the original game has no such object then. Held: no gate, lookup or
+// channel, result 0, counted in Report::far_held only. A far life never runs an update, so its looping emitters are
+// never registered and nothing else of it can ask. Always false while Far World is off.
 
 // The owners (arguments in r3..r9 as the originals take them; r3 = the result where the original returns one).
 void serve_play_simple(Cpu& cpu, Services& services) noexcept;

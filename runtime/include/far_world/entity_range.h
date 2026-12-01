@@ -1,33 +1,31 @@
 #pragma once
 
-// Far World entity range: world residency vs gameplay activation (docs/far-world/ENEMY_SPLIT.md, ARCHITECTURE.md 2.2,
-// WB_NOTES.md).
+// Far World entity range: one persistent entity per far-class entry (docs/far-world/ACTIVATION.md; classification:
+// ENEMY_SPLIT.md).
 //
-// The split (user, 2026-11-30): what loads and renders far is the WORLD - stage geometry and collision (world_cache /
-// world_collision / landstream, which never ask this module anything) and the non-enemy layout objects proven safe to
-// live far. Enemies and everything that spawns, carries or triggers them keep the ORIGINAL game's spawn and activation:
-// the original range, the original pass, the original order, no far life at all.
+// A layout entry of a far class (far_class() below) has ONE real object of its class, built by the class's own factory
+// and constructor from its own entry when the camera first comes within its far range (props_scale x the authored
+// range), and kept for one continuous lifetime:
+//  * INACTIVE while the original game would not have the object: its task joins no part of the task tree (no update,
+//    gate or callback runs), its slot is not bound, no collider is registered, no layout state is written, no sound is
+//    requested (gekko/far_life_hook.h). It is drawn: its constructor put the model into its layer world, placed from
+//    the entry. Built far, it lives in the far arena (far_world/far_arena.h).
+//  * ACTIVATED at orig_seen, in the original pass and order, in place of the factory's create: its task is linked, its
+//    slot bound, its colliders registered and its constructor's layout writes made - what the original construction
+//    makes then. From then on it is the original game's object: updated, gated, collided with.
+//  * DEACTIVATED, not destroyed, when the original game would destroy it because every player left its range: its
+//    colliders removed, what its update made released, its own state put back as its constructor left it, its slot
+//    released and its task unlinked.
+// An original object built where the entry had no entity (the stage's start) becomes the entry's entity. An object the
+// game destroys for good (broken, removed, a layout reset) is destroyed; the entry may get a new entity far.
 //
-// With Far World on, a layout entry of an eligible class (far_class() below) is spawned as the REAL object - the game's
-// own factory, constructor, task, model and collision, one object per entry - as soon as the camera is within its FAR
-// range (props_scale x the authored range), and it leaves at the far range plus a margin. The original range test keeps
-// running for each such object, every frame, in the layout manager's pass: the first frame it would have spawned the
-// entry sets `orig_seen`. Until then its sound-effect requests are held (the original has no such object), its spawn
-// fade-in starts at full alpha, and any random draw of its constructor comes from its own keyed stream. Its requests are
-// held as well whenever the original's out-of-range test would have released it (alive behind the player: no player
-// within 100 x range + 50; docs/distance-streaming/sound-fix/README.md, part 2).
+// Eligible (from the evidence in ENEMY_SPLIT.md, re-checked against the activation rules in ACTIVATION.md):
+//  * (a) world content: ART WORK, ART WORK ZONE;
+//  * (b) gadgets: ART GADGET, ART GADGET ZONE (not an entry with a link id: its model follows a link switch every
+//    update), STICK, JUMP_BOARD, DASHPANEL, SAVEPOINT.
+// Never: (c) enemies and every class coupled to them, (d) local effect volumes, every class not re-checked.
 //
-// Eligible (from the evidence in ENEMY_SPLIT.md; every other class keeps its authored range, as in the original):
-//  * (a) world content, render and collision only: ART WORK, ART WORK ZONE;
-//  * (b) gadgets whose far life is gameplay-neutral: ART GADGET, ART GADGET ZONE, STICK, JUMP_BOARD, DASHPANEL,
-//    SAVEPOINT - no target-list registration, no random draw and no resource request at construction, act only on
-//    contact or when hit.
-// Never extended: (c) enemies and every class coupled to them (enemy cores, BK_LARVA nests, SET GENERATOR, bosses,
-// turrets and gunships, vehicles, alarm cameras, combat triggers ...), (d) local effect volumes (PARTICLE, sound and
-// light volumes, collision triggers), and every class not proven neutral (SPRING and HINTRING register target-list
-// entries at construction; RING, containers, ...).
-//
-// Off: install() installs nothing (or, with SHADOW_FAR_WORLD_TRACE, read-only observers that decline every call).
+// Off: install() installs nothing.
 
 #include <string_view>
 
@@ -43,42 +41,60 @@ namespace gekko::far_world {
 
 struct Config {
     float props_scale = 8.0f;     // far range of the eligible classes, in multiples of the authored range
-    float leave_margin = 0.1f;    // leave at far range * (1 + margin) + 50 (the original's own margin)
+    float leave_margin = 0.1f;    // a far life ends beyond far range * (1 + margin) + 50
 };
 void set_config(const Config& config) noexcept;
 const Config& config() noexcept;
 
 // The class categories of ENEMY_SPLIT.md, by the factory row's name (the layout factory table 0x8052C1A0).
 enum class Category : u8 {
-    Original = 0,   // not proven neutral: the authored range (also every name not listed)
-    World,          // (a) render / collision only: loads far
-    Gadget,         // (b) non-enemy gadget, gameplay-neutral far: loads far
+    Original = 0,   // not re-checked: the original rule only (also every name not listed)
+    World,          // (a) world content: far lives
+    Gadget,         // (b) gadgets with an entry-only constructor: far lives
     EnemyCoupled,   // (c) enemies and the objects coupled to them: the original rule, never far
-    LocalVolume,    // (d) local effect / trigger volumes: their authored range
+    LocalVolume,    // (d) local effect / trigger volumes: the original rule
 };
 Category class_category(std::string_view name) noexcept;
-// True for the classes Far World spawns at the far range: World and Gadget.
+// True for the classes that get far lives: World and Gadget.
 bool far_class(std::string_view name) noexcept;
 
-// Installs the entity range (Far World on) or, off, only the read-only trace when SHADOW_FAR_WORLD_TRACE names a
-// file. After NativeObjectRange::install and s1_core::install.
-// `set`: the native layout manager when the game installed it (its pass reports orig_seen through
-// setobj::ExtendedRange); null keeps the pre-pass hooks on 0x800CAC08 / 0x800CAA2C.
+// Installs the far lives (Far World on). `set` is the native layout manager (its pass is the seam: far lives begin
+// and end around it, orig_seen comes from the range owner's admitted spawns); without it nothing is installed.
+// After NativeObjectRange::install, s1_core::install and NativeSetManager::install.
 void install(Cpu& cpu, NativeObjectRange& range, NativeSetManager* set = nullptr);
 
 struct Stats {
-    u64 far_spawns = 0;           // spawns admitted by the far range only
-    u64 near_spawns = 0;          // spawns the original range admitted (every enemy spawn is one)
-    u64 orig_seen = 0;            // far lives that reached the original spawn condition
-    u64 far_leaves = 0;           // leave tests answered "out" by the far range
-    u64 fades_skipped = 0;        // spawn fade-ins started at full alpha (far ART GADGET holders)
-    u64 sounds_held = 0;          // sound-effect requests of a far life before orig_seen, held (sound fix, B13)
-    u64 sounds_held_beyond = 0;   // ... of a far-class life the original would have released (out of range)
-    // The randomness owner rule (B10): effects made for a far-class object, their draws taken out of the global
-    // generator while the original does not have the object, and effect draws made outside any effect update.
-    u64 effects_owned = 0;
-    u64 effect_draws_far = 0;
-    u64 effect_draws_outside_update = 0;
+    u64 far_spawns = 0;           // far lives begun
+    u64 rebuilt_at_release = 0;   // ... of them in the moment the original object released its slot
+    u64 orig_seen = 0;            // far lives ended because the original admitted the entry's spawn
+    u64 far_leaves = 0;           // ... because the camera left the far range
+    u64 reset_ends = 0;           // ... because the layout was reset or the Scene layer torn down
+    u64 refused = 0;              // constructors that removed themselves (data error): no far life on this layout
+    u64 switch_driven_kept = 0;   // ART GADGET entries with a link id, kept at the original rule
+    u64 left_at_load = 0;         // far lives still there when the next layout loaded (expected 0)
+    // What the inert rules held back, and what a far life's code reached that it should not (expected 0).
+    u64 colliders_held = 0;       // CharaColli registrations not made
+    u64 orphan_tasks = 0;         // tasks made under a live parent, made parentless
+    u64 uv_registrations_held = 0;  // UV-animation registrations not made
+    u64 far_frames_synced = 0;    // far models' frames synced inside the far life (never on the game's sync)
+    u64 far_effects = 0;
+    u64 far_random_draws = 0;
+    u64 random_restored = 0;      // far-life runs after which the random generator was put back
+    u64 task_count_restored = 0;  // far-life runs after which the task counter was put back (every one that made a task)
+    // One lifetime (ACTIVATION.md section 2): activations at orig_seen, deactivations at the range leave, originals
+    // built without an entity and kept as the entry's entity, active objects the game destroyed for good (of them
+    // broken ones), what activations made and deactivations removed.
+    u64 activations = 0;
+    u64 deactivations = 0;
+    u64 adopted = 0;
+    u64 destroyed_active = 0;
+    u64 broken_destroyed = 0;
+    u64 colliders_made = 0;
+    u64 colliders_removed = 0;
+    u64 writes_made = 0;
+    u64 fades_kept_visible = 0;   // fade-out alpha applications not made (the entity stays)
+    u64 children_rebuilt = 0;     // SAVEPOINT's constructor child task made again at a deactivation
+    u64 children_lost = 0;        // another class's constructor child destroyed with the object (expected 0)
 };
 const Stats& stats() noexcept;
 

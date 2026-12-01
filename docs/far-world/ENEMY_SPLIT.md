@@ -11,6 +11,17 @@ spawns, carries or triggers them spawn and activate exactly as in the original g
 Markers: **VERIFIED** = read in the code / data at the cited address or measured in the cited run; **INFERRED** = the
 reasoning is given. Scratch (scripts, traces, run folders): `<worktree>\.build\split-scratch\`.
 
+## Superseded by the activation redesign (2026-12-01, `ACTIVATION.md`)
+
+The classification below still decides WHICH classes are far. HOW they are far changed: a far-class entry no longer
+gets its original object early (step 14: colliders, attack callbacks, every update, SAVEPOINT's 0x200 write and the
+guest heap use ran from the far spawn). It gets an inert far life - the real object of its class, in the far arena,
+outside the task tree, unbound, with no collider and no layout-state write - and the original object is built at
+`orig_seen` exactly as without Far World. The randomness isolation (B10 / B11, section 7 below), the sound hold
+(B13), the far leave (B2), the fade start (B6) and the 256 MiB heap (B8) are gone; ART GADGET entries with a link id
+are no longer far. Tests: `far_world_activation_tests` replaces `far_world_enemy_rule_tests` and
+`far_world_sound_tests`.
+
 ## 1. Classification of every layout class
 
 `docs/far-world/enemy_split_classes.tsv` lists all 286 rows of the factory table (RE 01 `factories.tsv`) with the
