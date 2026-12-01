@@ -35,6 +35,7 @@
 #include "far_world/world_cache.h"
 #include "gekko/cpu.h"
 #include "gekko/far_world_hook.h"
+#include "gekko/game_errata.h"
 #include "gekko/texture_overrides.h"
 #include "gekko/texture_packs.h"
 #include "rw_driver.h"
@@ -95,6 +96,23 @@ constexpr u32 kTbmOverride = 0x2E8u;  // s32[168]: 1 force in, 2 force out (Bloc
 constexpr u32 kTbmPoint = 0x3Cu;
 constexpr u32 kSdaPlayerList = 0x2B34u, kPlayerListData = 0xCu, kPlayerListCount = 0x8u, kObjectPosition = 0x8u;
 bool guest_pointer(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
+// FW-T1 (far_world/patterns.h): the ADB manager (TextureChangeMgr_Get 0x80013BC4: +0 the first {next, ADB*} node,
+// appended by 0x8004FEE0) and an ADB's fields after its swap (04 section 8); the cutscene texture clock (0x8004F0FC).
+constexpr u32 kAdbManager = 0x80571C00u;
+constexpr u32 kAdbPeriod = 0x00u, kAdbName = 0x04u, kAdbBase = 0x24u, kAdbNameBytes = 0x20u, kAdbKeyCount = 0x48u,
+              kAdbKeys = 0x4Cu;
+constexpr u32 kAdbMaxNodes = 1024u, kAdbMaxKeys = 4096u;  // sanity bounds (the disc's ADBs have at most 1,020 keys)
+constexpr u32 kCutsceneTextureClock = 0x805E4A60u;
+std::string guest_name(Cpu& c, u32 at, u32 bytes) {
+    std::string out;
+    for (u32 i = 0; i < bytes; ++i) {
+        const char ch = static_cast<char>(c.mem_read8(at + i));
+        if (ch == '\0')
+            break;
+        out.push_back(ch);
+    }
+    return out;
+}
 
 void land_layer_trampoline(Cpu& c, u32 task, bool before) {
     if (RwDriver* d = RwDriver::installed())
@@ -280,6 +298,7 @@ void RwDriver::far_world_read_guest(Cpu& c) {
             fw_.has_mask_point = true;
         }
     }
+    far_world_read_patterns(c);
     // The eye's regions: the current mask without its backdrop-only blocks (a backdrop block's boxes say where its
     // skyline is shown from, not where land is: far_world/region_vis.h "eye_regions").
     fw_.eye_regions = fw_.current_mask;
@@ -312,6 +331,125 @@ void RwDriver::far_world_read_guest(Cpu& c) {
             }
         }
     }
+}
+
+void RwDriver::far_world_read_patterns(Cpu& c) {
+    // The list as the guest holds it now (it grows when the stage's and the gadgets' ADBs load; nothing in it moves).
+    std::vector<u32>& nodes = fw_.adb_scratch;
+    nodes.clear();
+    u32 node = c.mem_read32(kAdbManager);
+    for (u32 guard = 0; guest_pointer(node) && guard < kAdbMaxNodes; ++guard) {
+        const u32 adb = c.mem_read32(node + 4u);
+        if (guest_pointer(adb))
+            nodes.push_back(adb);
+        node = c.mem_read32(node);
+    }
+    const std::uint64_t textures = world_cache_ ? world_cache_->telemetry().textures : 0u;
+    if (nodes == fw_.adb_nodes && textures == fw_.adb_textures)
+        return;
+    if (nodes != fw_.adb_nodes) {
+        fw_.adb_nodes = nodes;
+        fw_.adbs.clear();
+        for (const u32 adb : nodes) {
+            ::far_world::PatternAdb a;
+            a.period = static_cast<std::int32_t>(c.mem_read32(adb + kAdbPeriod));
+            a.name = guest_name(c, adb + kAdbName, kAdbNameBytes);
+            a.base = guest_name(c, adb + kAdbBase, kAdbNameBytes);
+            const u32 keys = std::min(c.mem_read32(adb + kAdbKeyCount), kAdbMaxKeys);
+            for (u32 k = 0; k < keys; ++k) {
+                a.starts.push_back(static_cast<std::int32_t>(c.mem_read32(adb + kAdbKeys + 8u * k)));
+                a.frames.push_back(static_cast<std::int32_t>(c.mem_read32(adb + kAdbKeys + 8u * k + 4u)));
+            }
+            fw_.adbs.push_back(std::move(a));
+        }
+    }
+    // The frame textures from the cache's dictionary (TTextureChange::Init 0x8004F284 looks them up by "%s.%d"; an
+    // entry whose own +4 name is not found is not made, and its material keeps its texture).
+    fw_.adb_textures = textures;
+    fw_.adb_frames.assign(fw_.adbs.size(), {});
+    for (std::size_t i = 0; i < fw_.adbs.size(); ++i) {
+        const ::far_world::PatternAdb& a = fw_.adbs[i];
+        FarWorldFrame::AdbFrames& f = fw_.adb_frames[i];
+        std::uint32_t handle = 0u;
+        bool alpha = false;
+        f.usable = world_cache_ && !a.frames.empty() && world_cache_->find_texture(a.name, &handle, &alpha);
+        for (std::size_t k = 0; k < a.frames.size() && f.usable; ++k) {
+            f.usable = world_cache_->find_texture(::far_world::pattern_frame_name(a, static_cast<std::int32_t>(k)),
+                                                  &handle, &alpha);
+            f.handles.push_back(handle);
+            f.alpha.push_back(alpha ? 1u : 0u);
+        }
+    }
+    ++fw_.adb_epoch;
+}
+
+std::uint32_t RwDriver::far_world_pattern_texture(Cpu& c, int adb, bool* has_alpha) {
+    if (adb < 0 || static_cast<std::size_t>(adb) >= fw_.adb_frames.size())
+        return 0u;
+    FarWorldFrame::AdbFrames& f = fw_.adb_frames[static_cast<std::size_t>(adb)];
+    if (!f.usable)
+        return 0u;
+    if (fw_.clock_frame != stats_.frames) {
+        // The clock FrameAt 0x8004F0FC reads: the cutscene clock when >= 0, else a land set's own (+0x34). Every live
+        // land set holds the oldest one's (erratum E3, on in both validation paths); without E3 the oldest set's clock
+        // is the phase of a block in place since the stage started. Found as E3 finds it (group 3's children in
+        // creation order, the first whose handle a loaded TObjLand slot layer holds) and revalidated each frame by its
+        // vtable, its handle and the slot word that held it.
+        fw_.clock_frame = stats_.frames;
+        const float cut = read_f32(c, kCutsceneTextureClock);
+        fw_.has_clock = false;
+        if (cut >= 0.0f) {
+            fw_.clock = cut;
+            fw_.has_clock = true;
+        } else {
+            namespace er = gekko::errata;
+            const bool valid = fw_.clock_task != 0u &&
+                               c.mem_read32(fw_.clock_task + er::kTaskVtable) == er::kTextureChangeVtable &&
+                               c.mem_read32(fw_.clock_task + er::kTextureChangeHandle) == fw_.clock_handle &&
+                               c.mem_read32(fw_.clock_slot_word) == fw_.clock_handle;
+            if (!valid) {
+                fw_.clock_task = 0u;
+                const u32 group = c.mem_read32(er::kTaskGroups + 4u + 4u * er::kPatternGroup);
+                u32 task = guest_pointer(group) ? c.mem_read32(group + er::kTaskFirstChild) : 0u;
+                for (u32 guard = 0; guest_pointer(task) && guard < 0x10000u && fw_.clock_task == 0u;
+                     ++guard, task = c.mem_read32(task + er::kTaskNext)) {
+                    if (c.mem_read32(task + er::kTaskVtable) != er::kTextureChangeVtable)
+                        continue;
+                    const u32 handle = c.mem_read32(task + er::kTextureChangeHandle);
+                    if (handle == 0u || handle == 0x0000FFFFu)
+                        continue;
+                    for (u32 slot = 0; slot < er::kObjLandSlots && fw_.clock_task == 0u; ++slot) {
+                        const u32 base = er::kObjLand + slot * er::kObjLandSlotSize;
+                        if (c.mem_read32(base) == 0u)
+                            continue;  // free
+                        for (u32 l = 0; l < er::kObjLandLayers; ++l) {
+                            const u32 word = base + er::kObjLandLayerHandle + l * er::kObjLandLayerStride;
+                            if (c.mem_read32(word) == handle) {
+                                fw_.clock_task = task;
+                                fw_.clock_handle = handle;
+                                fw_.clock_slot_word = word;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (fw_.clock_task != 0u) {
+                fw_.clock = read_f32(c, fw_.clock_task + er::kTextureChangeClock);
+                fw_.has_clock = true;
+            }
+        }
+    }
+    if (!fw_.has_clock)
+        return 0u;
+    if (f.frame != stats_.frames) {
+        f.frame = stats_.frames;
+        f.shown = ::far_world::pattern_shown_key(fw_.adbs[static_cast<std::size_t>(adb)], fw_.clock);
+    }
+    if (f.shown < 0 || static_cast<std::size_t>(f.shown) >= f.handles.size())
+        return 0u;
+    *has_alpha = f.alpha[static_cast<std::size_t>(f.shown)] != 0u;
+    return f.handles[static_cast<std::size_t>(f.shown)];
 }
 
 void RwDriver::far_world_mask_overrides(const s32* overrides, u32 count) {
@@ -498,7 +636,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
     builder_.set_key(0u);  // the land does not move
     for (const Candidate& candidate : candidates) {
         ::far_world::BlockInfo& b = *candidate.block;
-        const ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
+        ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
         const bool prelit = (rl.world_format & 0x08u) != 0u;
         const bool modulate = (rl.world_format & 0x40u) != 0u;
         // V1 / V2: the eye region (the current mask) withholds the triangles of this block that lie in the region of
@@ -524,14 +662,32 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             ::far_world::near_hides(nl->near_all, fw_.mask_point))
             split = ::far_world::near_withheld(nl->clusters, nl->near_groups, nl->near_order, fw_.mask_point,
                                                &fw_.cluster_hidden);
+        // FW-T1 (far_world/patterns.h): the layer's submeshes matched against the guest's ADB list as 0x8004FC8C matches
+        // the world's materials (once per list epoch).
+        if (!fw_.adbs.empty() && rl.patterns_epoch != fw_.adb_epoch) {
+            std::vector<std::string> names;
+            names.reserve(rl.world_textures.size());
+            for (const std::string& t : rl.world_textures)
+                names.push_back(t.empty() ? t : world_cache_->dictionary_name(t));
+            const std::vector<int> match = ::far_world::match_world_patterns(names, fw_.adbs);
+            rl.patterns.assign(rl.materials.size(), -1);
+            for (std::size_t j = 0; j < rl.materials.size(); ++j) {
+                const std::uint32_t wm = rl.materials[j].world_material;
+                if (wm < match.size() && match[wm] >= 0 && fw_.adb_frames[static_cast<std::size_t>(match[wm])].usable)
+                    rl.patterns[j] = static_cast<std::int16_t>(match[wm]);
+            }
+            rl.patterns_epoch = fw_.adb_epoch;
+        }
+        const bool patterned = !fw_.adbs.empty() && rl.patterns.size() == rl.materials.size();
         // The per-submesh draw, force-inlined into both loops (the hot path is then step 16's loop body in line).
         struct SubmeshDraw {
             RwDriver& d;
+            Cpu& c;
             const ::far_world::ResidentLayer& rl;
             const ::far_world::BlockInfo& b;
             const render::Recipe& r;
             float cutoff;
-            bool prelit, modulate, colocated, region_applies;
+            bool prelit, modulate, colocated, region_applies, patterned;
             GEKKO_ALWAYS_INLINE void operator()(std::size_t j, bool near_withheld) const {
                 const ::far_world::DrawMaterial& dm = rl.materials[j];
                 bool withheld = colocated || near_withheld;
@@ -560,12 +716,23 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                     m.colour = render::Float4{1.0f, 0.2f, 0.2f, dm.colour[3]};
                 }
                 m.ka = dm.ka;
-                if (dm.texture != 0u) {
-                    m.texture = render::TextureHandle{dm.texture};
+                std::uint32_t texture = dm.texture;
+                bool has_alpha = dm.has_alpha;
+                if (patterned && rl.patterns[j] >= 0) {
+                    // FW-T1: the frame the guest's TTextureChange rule shows now, in place of the load-time texture.
+                    bool frame_alpha = false;
+                    if (const std::uint32_t frame = d.far_world_pattern_texture(c, rl.patterns[j], &frame_alpha)) {
+                        texture = frame;
+                        has_alpha = frame_alpha;
+                        ++d.fw_.pattern_draws;
+                    }
+                }
+                if (texture != 0u) {
+                    m.texture = render::TextureHandle{texture};
                     m.sampler = d.sampler_of(dm.filter_address);
                 }
                 render::Recipe dr = r;
-                dr.alpha_cutoff = dm.has_alpha ? cutoff : 0.0f;
+                dr.alpha_cutoff = has_alpha ? cutoff : 0.0f;
                 if (g_far_world_xray)
                     dr.depth_test = false;
                 if (withheld) {
@@ -579,7 +746,8 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                 ++d.fw_.draws;
             }
         };
-        const SubmeshDraw draw_submesh{*this, rl, b, r, cutoff, prelit, modulate, colocated, region_applies};
+        const SubmeshDraw draw_submesh{
+            *this, c, rl, b, r, cutoff, prelit, modulate, colocated, region_applies, patterned};
         if (!split) {
             for (std::size_t j = 0; j < split_first; ++j)
                 draw_submesh(j, false);
@@ -742,7 +910,15 @@ std::string RwDriver::far_world_report() const {
                   static_cast<unsigned long long>(t.near_triangles),
                   static_cast<unsigned long long>(t.near_split_layers_total),
                   static_cast<unsigned long long>(t.near_hidden_total));
-    return line;
+    std::size_t usable = 0;
+    for (const FarWorldFrame::AdbFrames& f : fw_.adb_frames)
+        usable += f.usable ? 1u : 0u;
+    char patterns[200];
+    std::snprintf(patterns, sizeof(patterns),
+                  "[far-world] FW-T1 patterns: ADBs %zu (%zu with every frame in the dictionary), submesh draws with a "
+                  "pattern frame %llu" "\n",
+                  fw_.adbs.size(), usable, static_cast<unsigned long long>(fw_.pattern_draws));
+    return std::string(line) + patterns;
 }
 
 }  // namespace gekko::scaffold

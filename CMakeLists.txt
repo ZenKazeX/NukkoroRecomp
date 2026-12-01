@@ -568,6 +568,7 @@ endif()
 add_library(shadow_far_world STATIC
     runtime/src/far_world/backdrop_class.cpp
     runtime/src/far_world/memory_budget.cpp
+    runtime/src/far_world/patterns.cpp
     runtime/src/far_world/region_vis.cpp
     runtime/src/far_world/world_collision.cpp
     runtime/src/far_world/world_cache.cpp)
@@ -4051,6 +4052,16 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME far_world_region_tests COMMAND far_world_region_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(far_world_region_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
+        # Far World FW-T1 (docs/far-world/REGION_VIS.md 4c): texture-pattern animation of the cached land - the
+        # original's frame and matching rules, and every stage's ADBs against its land and texCM on the disc.
+        add_executable(far_world_pattern_tests runtime/tests/far_world_pattern_tests.cpp)
+        target_link_libraries(far_world_pattern_tests PRIVATE shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_pattern_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_pattern_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_pattern_tests COMMAND far_world_pattern_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(far_world_pattern_tests PROPERTIES TIMEOUT 600 LABELS "assets;far-world")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

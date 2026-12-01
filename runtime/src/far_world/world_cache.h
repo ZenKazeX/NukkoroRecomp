@@ -41,6 +41,7 @@
 #include "assets/texture_dictionary.h"
 #include "far_world/backdrop_class.h"
 #include "far_world/memory_budget.h"
+#include "far_world/patterns.h"
 #include "far_world/region_vis.h"
 #include "far_world/types.h"
 #include "far_world/world_collision.h"
@@ -106,6 +107,8 @@ struct SubmeshMaterial {
     // V7, plain submeshes only: its pieces by near cluster in the split set (submeshes [piece_first, +pieces)); 0
     // pieces: it holds no cluster and is always drawn whole.
     std::uint32_t piece_first = 0, pieces = 0;
+    // FW-T1 (patterns.h): the world material the submesh's triangles use (index into LayerGeometry::world_textures).
+    std::uint32_t world_material = 0xFFFFFFFFu;
 };
 
 // One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material and
@@ -130,6 +133,9 @@ struct LayerGeometry {
     std::vector<NearGroup> near_groups;      // the clusters by bucket and coarse cell (region_vis.h near_withheld)
     std::vector<std::uint16_t> near_order;
     std::uint32_t near_triangles = 0;        // triangles in a cluster (d_own >= kOwnDistanceMin)
+    // FW-T1 (patterns.h): each world material's texture name in material order ("" without a texture), the input of
+    // 0x8004FC8C's matching.
+    std::vector<std::string> world_textures;
     std::uint32_t world_format = 0;          // RpWorld flags: 0x08 prelit, 0x40 modulate, 0x04 / 0x80 textured
     std::uint32_t sectors = 0;
     std::uint32_t light_slot_vertices = 0;   // assets/light_slots.h, as the guest's sector import applies it
@@ -179,6 +185,7 @@ struct DrawMaterial {
     float ka = 1.0f;
     std::uint16_t region_group = 0;  // ResidentLayer::region_groups
     bool placeless = false;          // SubmeshMaterial::placeless
+    std::uint32_t world_material = 0xFFFFFFFFu;  // SubmeshMaterial (FW-T1)
 };
 
 // V7's draw data of a layer that has a split set (LayerGeometry): held apart from ResidentLayer so that the draw's hot
@@ -200,6 +207,11 @@ struct ResidentLayer {
     std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);
     // V7 (LayerGeometry): the split set and its clusters; null when the layer has none (materials are then all plain).
     std::unique_ptr<NearLayer> near_layer;
+    // FW-T1 (LayerGeometry::world_textures) and the driver's draw-time match of it against the stage's ADB list: per
+    // submesh the ADB index or -1, valid for the list epoch it was made for.
+    std::vector<std::string> world_textures;
+    std::vector<std::int16_t> patterns;
+    std::uint32_t patterns_epoch = 0;
     std::uint32_t world_format = 0;
     float centre[3] = {0, 0, 0};
     float radius = 0.0f;
@@ -288,6 +300,12 @@ public:
     void note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated = 0,
                            std::uint64_t placeless = 0, std::uint64_t near_split = 0,
                            std::uint64_t near_hidden = 0) noexcept;
+    // A texture of the stage's dictionary as the cache resolved it (looked up without regard to case, like the cache's
+    // material resolution). False: not in the dictionary (or not uploaded).
+    bool find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const;
+    // The dictionary's spelling of a texture name (the name a guest material's resolved texture carries), or the name
+    // itself when the dictionary does not hold it.
+    const std::string& dictionary_name(const std::string& name) const;
     // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
     const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }
@@ -348,6 +366,7 @@ private:
         std::uint32_t handle = 0;
         bool has_alpha = false;
         std::size_t bytes = 0;
+        std::string name;  // as the dictionary spells it (the RwTexture's +0x10 name the guest's materials carry)
     };
     std::map<std::string, StageTexture> textures_;
     bool textures_ready_ = false;

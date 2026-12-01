@@ -34,6 +34,7 @@
 #include "far_world/far_render.h"
 #include "far_world/far_edge.h"
 #include "far_world/haze.h"
+#include "far_world/patterns.h"
 #include "far_world/types.h"
 #include "material_probe.h"
 #include "ui/hud_layout.h"
@@ -1005,6 +1006,10 @@ private:
     void far_world_frame(Cpu& c);
     void far_world_read_guest(Cpu& c);
     void far_world_draw_layer(Cpu& c, int layer);
+    // FW-T1 (far_world/patterns.h): the guest's ADB list, once per pass; the texture an ADB's entry shows now (0: the
+    // material's own), with its alpha.
+    void far_world_read_patterns(Cpu& c);
+    std::uint32_t far_world_pattern_texture(Cpu& c, int adb, bool* has_alpha);
     std::unique_ptr<::far_world::WorldCache> world_cache_;
     struct FarWorldFrame {
         // The guest's land state, read once per pass over the layers (values only).
@@ -1031,6 +1036,27 @@ private:
         std::uint64_t colocated_hidden = 0, placeless_hidden = 0;  // block layers (V5) / glare submeshes (V6) withheld
         std::uint64_t near_split = 0, near_hidden = 0;  // V7: plain submeshes drawn as pieces / pieces withheld
         std::vector<std::uint8_t> cluster_hidden;  // V7 scratch: per near cluster of the layer being drawn
+        // FW-T1 (far_world/patterns.h): the guest's ADB list (manager 0x80571C00) as last read, the frame textures of
+        // every key (handle 0: not in the cache's dictionary), and each ADB's frame shown now (per frame, lazily).
+        std::vector<u32> adb_nodes;                    // the ADB pointers in list order
+        std::vector<u32> adb_scratch;                  // this pass's read of the list
+        std::vector<::far_world::PatternAdb> adbs;
+        struct AdbFrames {
+            bool usable = false;                       // its +4 name and every frame texture are in the dictionary
+            std::vector<std::uint32_t> handles;        // per key
+            std::vector<std::uint8_t> alpha;
+            std::uint64_t frame = ~0ull;               // the frame `shown` was computed for
+            std::int32_t shown = -1;                   // the key shown now (-1: the material's own texture)
+        };
+        std::vector<AdbFrames> adb_frames;
+        u32 adb_epoch = 1;                             // bumped when the list or its resolution changes
+        std::uint64_t adb_textures = ~0ull;            // the cache's texture count the frames were resolved with
+        // The pattern clock: the cutscene clock when >= 0, else the oldest live land set's (E3's rule), per frame.
+        std::uint64_t clock_frame = ~0ull;
+        float clock = 0.0f;
+        bool has_clock = false;
+        u32 clock_task = 0, clock_slot_word = 0, clock_handle = 0;  // the oldest land set found last (revalidated)
+        std::uint64_t pattern_draws = 0;               // submesh draws with a pattern frame, whole run (telemetry)
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

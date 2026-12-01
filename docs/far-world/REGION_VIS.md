@@ -196,6 +196,51 @@ visibility study (`distance-streaming-re\r4-02-stage-specific-visibility\`) goes
 (per block or per submesh) without touching V7's data. V7 does not settle D2 (the red tower interior and the hub see
 each other) or D3 (the goal-side spiral); see the results.
 
+## 4c. Texture-pattern animation in the world cache (FW-T1), added 2026-12-01
+
+Record: `distance-streaming-re\r4-02-stage-specific-visibility\README.md` E3 / 3.3. Not a visibility rule: the cache
+drew far animated land frozen on its load-time frame (the cache material is a texture name fixed at load; the guest's
+own sector draws read the material's texture word every draw, `pipelines.cpp` pipeline_sector). Mad Matrix's data
+streams (`s0403_knp1..4`, all on `_G_`), Digital Circuit's `s0200_knr`, GUN Fortress' corridor lights and the other
+pattern users of r4-02's E3 list stood still beyond the guest's own blocks.
+
+**The original (VERIFIED, decompiles; `far_world/patterns.h`):** the stage's ADB members are swapped and listed by
+0x8004FEE0 in the manager 0x80571C00 ({next, ADB*} nodes in load order). When a land layer world loads, 0x8004FC8C walks
+its materials in order and, for each with a texture, every ADB in list order: an equal name (strcmp, the ADB's +4) lists
+a pair while fewer than 31 are listed (per world). TTextureChange::Init 0x8004F284 makes an entry per pair whose name is
+in the current dictionary, with the frame textures "%s.%d" (base +0x24, key frame numbers) and its current frame 0.
+Exec 0x8004F3C4 advances the set's clock (+0x34) by 60 dt; ApplyEntry 0x8004F1C4 sets frames[k] when the key index
+k = FrameAt 0x8004F0FC (the cutscene clock 0x805E4A60 when >= 0, else the set's clock; local = t - period x
+(int)(t / period); the last key whose start <= local) is >= 0 and differs from the entry's current frame.
+
+**The host (`far_world/patterns.*`, `world_cache.*`, `far_world.cpp`):**
+- Load (workers): each cached layer keeps its world's material texture names in material order
+  (`LayerGeometry::world_textures`) and each submesh its world material (`world_material`).
+- Once per pass: the guest's ADB list is read (a few nodes; re-parsed only when it changes) and each ADB's frame
+  textures are resolved in the cache's dictionary (an ADB whose name or any frame is missing is not animated).
+- Per layer, once per list change: the layer's materials are matched against the list exactly as 0x8004FC8C does (the
+  dictionary's own spelling of each name, case-sensitive, at most 31 pairs per world; a material with two pairs takes
+  the later, which ApplyEntry applies last).
+- Draw: a matched submesh draws the frame `pattern_shown_key` gives for the clock, else its own texture. The clock is
+  the cutscene clock when >= 0, else the clock of the oldest live land set (the first TTextureChange of task group 3
+  whose handle a loaded TObjLand slot layer holds, found as erratum E3 finds it and revalidated each frame). Erratum E3
+  (on in both validation paths) gives every live land set that clock, so the cached block shows the frame the guest
+  shows on its own blocks with the same pattern; without E3 it is the phase of a block in place since the stage started
+  (a block that never loaded has no clock of its own).
+- Shown frame (INFERRED from Init / ApplyEntry; the entry's state is not read): the material keeps its own texture
+  until a key other than key 0 has been applied (the entry's current frame starts at 0, so key 0 is never applied
+  first): with fewer than two keys, or while the clock is below key 1's start; from then on key k, and before the first
+  key of a later cycle the last key the previous cycle reached. A period of 0 follows the
+  original's arithmetic: fctiwz saturates, the product is 0, local = t.
+
+Nothing is written to guest memory; Far World OFF never reaches it.
+
+**Tests** (`far_world_pattern_tests`): the key choice with the original's float operations, the shown frame (before
+key 1, wrap, before the first key, one key, a key beyond the period, period 0), the matching (order, case, the 31-pair
+cap counted in pairs), frame names;
+over every stage on the disc: the stage's ADBs against every cached layer, Mad Matrix's matches are the data streams
+`s0403_knp*` on glare layers only, and every frame of a matched pattern is in its stage's texCM.
+
 ## 5. The eye when camera and player are in different regions
 
 The eye region is the original's: player 0's point (or TBlockManage +0x3C), never the camera. When the camera stands

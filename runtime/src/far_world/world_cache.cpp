@@ -233,6 +233,10 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
         ++out->sectors;
     }
     out->region_groups = groups.sets();
+    // FW-T1 (patterns.h): the world's materials' texture names in material order, as 0x8004FC8C walks them.
+    out->world_textures.reserve(world.materials.size());
+    for (const assets::MaterialRecord& r : world.materials)
+        out->world_textures.push_back(r.texture.present ? r.texture.name : std::string{});
     const auto add_submesh = [&](const std::vector<std::uint32_t>& list, std::uint32_t material, std::uint16_t group,
                                  bool placeless, std::uint16_t cluster) {
         assets::MeshData::Submesh sub;
@@ -253,6 +257,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
         sm.region_group = group;
         sm.placeless = placeless;
         sm.cluster = cluster;
+        sm.world_material = material;
         out->materials.push_back(std::move(sm));
     };
     std::map<std::tuple<std::uint16_t, bool, std::uint32_t>, std::uint32_t> plain_index;
@@ -768,6 +773,20 @@ void WorldCache::inventory(const FrameInput& input) {
     }
 }
 
+bool WorldCache::find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const {
+    const auto found = textures_.find(upper(name));
+    if (found == textures_.end() || found->second.handle == 0u)
+        return false;
+    *handle = found->second.handle;
+    *has_alpha = found->second.has_alpha;
+    return true;
+}
+
+const std::string& WorldCache::dictionary_name(const std::string& name) const {
+    const auto found = textures_.find(upper(name));
+    return found != textures_.end() ? found->second.name : name;
+}
+
 void WorldCache::integrate_textures(Result& result) {
     TextureSet& set = *result.textures;
     for (const assets::TextureRecord& record : set.records) {
@@ -777,6 +796,7 @@ void WorldCache::integrate_textures(Result& result) {
         StageTexture t;
         t.handle = sink_.texture ? sink_.texture(record) : 0u;
         t.has_alpha = record.has_alpha != 0u;
+        t.name = record.name;
         // The decoded RGBA8 image with its generated mip chain (4/3 of level 0).
         t.bytes = std::size_t{record.width} * record.height * 4u * 4u / 3u;
         budget_.charge(Pool::Textures, t.bytes);
@@ -859,7 +879,11 @@ void WorldCache::integrate_geometry(Result& result) {
         for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j) {
             rl.materials[j].region_group = lg->materials[j].region_group;
             rl.materials[j].placeless = lg->materials[j].placeless;
+            rl.materials[j].world_material = lg->materials[j].world_material;
         }
+        rl.world_textures = std::move(lg->world_textures);
+        rl.patterns.clear();
+        rl.patterns_epoch = 0;
         // V7: the plain / split submesh sets and the near clusters, only for a layer with a split set.
         rl.near_layer.reset();
         if (lg->split_first < lg->materials.size()) {

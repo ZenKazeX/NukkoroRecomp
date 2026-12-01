@@ -53,3 +53,12 @@ completeness:
 | R4 | A block whose structure holds the eye region's scene and reaches into it (V5, co-located areas: Mad Matrix's hub 55-59 around its corridors, Air Fleet's carrier 1, Cryptic Castle 41 / 44 / 6, The Doom 26, Lost Impact 29) is not drawn at all while that region is an eye region | User decision 2026-12-01: the hub does not exist from the corridors; the original shows only the corridor there | `far_world/region_vis.*` `colocated`, `far_world.cpp` |
 | R5 | Glare that stands in no region box, and every layer of a block that is nothing but glare, is drawn by the host only while its block is in the current mask (V6, region light) | The original only ever composes a glare (bloom) source for the current region; bloom does not fall off with distance | `region_vis.h` `placeless`, `world_cache.cpp`, `far_world.cpp` |
 | R6 | A triangle of a cached block outside the current mask is not drawn while the mask point (TBlockManage +0x3C, else player 0) is nearer to its centroid than d_own, its distance to the block's own BDT boxes; triangles clustered with it at load may go with it (within 2.28 x their d_own, measured) | V7, never nearer than the original: the original shows a block's triangle only from inside the block's own boxes, so never from nearer than d_own (Mad Matrix's red tower entrance panel, block 90, r4-01 D1). Removes only host draws the original never makes from that point | `far_world/region_vis.*` `own_distance` / `near_hides`, `world_cache.cpp` `merge_world`, `far_world.cpp`, `far_world_hook::mask_point` |
+
+## Effects of cached land (REGION_VIS.md 4c-4e, 2026-12-01)
+
+FW-T1 and FW-T2 remove deviations of the cache from the guest's own land drawing (frozen texture patterns, a missing
+second texture). Host-side only; nothing reaches guest memory.
+
+| # | Difference to the original | Reason | Where |
+|---|---|---|---|
+| E1 | A cached block's texture patterns show the frame of the oldest live land set's clock (with erratum E3 on, the clock every live land set has); a block the guest never loaded has no clock of its own | The block is drawn without its own TTextureChange; with E3 this is exactly the frame the guest shows on its own blocks with the same pattern | `far_world.cpp` far_world_pattern_texture, `far_world/patterns.*` |
