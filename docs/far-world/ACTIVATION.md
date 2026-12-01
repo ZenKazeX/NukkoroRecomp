@@ -93,4 +93,106 @@ Per-class re-check (the rules of the brief):
 | The 256 MiB heap for Far World (B8) | Far lives live in the far arena: the game's heap is the console's, as off |
 | `far_world_enemy_rule_tests`, `far_world_sound_tests` | Replaced by `far_world_activation_tests` (classification checks kept) |
 
-Results: section 5 (filled from the runs).
+## 4. Measurement aids (Far World on unless said)
+
+| Environment | Effect |
+|---|---|
+| `SHADOW_FAR_WORLD_TRACE=<file>` | JSON lines: eye per pass, far life begun / ended (why) / refused, candidates per layout |
+| `SHADOW_FAR_WORLD_AUDIT=<file>` | every guest word of the image and the game's heap that a far-life run changed (snapshot before, compare after), with the heap cell; slow |
+| `SHADOW_FAR_WORLD_RANGE=<n>` | far range in multiples of the authored range (1..64, default 8) |
+| `SHADOW_HEAP_LOG=<file>` (on and off) | the game's own allocations and frees (MSL malloc / free, the OS heap: RenderWare, sound, MSL's pools), in order, one FNV digest per game frame; `SHADOW_HEAP_LOG_FULL=1`: every record with size, address and caller chain. A far life's never appear (the far arena) |
+| `SHADOW_CHECK_LOG=<file>` (on and off, any tape) | the replay checkpoint (stage, rng, player, mission, camera groups) every check interval |
+
+Scripts (`.build\rd-scratch\`): `compare.py <run>` (checkpoint and digest logs, ON against OFF), `heapdiff.py
+<on> <off>` (full heap logs, frame run by frame run), `measure_replay.ps1` / `measure_tapes.ps1`, `accept7.ps1`.
+
+## 5. Results (exe `.build\act7\ShadowTheHedgehog.exe`, md5 77c9406ca4d79eab3d4740d12a2a1794, commit 749c26e)
+
+### Gameplay: Far World ON equals OFF (MEASURED)
+
+| Tape | Checkpoints ON = OFF | Game allocations and frees ON = OFF (size, address, order) |
+|---|---|---|
+| `rec-play1` (Sky Troops, 602, Mad Matrix two lives) | 419 / 419 (one per second, `SHADOW_CHECK_LOG`) | 4,379,064 / 4,379,064 records identical |
+| Westopolis gate tape | 315 / 315 | 3,559,793 / 3,559,793 identical |
+| Final Haunt gate tape | 119 / 119 | 2,024,587 / 2,024,587 identical |
+
+`rec-play1` against its own recording (made with step 14 ON): ON and OFF both match 49 / 398 recorded checkpoints and
+diverge at the same tick (2,025,202,500, group rng, Sky Troops), where step 14 OFF diverged too (r3-01 3): the
+recording carries step 14's far-life random draws (B12), which no longer exist. Step 14 ON against OFF differed from
+Sky Troops on.
+
+Far lives on the three tapes (stderr summary): `rec-play1` 1,081 begun (479 at the original's release), 504 ended
+at orig_seen, 331 by the far range, 243 by a layout reset; Westopolis 677 / 192 / 244 / 46 / 193; Final Haunt
+1,031 / 65 / 100 / 1 / 803. Inside far lives: 0 effects, 0 random draws, 0 refused constructors; colliders not
+registered: 772 / 677 / 1,031; UV registrations not made: 298 / 40 / 155; frames synced inside: 1,284 / 683 / 1,734.
+
+### What a far life still changes outside the far arena (audit, `rec-play1`, 2,176 far-life runs)
+
+774 guest words in all, none of them read by gameplay:
+- 465 + 79 + 57: list links into or back from the far arena (the layer world's sector atomic lists of the far models,
+  restored when the far life ends);
+- refcounts on the stage's model resources (cells of 160 bytes, +0x44), held while the far life exists and given back
+  by its destructor (the heap logs show no allocation or free moved by them);
+- one 48-byte free RenderWare matrix entry (a 64 KiB free-list block) left as identity by ART WORK's constructor: free
+  content, never an allocation (the matrix free list's state is restored by the constructor's own free).
+
+Before the fixes of this branch the audit and the heap log found (and the branch removed): the two list-node pools
+(1,162 / 864 nodes taken), the UV registry (map nodes from the arena), the dirty-frame sync (sector ties from the game's
+heap, 383 extra 24-byte allocations shifting every later one), and a far-life free of game-heap ties.
+
+### Far World OFF: the gate, 12 / 12 bit for bit
+
+`wt-fix-shoes\tools\native\gate.ps1 -Env SHADOW_RETAIL_SHOE_JETS=1`, `.build\gate\a7\result.json`: PASS, 12 checks
+equal the references (Westopolis state 6d9d956eec70, behaviour 1c58e3df08dd with behaviour_diff --exact PASS, audio
+c64ee7883f980f73, screenshots 5ff173d70e8e (10); Final Haunt state 46e94ea3142c, audio fa2abc800651039e).
+
+### Far World ON: new references
+
+| Tape | state md5 | game-thread CPU | screenshots |
+|---|---|---|---|
+| Westopolis | f9430d3e0a74 | 24.1 s | `.build\farworld\png-wp-a7\` (frames 1000 + 1500 k) |
+| Final Haunt | 0f667eaa12a7 | 10.3 s | `.build\farworld\png-fh-a7\` (frames 600 + 600 k) |
+
+`rec-play1` ON and OFF with screenshots every 120 presented frames from 20,320 (Mad Matrix arena, both lives):
+`.build\rd-scratch\runs\shots-a7-on-png\`, `shots-a7-off-png\`. The game is the same in both (timer, rings, player,
+camera); ON still shows the host-drawn slab of blocks 55-57, which is the region-vis piece's to remove (this branch
+does not touch the world cache).
+
+### Speed (exclusive A/B, `ab_tape.ps1`, ab_summary)
+
+| Comparison | Game-thread CPU, median | Verdict |
+|---|---|---|
+| Westopolis x10, Far World OFF: step 14 (e3c2d198) -> this | 20.961 -> 20.891 s (-0.34 %) | inside the spread (not slower) |
+| Final Haunt x5, OFF: step 14 -> this | 7.812 -> 7.781 s (-0.40 %) | inside the spread (not slower) |
+| Westopolis x5, Far World ON: step 14 -> this | 37.812 -> 22.469 s (-40.6 %) | faster, outside the spread |
+| Westopolis x5, this exe: OFF -> ON (the cost of Far World ON) | 20.625 -> 22.453 s (+8.9 %) | outside the spread |
+
+Step 14's far objects ran every update, their effects and the random owner rule from the far spawn; far lives run
+nothing per frame.
+
+### Tests
+
+`far_world_activation_tests` (new, reference interpreter): classification; Far World off installs nothing; the far
+arena; a far life is inert (no slot binding, no entry-flag write incl. 0x200, no collider, no live task parent, no
+game-heap allocation, no random draw); at orig_seen the original object is built and the image and game heap equal
+an OFF run byte for byte (heap address included); at orig_out the far life is rebuilt at once. Affected ctest set of
+the tests tree (`ctest1.log`): 28 / 31 pass; `se_manager_contract_tests` needs the private Lethal Highway image (run by
+hand: PASS, 6,231 calls identical, `se_test.log`); `native_wait_points_retired_reach` needs the tests tree's generator
+run (`recomp_pruned.csv`), not run here; `far_world_activation_tests` passes since its pool fakes (`act_test7.log`).
+Expectations changed on purpose: `far_world_enemy_rule_tests` (C: "the far range spawns the ART GADGET", the far range
+no longer spawns the original object) and `far_world_sound_tests` (the hold B13 no longer exists) are replaced.
+
+## 6. Open
+
+- **Presentation at the original range.** The original ART GADGET fades in at orig_seen (7 holder ticks) and fades out
+  at orig_out, exactly as in the original; the far life is opaque. So an ART GADGET blinks once at its original range
+  (B6 hid this in step 14 by writing the holder's alpha, which this branch does not do: it changes holder bytes the
+  original leaves otherwise). Remedy without guest writes: a host-side alpha override in the renderer for a holder in
+  its hand-over fade.
+- **State digests ON vs OFF** differ while far lives exist: the layer world's sector lists hold far ties, model
+  resources hold far references (end of Westopolis: 1 image block of 97, 27 heap blocks of 287). Allocation history
+  and gameplay are identical (section 5).
+- **Other pools.** 31 array-new pool constructors exist; only the two the far classes use were measured and are
+  swapped. A class added to the far set must be audited (`SHADOW_FAR_WORLD_AUDIT`) and heap-logged first.
+- **Savestates** with Far World on do not carry the far lives' native book-keeping (the arena region is saved).
+- **Stages without a tape** (Mad Matrix only through `rec-play1`; no ART GADGET with a link id was on any tape).
