@@ -89,8 +89,10 @@ made from it, the holder keeps the collider alive for the entity's whole lifetim
 
 Exes: `.build\act9` (md5 44fd11c6, the one-lifetime code), `.build\act10` (46882fdb, + `SHADOW_CHECK_LOG_WORDS`),
 `.build\act11` (0bdddc22, + `SHADOW_FAR_ARENA_FILL`, the deactivation without the out-of-range call), `.build\act12`
-(d3939476, + `SHADOW_HEAP_FILL`: the head commit). Each later one adds only code that runs with Far World on or with a
-measuring variable set; OFF code paths are the same in all four.
+(d3939476, + `SHADOW_HEAP_FILL`), `.build\act29` (63b473bf, commit 21fc8c6: + erratum E7 and the fill bisection
+filters - the delivered exe). Each later one adds only code that runs with Far World on or with a measuring variable
+set; OFF code paths are the same in all of them (act29 OFF: every checkpoint of the four recordings identical to
+act11 / act19 OFF).
 
 ### Gameplay: Far World ON equals OFF (checkpoints, `SHADOW_CHECK_LOG`, `cmpcheck.py`)
 
@@ -105,7 +107,7 @@ collision result or enemy behaviour reaches rng, player, mission (defeats, gauge
 | Westopolis gate tape | 315 / 315 (act9 and act11) | |
 | Final Haunt gate tape | 119 / 119 (act9 and act11) | |
 | `rec-play1` (Sky Troops, 602, Mad Matrix) | 154 / 419 whole lines; **every group but mission 419 / 419**; mission: the differing words are the mission manager's words 0, 2, 5, 6, 7 and in all 265 lines both values are guest heap pointers; every other mission word (state words, gauges, checkpoint, defeats) equal (act10, `SHADOW_CHECK_LOG_WORDS=1`) | internal layout only: the mission manager keeps pointers to heap objects the stage-602 load allocates, at other addresses because the allocation history differs (accepted, section 7.3) |
-| `rec-west1` (the user's Westopolis run to the goal, 239 checkpoints) | 177 / 239: equal to 177 s; from 178 s player and camera differ (rng, mission, stage stay equal to the end) (act11) | **with every game-heap allocation filled with 0 in both runs (`SHADOW_HEAP_FILL=0`, act12): 239 / 239.** The divergence is an uninitialised read of game-heap memory: its stale contents differ because the allocation history differs (section 7.3). With a far-arena fill of 0xA5 (`SHADOW_FAR_ARENA_FILL`) the result is unchanged (177 / 239, the same first difference): no far-built object reads memory it did not write |
+| `rec-west1` (the user's Westopolis run to the goal, 239 checkpoints) | **239 / 239 (act29, no heap fill; digest 2ED869A3 both)**; before erratum E7: 177 / 239, player and camera from 178 s (act11) | the divergence was BK_SOLDIER reading its never-written look-at byte +0x359 (erratum E7, section 9): its stale heap contents differ because the allocation history differs. Found by bisection: zero-filling allocation 992900 alone, then byte 0x359 alone, restores ON = OFF |
 
 ### The hand-over as drawn (`SHADOW_FAR_WORLD_HANDOVER`, `analyze_one.py`; "seen": drawn in the frames before and after)
 
@@ -183,13 +185,12 @@ runs; retired instructions are not counted by the tools (cycles are).
 
 ## 6. Open
 
-- **`rec-west1` diverges from 178 s (player, camera)** because a game object reads uninitialised game-heap memory and
-  the allocation history differs ON vs OFF (VERIFIED: equal with the heap zero-filled in both). Not fixed. Next step:
-  find the reader (fill only allocations of given call sites / sizes and bisect, or watch the player's state with
-  `--watch-guest` from 177 s), then make its read deterministic - an erratum that initialises the member (in both modes,
-  if the user accepts an OFF change; else Far World on only, which makes ON equal to OFF only where OFF's stale value
-  happens to be the same). Zero-filling the whole heap with Far World on is not a fix: the original's own stale reads
-  (the camera group above) then differ from OFF.
+- **Erratum E7 needs the user's decision** (docs/GAME_ERRATA.md E7): it is on with `--far-world` only. With Far World
+  off the original's stale byte stays (bit for bit); with it on the byte is 0. ON equals OFF wherever OFF's stale byte
+  behaves as 0 - on all four recordings it does; elsewhere the original's own aim is heap-history dependent.
+- **Other stale readers.** E7 is the only reader the four recordings exposed (VERIFIED by the bisection: one
+  allocation, one byte). Any other original read of unwritten heap memory can still make Far World ON differ from OFF
+  on another run; the method (section 9) finds each one.
 - **Enemy and collision digests:** the checkpoint has no per-enemy or per-collision group; differences reach rng /
   player / mission / camera (section 5). A dedicated digest was not added.
 - **Retired instructions, render-thread time, frame-time stability** are not measured by the headless A/B.
@@ -249,3 +250,59 @@ then withdrawn (concealment).
 
 The two-lives design (far life + original object, heap history identical to OFF) is commit 9b47387 and its
 ACTIVATION.md; its measurements (sections 5 of that version) remain valid for that commit.
+
+## 9. Game-heap history and stale reads (rec-west1, 2026-12-01)
+
+Far World changes the game heap's allocation history (A4: inactive entities live in the far arena, nothing is
+constructed at `orig_seen`). The original game reads some memory it never wrote; what it reads is then the heap's
+stale contents, which depend on that history. `rec-west1` diverged from 178 s for that reason (VERIFIED: equal with the
+whole heap zero-filled in both runs).
+
+### 9.1 The shadow reservation (tried, not delivered: branch `rewrite/ds-activation-shadow`, commit 03a2a6b)
+
+Idea (the coordinator's preference): make the game heap's history the original's while keeping one entity - at
+`orig_seen` the class's own create runs for real and builds a never-drawn, never-updated **twin** holding exactly the
+original's game-heap blocks; the twin's own destructor runs at the deactivation. Built and measured on `rec-west1`
+with full heap logs (`SHADOW_HEAP_LOG_FULL`, `heapcmp.py` against OFF); each step moved the first difference later:
+
+| Step | First heap record ON != OFF (frame) |
+|---|---|
+| twin construction (pools, UV registry, slot bound to the entity, the twin's collider registrations made with the entity's colliders) | 22,299 (frame 52) |
+| twin's model stays in the worlds; its part roots take the entity's place on RenderWare's dirty-frame list, with the entity's transforms and dirty flags (hook on `_rwFrameSyncDirty` 0x8048C3A4) | 29,558 (126) |
+| fade world moves and model releases made on the twin's holder; update-made members (emitter, particles) released inside the twin's destructor, in its order | 43,507 (408) |
+
+It stops there for a structural reason: **the collision world holds the registered colliders, and the registered
+colliders are the entity's.** The original's collider objects are referenced by the collision world while registered
+and are freed by the object's own `+0x30` release after its holder is gone; the twin's colliders were never registered
+(registering them would route every hit to the twin, which never updates - gameplay would break), so they die earlier,
+inside the holder's collider clear, and every later allocation lands elsewhere. Making the twin's colliders the
+registered ones means re-targeting their owner, shape and frame references to the entity - per collider type, deep in
+code we do not own - and the same kind of problem follows for every other system that keeps references to the
+registered object (effects, sound emitters by address, contact records). A twin also costs a second construction per
+activation and a per-frame mirror. Not delivered; kept on the side branch for reference.
+
+### 9.2 The reader, fixed: erratum E7 (delivered)
+
+`SHADOW_HEAP_FILL=0` with `SHADOW_HEAP_FILL_RANGE=<a>-<b>` (only the allocations numbered [a, b), MSL malloc and the OS
+heap together) bisected the allocations of a Far World ON run of `rec-west1` against the OFF checkpoints (player
+group): **one allocation, number 992900**, a 0x438-byte `M` block from 0x8018CAD0 at frame 10459 - BK_SOLDIER's create.
+`SHADOW_HEAP_FILL_BYTES=<a>-<b>` then bisected its bytes: **byte 0x359 alone** restores ON = OFF on every checkpoint.
+The decompiles: BK_SOLDIER's constructors (0x8018CCEC -> base 0x8018CDB0) never write +0x359; its AI states store 0 /
+1 there (0x8017F5EC, 0x8017FA80 and their siblings); its head-bone callback 0x8018F9E4 (node 0x15, registered by
+0x8018E3BC) reads it every frame and, when nonzero and the target is in sight (0x8018D4D4), turns the head toward the
+target - so the soldier's aim, and what its shots do to the player, follows a stale heap byte until the first state
+stores it. Erratum E7 (docs/GAME_ERRATA.md) clears the byte at the base constructor's entry, **with `--far-world`
+only**, so Far World off stays the original bit for bit. Result: `rec-west1` 239 / 239 (section 5); the other three
+recordings unchanged. Run on `rec-west1` ON: 20 BK_SOLDIER constructed, 9 of them with a nonzero stale byte.
+
+### 9.3 Acceptance of the delivered exe (act29, md5 63b473bf, commit 21fc8c6)
+
+- Gate, Far World OFF, `SHADOW_RETAIL_SHOE_JETS=1`: **PASS 12 / 12** (`.build\gate\a29\result.json`).
+- Checkpoints ON = OFF: Westopolis 315 / 315 (3957335F), Final Haunt 119 / 119 (320C2786), `rec-west1` 239 / 239
+  (2ED869A3), `rec-play1` every group but mission 419 / 419 (mission: the pointer words only, as before; ON 0C4B35A8 /
+  OFF D0E045EB, both identical to act11's).
+- A/B Westopolis Far World OFF x10 vs step 14 (e3c2d198): cycles 61.41 [61.16..62.29] G vs 61.73 [61.36..62.11] G
+  (+0.52 %, spreads overlap), CPU 20.47 vs 20.63 s, peak resident 217.0 vs 217.0 MB.
+- A/B Westopolis Far World ON x5 vs step 14 ON: cycles 112.01 [111.86..137.39] G vs 67.32 [67.03..67.60] G (-39.9 %),
+  CPU 37.55 vs 22.42 s (-40.3 %), peak resident 454.7 vs 223.7 MB, guest committed 256.0 vs 25.3 MB.
+- This exe OFF vs ON x5: cycles +9.4 % (61.73 -> 67.55 G), peak resident +3.1 %.
