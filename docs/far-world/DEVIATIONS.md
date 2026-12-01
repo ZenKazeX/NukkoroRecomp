@@ -42,3 +42,16 @@ B7a are retired (kept below, struck, for the history), and B1, B2, B6, B11 and B
 None. W-E is presentation only: every guest frustum verdict, the guest camera, sector arrays, stamps, sphere caches,
 render callbacks and material / light state stay the original's; the host draws, read-only, what the guest's far
 plane drops. Checked: the ON state digest is identical with and without W-E on all three tapes (WE_NOTES 5.2).
+
+## Region visibility (REGION_VIS.md, 2026-12-01)
+
+None for the guest: the region rule only withholds host draws of the world cache (read-only use of the guest's mask
+and BlockChange overrides). It removes a deviation of step 14 instead: the cache drew land the original never shows
+from the player's region (Mad Matrix's hub tower inside the corridor arena, r3-01). Host-side only, listed for
+completeness:
+
+| # | Difference to step 14's drawing | Reason | Where |
+|---|---|---|---|
+| R1 | A cached block outside the current mask no longer draws its triangles that lie in the region of an exclusive block (no box of one meets a box of the other) while that block is in the eye's mask (current mask without backdrop-only blocks) | The BDT boxes are an exclusion map for co-located areas (r3-01 section 6); V1 / V2 | `far_world/region_vis.*`, `scaffold/rw_driver/far_world.cpp` |
+| R2 | A block BlockChange forces out of the mask is not drawn by the host either | V3: the force-out is part of the mask the original draws by | `far_world_hook::mask_overrides`, `far_world.cpp` |
+| R3 | Without the landstream owner (`SHADOW_NATIVE_LANDSTREAM=0`), R2 follows BlockChange one frame ahead at the first and last frame of a contact | The overrides are read at draw time, before the next build consumes them | `far_world_read_guest` |

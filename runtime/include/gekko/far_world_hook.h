@@ -26,5 +26,13 @@ using LandLayerHook = void (*)(Cpu& cpu, u32 task, bool before);
 // Set by the lifted renderer when Far World is on (game thread, before the game runs); null otherwise.
 inline LandLayerHook land_layer_drawn = nullptr;
 
+// Far World region visibility (docs/far-world/REGION_VIS.md, rule V3): the native TBlockManage::Exec owner
+// (gekko/native_landstream.cpp) calls this right before its mask build with the per-block overrides that build is about
+// to consume (TBlockManage +0x2E8, s32[168]: 1 force in, 2 force out, written by BlockChange in the previous frame and
+// zeroed by the build), so the host's drawing obeys the same force-outs as the mask the guest draws by. Read only: the
+// owner's own work is unchanged. Null without Far World (one load and compare per frame).
+using MaskOverridesHook = void (*)(const s32* overrides, u32 count);
+inline MaskOverridesHook mask_overrides = nullptr;
+
 }  // namespace far_world_hook
 }  // namespace gekko

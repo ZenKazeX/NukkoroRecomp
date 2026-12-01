@@ -42,6 +42,9 @@ reverse-engineering record `H:\ShadowTheHedgehogDiskGC_Extract\distance-streamin
 - **Budget:** configurable (default: whole stage resident when it fits; the largest stage needs about 4.5 MB
   decompressed per RE 03, so whole-stage residency is the normal case on PC; the budget exists for texture packs and
   mods). Telemetry: resident bytes, loads in flight, evictions, misses per frame (perf HUD, left side).
+- **Region rule (2026-12-01, `REGION_VIS.md`):** the BDT boxes are also an exclusion map. A cached block outside the
+  guest's current mask draws none of its triangles that lie in the region of a block it is never shown with (exclusive
+  boxes) while that block is in the eye's mask; BlockChange force-outs apply to the host too; the backdrop rules stay.
 - **Collision:** far entities need ground. The cache exposes its blocks to collision queries issued by **far
   entities and Far-World-added queries only**; original queries see the original block set (decision 4, default).
 

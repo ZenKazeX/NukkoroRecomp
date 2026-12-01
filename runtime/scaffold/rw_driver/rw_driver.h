@@ -342,6 +342,8 @@ public:
     // The scheduler's hook (gekko/far_world_hook.h): LandDispManager `task` is about to draw its layer (`before`) or
     // has drawn it.
     void far_world_layer_drawn(Cpu& c, u32 task, bool before);
+    // The landstream owner's hook (gekko/far_world_hook.h): the overrides the next mask build consumes (region rule V3).
+    void far_world_mask_overrides(const s32* overrides, u32 count);
     // The land layer a render-class flags word names (layers.cpp).
     static shadow::render::EffectLayer land_layer_of(u32 flags) noexcept;
     // Diagnostics: GEKKO_MATERIAL_PROBE (material_probe.h).
@@ -1003,6 +1005,11 @@ private:
     struct FarWorldFrame {
         // The guest's land state, read once per pass over the layers (values only).
         std::bitset<168> current_mask, either_mask, guest_drawn;
+        // BlockChange's force-outs of the mask the guest draws by (docs/far-world/REGION_VIS.md V3): from the
+        // landstream owner's hook when it runs (exact), else read with the masks (TBlockManage +0x2E8).
+        std::bitset<168> forced_out;
+        bool override_tap = false;  // the owner's hook has reported this stage
+        std::bitset<168> eye_regions;  // the current mask without its backdrop-only blocks (region rule V1)
         bool masks_read = false;
         int last_layer = 99;     // the last layer drawn this pass (a lower one starts a new pass: frame or viewport)
         u32 pending = 0;         // layers waiting for a synchronised camera
@@ -1010,6 +1017,7 @@ private:
         // This frame's cameras (one per viewport pass) and draw figures.
         std::vector<::far_world::Camera> cameras;
         std::uint64_t blocks = 0, draws = 0, misses = 0;
+        std::uint64_t region_hidden = 0, forced_out_blocks = 0;  // submeshes / blocks the region rule withheld
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.

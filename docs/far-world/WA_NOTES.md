@@ -92,6 +92,11 @@ block that:
   member: Westopolis 19, 20, 23), only while the block is in the guest's CURRENT mask. These are the designers'
   region-specific skylines and low-detail backdrops; drawing every region's at once would stack them over the real
   geometry the cache now shows (04 12(d)4, 03 15(d));
+- (since 2026-12-01, `REGION_VIS.md`) is not forced out of the mask by BlockChange (V3), and of a block outside the
+  current mask, only the submeshes whose foreign set does not meet the eye region (V1/V2). **Correction:** "every
+  resident cached block the guest does not draw" was wrong for co-located areas: some stages put two areas into one
+  space and let the BDT boxes choose which exists (Mad Matrix hub 55-57 vs corridor 62-65, r3-01); the boxes are an
+  exclusion map, not only a streaming map;
 - passes the view test (bounding sphere against the camera's side planes, displayed width, and its near plane; at
   least half a pixel). The far distance is not tested here: the host render distance is W-C's (ARCHITECTURE 2.4).
 

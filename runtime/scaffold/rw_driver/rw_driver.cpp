@@ -56,6 +56,7 @@ RwDriver::~RwDriver() {
     uninstall();
     if (world_cache_) {
         gekko::far_world_hook::land_layer_drawn = nullptr;
+        gekko::far_world_hook::mask_overrides = nullptr;
         world_cache_.reset();  // its workers stop; its renderer handles go back
     }
 }

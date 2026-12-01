@@ -46,8 +46,8 @@ constexpr double kAdmissionRatio = 1.25;
 constexpr double kGuestPriority = 1.0e12;
 // Frames without a TBlockManage before the cache lets its stage go (menus, a stage's teardown and rebuild).
 constexpr std::uint64_t kStageGraceFrames = 120;
-// A region spanning at least this share of the stage's BDT extent on both ground axes is stage-wide.
-constexpr float kStageWideShare = 0.9f;
+// (A region spanning at least kStageWideShare of the stage's BDT extent on both ground axes is stage-wide:
+// far_world/region_vis.h.)
 
 bool contains(const std::string& name, const char* tag) { return name.find(tag) != std::string::npos; }
 
@@ -93,8 +93,9 @@ void grow(float lo[3], float hi[3], const std::vector<float>& positions) {
 }
 
 // Every atomic sector of a world in one mesh: vertex streams appended (a stream a sector lacks is filled with the
-// value a missing stream draws as), indices grouped by material so each material is one submesh.
-std::unique_ptr<LayerGeometry> merge_world(assets::World& world) {
+// value a missing stream draws as), indices grouped by foreign set and material so each pair is one submesh (with no
+// region map, or no foreign triangle, one submesh per material in material order, as before the region rule).
+std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, const RegionMap* regions) {
     auto out = std::make_unique<LayerGeometry>();
     out->world_format = world.format;
     bool colours = false, uv0 = false, uv1 = false, normals = false;
@@ -107,7 +108,8 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world) {
         normals = normals || !s.mesh.normals.empty();
     }
     assets::MeshData& m = out->mesh;
-    std::map<std::uint32_t, std::vector<std::uint32_t>> by_material;
+    RegionGroups groups;
+    std::map<std::pair<std::uint16_t, std::uint32_t>, std::vector<std::uint32_t>> by_group_material;
     for (assets::WorldSector& s : world.sectors) {
         assets::MeshData& sm = s.mesh;
         if (sm.vertex_count == 0u || sm.indices.empty())
@@ -160,13 +162,31 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world) {
         }
         m.vertex_count += sm.vertex_count;
         for (const assets::MeshData::Submesh& sub : sm.submeshes) {
-            std::vector<std::uint32_t>& list = by_material[sub.material];
-            for (std::uint32_t i = 0; i < sub.index_count; ++i)
-                list.push_back(base + sm.indices[sub.first_index + i]);
+            for (std::uint32_t i = 0; i + 2u < sub.index_count; i += 3u) {
+                const std::uint32_t t[3] = {sm.indices[sub.first_index + i], sm.indices[sub.first_index + i + 1u],
+                                            sm.indices[sub.first_index + i + 2u]};
+                std::uint16_t group = 0;
+                if (regions != nullptr && t[0] < nv && t[1] < nv && t[2] < nv) {
+                    float centroid[3];
+                    for (int k = 0; k < 3; ++k)
+                        centroid[k] = (sm.positions[std::size_t{t[0]} * 3u + static_cast<std::size_t>(k)] +
+                                       sm.positions[std::size_t{t[1]} * 3u + static_cast<std::size_t>(k)] +
+                                       sm.positions[std::size_t{t[2]} * 3u + static_cast<std::size_t>(k)]) /
+                                      3.0f;
+                    group = groups.intern(foreign_regions(*regions, block, centroid));
+                    if (group != 0)
+                        ++out->foreign_triangles;
+                }
+                std::vector<std::uint32_t>& list = by_group_material[{group, sub.material}];
+                for (const std::uint32_t v : t)
+                    list.push_back(base + v);
+            }
         }
         ++out->sectors;
     }
-    for (auto& [material, list] : by_material) {
+    out->region_groups = groups.sets();
+    for (auto& [key, list] : by_group_material) {
+        const std::uint32_t material = key.second;
         if (list.empty())
             continue;
         assets::MeshData::Submesh sub;
@@ -184,6 +204,7 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world) {
             sm.filter_address = r.texture.filter_address;
             sm.ka = r.ambient;
         }
+        sm.region_group = key.first;
         out->materials.push_back(std::move(sm));
     }
     if (m.vertex_count == 0u || m.indices.empty())
@@ -296,7 +317,7 @@ std::size_t mesh_bytes(const assets::MeshData& mesh) noexcept {
            mesh.indices.size() * sizeof(std::uint32_t);
 }
 
-bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out) {
+bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out, const RegionMap* regions) {
     out->block = block;
     const assets::ByteView view{archive.data, archive.size};
     assets::OneArchive one;
@@ -322,7 +343,7 @@ bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry*
             out->error += (out->error.empty() ? "" : "; ") + member->name + ": " + error;
             continue;
         }
-        out->layers[static_cast<std::size_t>(layer)] = merge_world(world);
+        out->layers[static_cast<std::size_t>(layer)] = merge_world(world, block, regions);
     }
     return true;
 }
@@ -518,7 +539,7 @@ void WorldCache::worker_main() {
             }
             case JobKind::Geometry: {
                 result->geometry = std::make_unique<BlockGeometry>();
-                result->ok = parse_block_geometry(bytes, job.block, result->geometry.get());
+                result->ok = parse_block_geometry(bytes, job.block, result->geometry.get(), job.regions.get());
                 result->error = result->geometry->error;
                 if (result->ok)
                     result->geometry->classes = classify_block(*result->geometry, job.boxes);
@@ -584,6 +605,7 @@ void WorldCache::release_all() {
     collision_jobs_left_ = 0;
     blocks_.clear();
     records_.clear();
+    regions_.reset();
     stage_.clear();
     {
         // Results of the old stage that are still queued are dropped by their epoch when they arrive.
@@ -612,6 +634,7 @@ void WorldCache::evict(BlockInfo& block) {
 void WorldCache::inventory(const FrameInput& input) {
     stage_ = input.stage;
     records_ = input.records;
+    regions_ = std::make_shared<const RegionMap>(build_region_map(records_));
     ++telemetry_.stages;
     const float inf = std::numeric_limits<float>::infinity();
     Box extent{{inf, inf, inf}, {-inf, -inf, -inf}};
@@ -685,6 +708,7 @@ void WorldCache::integrate_geometry(Result& result) {
     Box bounds{{inf, inf, inf}, {-inf, -inf, -inf}};
     bool any = false;
     std::size_t bytes = 0;
+    block->foreign_triangles = 0;
     // The layer classes are decided once per stage, at the block's first load (the worker classified the geometry
     // against the block's BDT boxes; a reload of the same disc data gives the same answer and is not taken).
     if (!block->classified) {
@@ -730,6 +754,10 @@ void WorldCache::integrate_geometry(Result& result) {
             }
             rl.materials.push_back(dm);
         }
+        rl.region_groups = std::move(lg->region_groups);
+        for (std::size_t j = 0; j < lg->materials.size() && j < rl.materials.size(); ++j)
+            rl.materials[j].region_group = lg->materials[j].region_group;
+        block->foreign_triangles += lg->foreign_triangles;
         rl.bytes = mesh_bytes(lg->mesh);
         rl.mesh = sink_.mesh ? sink_.mesh(std::move(lg->mesh)) : 0u;
         if (rl.mesh == 0u)
@@ -926,7 +954,7 @@ void WorldCache::schedule_loads(const FrameInput& input) {
                 }
         }
         best->state = BlockState::Queued;
-        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_, best->boxes});
+        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_, best->boxes, regions_});
     }
 }
 
@@ -983,6 +1011,13 @@ void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std
     telemetry_.misses_total += misses;
 }
 
+void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out) noexcept {
+    telemetry_.region_hidden_frame = hidden;
+    telemetry_.region_hidden_total += hidden;
+    telemetry_.forced_out_frame = forced_out;
+    telemetry_.forced_out_total += forced_out;
+}
+
 void WorldCache::refresh_telemetry() {
     Telemetry& t = telemetry_;
     t.stage = stage_;
@@ -996,9 +1031,12 @@ void WorldCache::refresh_telemetry() {
     t.blocks = static_cast<unsigned>(blocks_.size());
     t.blocks_with_archive = 0;
     t.blocks_resident = 0;
+    t.foreign_triangles = 0;
     for (const BlockInfo& b : blocks_) {
         t.blocks_with_archive += b.state != BlockState::NoArchive ? 1u : 0u;
         t.blocks_resident += b.state == BlockState::Resident ? 1u : 0u;
+        if (b.state == BlockState::Resident)
+            t.foreign_triangles += b.foreign_triangles;
     }
     t.loads_in_flight = geometry_in_flight_ + other_in_flight_;
     t.collision_ready = collision_ != nullptr;

@@ -2,6 +2,7 @@
 #include "gekko/native_landstream.h"
 
 #include "gekko/cpu.h"
+#include "gekko/far_world_hook.h"
 #include "gekko/native_guest_call.h"
 #include "landstream/block_manage.h"
 #include "landstream/layout.h"
@@ -300,6 +301,9 @@ void tbm_exec(Run& g, Adapter& a, u32 t) {
         return {std::bit_cast<float>(g.r32(p)), std::bit_cast<float>(g.r32(p + 4u)), std::bit_cast<float>(g.r32(p + 8u))};
     };
     if (a.tbm.bdt()) {
+        // Far World's region visibility reads the overrides this build consumes (gekko/far_world_hook.h).
+        if (far_world_hook::mask_overrides != nullptr)
+            far_world_hook::mask_overrides(a.tbm.overrides().data(), static_cast<u32>(ls::kBlocks));
         g.frame(build_sp, e - 0x10u, 0x8003AB00u);
         a.tbm.build_mask(player0);
     }

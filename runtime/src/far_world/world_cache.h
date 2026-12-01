@@ -40,6 +40,7 @@
 #include "assets/texture_dictionary.h"
 #include "far_world/backdrop_class.h"
 #include "far_world/memory_budget.h"
+#include "far_world/region_vis.h"
 #include "far_world/types.h"
 #include "far_world/world_collision.h"
 
@@ -48,6 +49,7 @@ namespace far_world {
 namespace assets = shadow::assets;
 
 inline constexpr int kMaxBlocks = 168;  // TBlockManage's arrays (03 section 9)
+static_assert(kMaxBlocks == kRegionBlocks);
 // The display layers' member tags in the order of the layer table 0x8051E328 (03 4.2, 04 4.2). kLayerCount and the
 // layer indices are in far_world/backdrop_class.h, which also decides which layers are region backdrops.
 extern const char* const kLayerTags[kLayerCount];
@@ -97,12 +99,17 @@ struct SubmeshMaterial {
     std::string texture;           // name in the stage's texture dictionary
     std::uint32_t filter_address = 0;
     float ka = 1.0f;
+    std::uint16_t region_group = 0;  // index into LayerGeometry::region_groups (0: drawn from every eye region)
 };
 
-// One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material.
+// One display layer of one block: every atomic sector of its world merged into one mesh, one submesh per material and
+// foreign set (far_world/region_vis.h: the triangles a region of another area holds are split off by the eye regions
+// that hide them; a block without such triangles keeps one submesh per material).
 struct LayerGeometry {
     assets::MeshData mesh;
     std::vector<SubmeshMaterial> materials;  // per submesh
+    std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);  // foreign sets; [0] is empty
+    std::uint32_t foreign_triangles = 0;     // triangles with a non-empty foreign set
     std::uint32_t world_format = 0;          // RpWorld flags: 0x08 prelit, 0x40 modulate, 0x04 / 0x80 textured
     std::uint32_t sectors = 0;
     std::uint32_t light_slot_vertices = 0;   // assets/light_slots.h, as the guest's sector import applies it
@@ -124,8 +131,10 @@ struct TextureSet {
     std::string error;
 };
 
-// The worker-side parsers (exposed for the probe tool and the tests).
-bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out);
+// The worker-side parsers (exposed for the probe tool and the tests). With `regions` (the stage's map) each layer's
+// triangles are grouped by their foreign set; without it every triangle is in group 0.
+bool parse_block_geometry(const ArchiveBytes& archive, int block, BlockGeometry* out,
+                          const RegionMap* regions = nullptr);
 bool parse_block_collision(const ArchiveBytes& archive, int block, BlockCollision* out, std::string* error);
 bool parse_texture_set(const ArchiveBytes& archive, TextureSet* out);
 // A parsed block's layer classes (far_world/backdrop_class.h) against its own BDT region boxes.
@@ -148,11 +157,14 @@ struct DrawMaterial {
     bool has_alpha = false;        // the texture's has-alpha word: the layer's alpha cut-off applies
     std::uint32_t filter_address = 0;
     float ka = 1.0f;
+    std::uint16_t region_group = 0;  // ResidentLayer::region_groups
 };
 
 struct ResidentLayer {
     std::uint32_t mesh = 0;  // renderer handle; 0 = this block has no world for the layer
-    std::vector<DrawMaterial> materials;
+    std::vector<DrawMaterial> materials;     // per submesh
+    // The submeshes' foreign sets (region_vis.h; [0] is empty: always drawn).
+    std::vector<BlockSet> region_groups = std::vector<BlockSet>(1);
     std::uint32_t world_format = 0;
     float centre[3] = {0, 0, 0};
     float radius = 0.0f;
@@ -177,6 +189,7 @@ struct BlockInfo {
     std::size_t bytes = 0;           // geometry pool bytes while resident
     std::size_t measured_bytes = 0;  // bytes of the last load (eviction / admission estimate)
     std::uint32_t loads = 0, evictions = 0;
+    std::uint64_t foreign_triangles = 0;  // of the resident layers (region_vis.h)
     std::array<ResidentLayer, kLayerCount> layers;
 };
 
@@ -191,6 +204,9 @@ struct Telemetry {
     std::uint64_t misses_frame = 0, misses_total = 0;  // in-view blocks not resident (draw path)
     std::uint64_t drawn_blocks_frame = 0, draws_frame = 0, draws_total = 0;
     std::uint64_t textures = 0, textures_missing = 0;
+    std::uint64_t foreign_triangles = 0;  // resident triangles with a foreign set (region_vis.h)
+    std::uint64_t region_hidden_frame = 0, region_hidden_total = 0;  // submesh draws the eye region withheld
+    std::uint64_t forced_out_frame = 0, forced_out_total = 0;        // block draws withheld by a BlockChange force-out
     bool collision_ready = false;
     std::size_t collision_triangles = 0;
     std::uint64_t collision_wait_us = 0;  // the game thread's wait at the publication point
@@ -222,6 +238,9 @@ public:
     // The draw path's per-frame figures.
     void note_drawn(BlockInfo& block, std::uint64_t frame) noexcept { block.last_drawn = frame; }
     void note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept;
+    void note_region_frame(std::uint64_t hidden, std::uint64_t forced_out) noexcept;
+    // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
+    const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }
     const Options& options() const noexcept { return options_; }
     const WorldCollision* collision() const noexcept { return collision_.get(); }
@@ -236,6 +255,7 @@ private:
         std::string path;
         std::uint64_t epoch = 0;
         std::vector<Box> boxes;  // geometry: the block's BDT boxes, for its layer classes (backdrop_class.h)
+        std::shared_ptr<const RegionMap> regions;  // geometry: the stage's region map, for the foreign sets
     };
     struct Result {
         Job job;
@@ -269,6 +289,7 @@ private:
 
     std::string stage_;
     std::vector<std::pair<int, Box>> records_;
+    std::shared_ptr<const RegionMap> regions_;
     std::vector<BlockInfo> blocks_;
     std::uint64_t epoch_ = 0;
     std::uint64_t frame_ = 0;
