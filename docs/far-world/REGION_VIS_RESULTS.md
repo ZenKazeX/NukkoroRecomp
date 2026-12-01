@@ -325,7 +325,16 @@ ON vs OFF mean picture difference (96x54, 0-255), every 60 frames from 11,400 (`
 The panel is gone (`entrance_12600.png`, `entrance_12660.png`, `entrance_12720.png`: before / after / Far World OFF):
 after = OFF. The one frame over 0.1 is 11,520 (0.13): small dark gaps beside the hub-side doorway (`g11520.png`). It is
 not block 90: r4-01's run with block 90 skipped shows 0.20 there (`b3_s90_diff.tsv`); it is other cached land seen
-through the doorway from the hub band, which V7 keeps (the eye is farther than its d_own). Not settled per block (open).
+through the doorway from the hub band, which V7 keeps (the eye is farther than its d_own).
+
+**Bisect of frame 11,520** (V7 exe, `SHADOW_FAR_WORLD_SKIP_BLOCKS`, one run per group, ON vs OFF at 11,520;
+`f11520*.cmd`, `pics\f11520.png`): skipping 1-30, 31-60 or 61-88: 0.13 (unchanged); 89-98: 0.00; 90: 0.11; 91: 0.13;
+92-94: 0.13; 95-96: 0.13; 95-98: 0.02; **97-98: 0.02**. The residual is the red tower interior (blocks 97 / 98) seen
+through the gaps beside the entrance doorway from the hub band, plus a trace (0.02) of block 90 beyond its d_own. It is
+the D2 case (the interior and the hub see each other: separate spaces, V8, undecided), not a V7 case: the eye is
+farther from those triangles than their d_own, so the original would show them from inside 97 / 98's own boxes at that
+distance. The 0.1 limit at this frame therefore measures D2, not V7; the test was not weakened, the frame stays over the
+limit until the user decides V8.
 
 D2 (the interior and the hub see each other) is **not** changed by V7: 10.27 / 11.61 / 3.35 at 17,700 / 18,000 /
 18,300, 7.25 / 8.87 at 21,900 / 22,800, 8.03 at 24,300 - the values r4-01 measured on step 16. r4-01's expectation that
@@ -380,8 +389,8 @@ was implemented for it.
 - V3 (BlockChange) is exercised by no tape; the hook and its fallback are covered by code reading only.
 - The symmetric case (corridor geometry seen from the hub) is handled by the same rule (97 / 98 inside the hub's lower
   boxes are withheld from hub eyes); not checked live (rec-play1 never stands in the hub).
-- V7 (section 7): rec-madmatrix1 frame 11,520 stays at 0.13 ON vs OFF (limit 0.1): cached land seen through the
-  entrance from the hub band, not block 90 (r4-01's block-90 skip gives 0.20 there); not identified per block.
+- V7 (section 7): rec-madmatrix1 frame 11,520 stays at 0.13 ON vs OFF (limit 0.1): the interior blocks 97 / 98 seen
+  through the entrance gaps from the hub band (bisect in 7.4; 0.02 with 97-98 skipped) - D2, awaiting V8.
 - V7 leaves D2 and D3 unchanged (7.4, 7.6): separate spaces (V8) and beyond-far glare (V9) await the user's decision.
 - V7 withholds a little more than the exact per-triangle rule (clusters; worst 2.28 x d_own); only Far World's own
   addition is affected, never the original's view.
