@@ -527,45 +527,21 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                     split = true;
                 }
         }
-        constexpr std::uint32_t kNearWithheld = 0x80000000u;
-        fw_.draw_list.clear();
-        for (std::size_t j = 0; j < split_first; ++j) {
+        const auto draw_submesh = [&](std::size_t j, bool near_withheld) {
             const ::far_world::DrawMaterial& dm = rl.materials[j];
-            bool cut = false;
-            if (split && dm.pieces != 0u && dm.piece_first + dm.pieces <= rl.materials.size())
-                for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces && !cut; ++k)
-                    cut = fw_.cluster_hidden[rl.materials[k].cluster] != 0u;
-            if (!cut) {
-                fw_.draw_list.push_back(static_cast<std::uint32_t>(j));
-                continue;
-            }
-            ++fw_.near_split;
-            for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces; ++k) {
-                if (fw_.cluster_hidden[rl.materials[k].cluster] != 0u) {
-                    ++fw_.near_hidden;
-                    if (g_region_mode == RegionMode::Show)
-                        fw_.draw_list.push_back(k | kNearWithheld);
-                    continue;
-                }
-                fw_.draw_list.push_back(k);
-            }
-        }
-        for (const std::uint32_t entry : fw_.draw_list) {
-            const std::size_t j = entry & ~kNearWithheld;
-            const ::far_world::DrawMaterial& dm = rl.materials[j];
-            bool withheld = colocated || (entry & kNearWithheld) != 0u;
+            bool withheld = colocated || near_withheld;
             if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
                 ::far_world::region_hides(rl.region_groups[dm.region_group], fw_.eye_regions)) {
                 ++fw_.region_hidden;
                 if (g_region_mode != RegionMode::Show)
-                    continue;
+                    return;
                 withheld = true;
             }
             // V6: glare standing in no region is the light of its own block's region only.
             if (region_applies && (dm.placeless || b.light_only)) {
                 ++fw_.placeless_hidden;
                 if (g_region_mode != RegionMode::Show)
-                    continue;
+                    return;
                 withheld = true;
             }
             render::Material m;
@@ -595,6 +571,32 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             }
             builder_.draw(render::MeshHandle{rl.mesh}, static_cast<std::uint32_t>(j), m, render::Float3x4{}, dr);
             ++fw_.draws;
+        };
+        if (!split) {
+            for (std::size_t j = 0; j < split_first; ++j)
+                draw_submesh(j, false);
+        } else {
+            for (std::size_t j = 0; j < split_first; ++j) {
+                const ::far_world::DrawMaterial& dm = rl.materials[j];
+                bool cut = false;
+                if (dm.pieces != 0u && dm.piece_first + dm.pieces <= rl.materials.size())
+                    for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces && !cut; ++k)
+                        cut = fw_.cluster_hidden[rl.materials[k].cluster] != 0u;
+                if (!cut) {
+                    draw_submesh(j, false);
+                    continue;
+                }
+                ++fw_.near_split;
+                for (std::uint32_t k = dm.piece_first; k < dm.piece_first + dm.pieces; ++k) {
+                    if (fw_.cluster_hidden[rl.materials[k].cluster] != 0u) {
+                        ++fw_.near_hidden;
+                        if (g_region_mode == RegionMode::Show)
+                            draw_submesh(k, true);
+                        continue;
+                    }
+                    draw_submesh(k, false);
+                }
+            }
         }
         world_cache_->note_drawn(b, stats_.frames);
         ++fw_.blocks;

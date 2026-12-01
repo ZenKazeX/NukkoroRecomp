@@ -1031,7 +1031,6 @@ private:
         std::uint64_t colocated_hidden = 0, placeless_hidden = 0;  // block layers (V5) / glare submeshes (V6) withheld
         std::uint64_t near_split = 0, near_hidden = 0;  // V7: plain submeshes drawn as pieces / pieces withheld
         std::vector<std::uint8_t> cluster_hidden;  // V7 scratch: per near cluster of the layer being drawn
-        std::vector<std::uint32_t> draw_list;      // V7 scratch: the submeshes of the layer to draw
         // Whole run: layer hooks seen, layers drawn, hooks deferred for a stale camera frame.
         std::uint64_t hooks = 0, layers_drawn = 0, deferred = 0;
         // Stage identity as last read: TBlockManage, its BDT and record count.
