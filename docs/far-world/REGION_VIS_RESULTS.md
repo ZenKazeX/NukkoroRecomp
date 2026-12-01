@@ -83,17 +83,30 @@ input) four times: rule on, rule off, show, cache off; captures every 300 frames
 The start views of these stages are enclosed, so the live check covers their starts only; the static table covers
 every eye. Covering the rest live needs tapes through those stages (Open).
 
-## 4. Westopolis and Final Haunt, Far World ON
+## 4. Westopolis and Final Haunt, Far World ON (new references)
 
-See section 6 (filled from the acceptance runs).
+`run_tape.ps1 --far-world -Env SHADOW_RETAIL_SHOE_JETS=1`, 10 captures each (Westopolis from frame 1,000 every 1,500,
+Final Haunt from 600 every 600), rule on and rule off (`SHADOW_FAR_WORLD_REGION=0`). MEASURED:
 
-## 5. Speed
+| Tape | State (rule on = rule off = step 14 ON) | Shots md5 (rule on, concatenated) | Withheld draws | Rule on vs rule off / vs step 14 |
+|---|---|---|---|---|
+| Westopolis | a19a7734a80a | e6122bb8d464 | 0 (176 resident foreign triangles, never in a withholding eye) | 0.0000 / 0.0000 of sampled pixels, all 10 |
+| Final Haunt | 895a18932181 | 88b20f250002 | 4,026 submesh draws (glare cards of 1 / 3) | 0.0000 / 0.0000, all 10 |
 
-See section 6.
+The far scenery of both stages is unchanged; Final Haunt's withheld glare cards are not in view at the ten capture
+frames. Captures: `.buildarworld\png-{wp,fh}-{on,r0}-rv1`.
 
-## 6. Acceptance runs
+## 5. Speed (exclusive A/B against step 14, e3c2d198; MEASURED, `ab_summary.py`)
 
-(Filled below.)
+| A/B | Game thread CPU, step 14 -> rv1 (median) | Cycles | Verdict |
+|---|---|---|---|
+| Westopolis x10, Far World OFF | 20.656 -> 20.766 s (+0.53 %, B lower in 7/10) | 62.078 -> 61.901 G (-0.28 %) | inside the run-to-run spread |
+| Final Haunt x5, Far World OFF | 7.812 -> 7.781 s (-0.40 %) | 23.371 -> 23.323 G (-0.20 %) | inside the spread |
+| Westopolis x5, Far World ON (region rule on vs step 14 ON) | 38.094 -> 38.016 s (-0.21 %) | 113.864 -> 113.826 G (-0.03 %) | inside the spread |
+
+Deterministic counters equal in every run of both arms (OFF state 6d9d956eec70; ON state a19a7734a80a, the same as
+step 14's ON state). Far World ON cost of the rule: not measurable on Westopolis (151 foreign triangles in the stage);
+the rule's work is one AND per split submesh per draw and the load-time grouping on the worker threads.
 
 ## Open
 

@@ -95,10 +95,8 @@ No pop-in: foreign triangles appear at the frame the eye's mask stops holding th
 frame the original's mask changes - and not earlier; everything else of a far block is drawn as before (from its first
 resident frame).
 
-## 6. Results
+## 6. Results and open items
 
-See `docs/far-world/REGION_VIS_RESULTS.md`.
-
-## 7. Open
-
-See `docs/far-world/REGION_VIS_RESULTS.md` section "Open".
+`docs/far-world/REGION_VIS_RESULTS.md`: gate 12/12 OFF, A/B inside the spread (OFF and ON), Mad Matrix slab gone with
+the crystals visible and 398/398 checkpoints, the census classification per stage, Westopolis / Final Haunt ON
+unchanged, and what is still open.
