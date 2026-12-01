@@ -10,6 +10,7 @@
 
 #include "far_world/entity_range.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdarg>
@@ -45,17 +46,24 @@ constexpr u32 kHolderFadeIn = 0x80160004u;    // (holder, f1 step): the ART GADG
 constexpr u32 kRegistryAdd = 0x801A2D6Cu;     // (registry, core) -> id: the enemy registry (only caller 0x8018F80C)
 constexpr u32 kRegistryRemove = 0x801A2D24u;  // (registry, id)
 constexpr u32 kGroupNotify = 0x801A250Cu;     // (registry, slot, ?, kind): death / group counters and switches
+// The four random wrappers (rng_isolation.h), observed for the trace when no isolation hooks them.
+constexpr u32 kRandomWrappers[] = {0x8040FAE0u, 0x8040FCD0u, 0x8040FD48u, 0x8040FEE0u};
+// The owner rule of the effect draws (B10, ENEMY_SPLIT.md 7): which effect belongs to a far life, and which effect a
+// draw of the effect system's random slot is made for.
+constexpr u32 kEffectBaseCtor = 0x80426F8Cu;  // (effect, ...): every effect's base constructor (8 subclass ctors)
+constexpr u32 kGadgetExec = 0x8015AD28u;  // (dt, gadget): Gadget's exec - its gate (vt+0x1C), then its update (vt+0x10)
+constexpr u32 kGadgetExecEnd = 0x8015AD8Cu;  // liveness-roots: value-only
+// The per-effect updates (f1 dt, r3 effect): the six effect classes whose update runs the transform step 0x80426C84
+// and their emitters (e.g. 0x80427E2C -> 0x80428338, 11 random draws). Each is run here through guest_call with the
+// effect as the current one; the link of that run is the entry + 4, never fetched.
+constexpr u32 kEffectUpdates[] = {0x804226BCu, 0x8042736Cu, 0x80427E2Cu, 0x80429958u, 0x8042B93Cu, 0x8042C3FCu};
 
 // ---- code extents and return addresses: values only, never entered -----------------------------------------------
 constexpr u32 kTrySpawnBegin = 0x800CA8D8u;   // 0x800CA8D8 .. 0x800CA970: the spawn test and the factory's create
 constexpr u32 kTrySpawnEnd = 0x800CA970u;
 constexpr u32 kReleaseNearReturn = 0x801ED9C8u;  // liveness-roots: value-only
 constexpr u32 kEffectRandomReturn = 0x80028764u;  // liveness-roots: value-only
-constexpr u32 kShakeReturnA = 0x801A11D0u;  // liveness-roots: value-only
-constexpr u32 kShakeReturnB = 0x801A11E8u;  // liveness-roots: value-only
-constexpr u32 kRainReturnA = 0x800D547Cu;  // liveness-roots: value-only
-constexpr u32 kRainReturnB = 0x800D54B0u;  // liveness-roots: value-only
-constexpr u32 kRainReturnC = 0x800D54DCu;  // liveness-roots: value-only
+
 // The link of the fade-in run for a far prop: an address inside 0x80160004, never fetched.
 constexpr u32 kHolderFadeLink = 0x80160008u;  // liveness-roots: value-only
 constexpr u32 kHolderAlpha = 0x44u;
@@ -316,7 +324,7 @@ public:
                 return false;
             }, "far world: layout pass, two viewports (orig_seen)");
         }
-        if (g_trace != nullptr) install_trace_observers(cpu);
+        if (g_trace != nullptr) install_trace_observers(cpu, !(on && isolate_randomness));
         if (!on) return;
 
         cpu.install_hle(kHolderFadeIn, [this](Cpu& c) {
@@ -338,11 +346,18 @@ public:
             ++g_stats.fades_skipped;
             return true;
         }, "far world: model holder fade-in (starts opaque for far spawns)");
-        if (isolate_randomness) rng::install(cpu, &EntityRange::classify_static);
+        if (isolate_randomness) {
+            rng::install(cpu, &EntityRange::classify_static);
+            install_effect_owner_rule(cpu);
+        }
         se_manager::far_request_filter = &EntityRange::sound_held_static;
     }
 
-    static rng::Source classify_static(Cpu& c) { return instance().classify(c); }
+    static rng::Source classify_static(Cpu& c) {
+        const rng::Source s = instance().classify(c);
+        if (g_trace != nullptr && s.kind == rng::Kind::Global) instance().log_draw(c);
+        return s;
+    }
     static bool sound_held_static(Cpu& c) { return instance().sound_held(c); }
     static EntityRange& instance() {
         static EntityRange range;
@@ -363,6 +378,12 @@ public:
                      "original's release held\n",
                      static_cast<unsigned long long>(g_stats.sounds_held),
                      static_cast<unsigned long long>(g_stats.sounds_held_beyond));
+        std::fprintf(stderr,
+                     "far world random owner rule: %llu effects of far-class objects, %llu of their draws isolated, %llu "
+                     "effect draws outside an effect update\n",
+                     static_cast<unsigned long long>(g_stats.effects_owned),
+                     static_cast<unsigned long long>(g_stats.effect_draws_far),
+                     static_cast<unsigned long long>(g_stats.effect_draws_outside_update));
         const rng::Stats& r = rng::stats();
         std::fprintf(stderr,
                      "far world random: global %llu, effects %llu, shake %llu, rain %llu, entity far %llu\n",
@@ -379,6 +400,8 @@ private:
         bool orig_seen = false;
         bool in_far_list = false;
         bool holder_logged = false;
+        bool beyond = false, beyond_valid = false;  // beyond_original, cached for the frame beyond_frame
+        u32 beyond_frame = 0;
         u32 spawn_frame = 0, orig_frame = 0;
     };
 
@@ -475,6 +498,7 @@ private:
         manager_ = manager;
         const u32 now = frame(c);
         if (g_trace != nullptr && !points.empty() && guest_pointer(points[0])) {
+            flush_draw_log();  // the draws since the previous pass, before this pass's eye
             float eye[3];
             read_vec(c, points[0], eye);
             trace("{\"e\":\"eye\",\"f\":%u,\"p\":[%.3f,%.3f,%.3f],\"mt\":\"%016llx\"}", now, static_cast<double>(eye[0]),
@@ -553,32 +577,141 @@ private:
         return cur_spawn_;
     }
 
-    // B10 (effects, damage shake, rain) keep their keyed streams; a draw made inside a FAR life's spawn takes that
-    // life's stream (B11); everything else - every enemy, every object spawned by the original range - draws from the
-    // global generator exactly as in the original.
+    // The randomness rule (B10 / B11 since the owner rule, ENEMY_SPLIT.md 7): a draw comes from a keyed stream only
+    // when the original game would not make it at all -
+    //  * a draw inside a FAR life's spawn (its constructor, the effects it creates there included): that life's stream;
+    //  * a draw of the effect system's random slot (0x80028754, LR 0x80028764) made while an effect is updated
+    //    (kEffectUpdates) whose owner is a far-class object the original does not have now (before orig_seen, past
+    //    the original's release, or a life that has ended): the effect stream.
+    // Everything else - every enemy, the damage shake, the rain, every effect of the original's own content -
+    // draws from the global generator exactly as in the original.
     rng::Source classify(Cpu& c) {
         rng::Source s;
-        const u32 lr = c.lr;
-        if (lr == kEffectRandomReturn) {
-            s.kind = rng::Kind::Effect;
-            return s;
-        }
-        if (lr == kShakeReturnA || lr == kShakeReturnB) {
-            s.kind = rng::Kind::Shake;
-            return s;
-        }
-        if (lr == kRainReturnA || lr == kRainReturnB || lr == kRainReturnC) {
-            s.kind = rng::Kind::Rain;
-            return s;
-        }
         if (const int index = far_spawn_in_progress(c); index >= 0) {
             s.kind = rng::Kind::EntityFar;
             s.slot = static_cast<u32>(index);
             s.life = lives_[index].life;
+            return s;
+        }
+        if (c.lr == kEffectRandomReturn) {
+            if (cur_effect_ == 0u) {
+                ++g_stats.effect_draws_outside_update;
+                return s;
+            }
+            const auto it = effect_owner_.find(cur_effect_);
+            if (it != effect_owner_.end() && absent_in_original(c, it->second)) {
+                ++g_stats.effect_draws_far;
+                s.kind = rng::Kind::Effect;
+            }
         }
         return s;
     }
 
+    struct EffectOwner {
+        u32 slot = 0;
+        u32 life = 0;
+    };
+
+    // The owner object of an effect is absent from the original game now: its life is far and before orig_seen, it is
+    // kept past the original's release (beyond_original, cached per frame), or the life the effect was made for has
+    // ended (Far World released it later than the original would have).
+    bool absent_in_original(Cpu& c, const EffectOwner& o) {
+        Life& l = lives_[o.slot];
+        if (!l.live || l.life != o.life) return true;
+        if (l.far && !l.orig_seen) return true;
+        const u32 now = frame(c);
+        if (l.beyond_frame != now || !l.beyond_valid) {
+            l.beyond = beyond_original(c, static_cast<int>(o.slot));
+            l.beyond_frame = now;
+            l.beyond_valid = true;
+        }
+        return l.beyond;
+    }
+
+    // An effect is being constructed (0x80426F8C, r3 = the effect): its owner, when it is made inside the spawn of a
+    // far-class object (its constructor, near or far spawn). Effects such an object makes later in its update are not
+    // attributed (ENEMY_SPLIT.md 7: measured by the random digest).
+    void on_effect_ctor(Cpu& c) {
+        const u32 effect = c.gpr[3];
+        if (g_trace != nullptr) {  // the creation chain (return addresses, innermost first), for the owner rule's RE
+            std::string chain;
+            char item[16];
+            std::snprintf(item, sizeof item, "%u", c.lr);
+            chain += item;
+            u32 sp = c.gpr[1];
+            for (int depth = 0; depth < 10 && guest_pointer(sp); ++depth) {
+                const u32 next = c.mem_read32(sp);
+                if (next <= sp || !guest_pointer(next)) break;
+                std::snprintf(item, sizeof item, ",%u", c.mem_read32(next + 4u));
+                chain += item;
+                sp = next;
+            }
+            trace("{\"e\":\"fx\",\"f\":%u,\"effect\":%u,\"spawn\":%d,\"chain\":[%s]}", frame(c), effect,
+                  cur_spawn_ >= 0 && inside(c, kTrySpawnBegin, kTrySpawnEnd) ? cur_spawn_ : -1, chain.c_str());
+        }
+        // The owner, innermost context first (the creation chains measured on Westopolis, ENEMY_SPLIT.md 7):
+        //  * an effect made by an effect's update (a child effect, 0x8042736C's 0x80427A90 -> 0x80423ADC path) belongs
+        //    to the parent's owner;
+        //  * one made inside a layout spawn belongs to the spawned far-class object;
+        //  * one made inside a gadget's update (under Gadget's exec 0x8015AD28: the base step's attach 0x8016749C, or a
+        //    class's own, e.g. STICK's 0x80122A38 -> 0x8016760C) belongs to that gadget (execs do not nest; the object
+        //    is the one of the last entry).
+        EffectOwner owner{};
+        bool owned = false;
+        if (cur_effect_ != 0u) {
+            if (const auto parent = effect_owner_.find(cur_effect_); parent != effect_owner_.end()) {
+                owner = parent->second;
+                owned = true;
+            }
+        } else if (cur_spawn_ >= 0 && inside(c, kTrySpawnBegin, kTrySpawnEnd)) {
+            const u32 slot = c.mem_read32(manager_ + kManagerSlots) + static_cast<u32>(cur_spawn_) * kSlotSize;
+            if (far_slot(c, slot)) {
+                owner = EffectOwner{static_cast<u32>(cur_spawn_), lives_[cur_spawn_].life};
+                owned = true;
+            }
+        } else if (gadget_object_ != 0u && inside(c, kGadgetExec, kGadgetExecEnd)) {
+            const u32 slot = c.mem_read32(gadget_object_ + kGadgetSlot);
+            const int s = slot_index(c, slot);
+            if (s >= 0 && c.mem_read32(slot + kSlotObject) == gadget_object_ && far_slot(c, slot)) {
+                owner = EffectOwner{static_cast<u32>(s), lives_[s].life};
+                owned = true;
+            }
+        }
+        if (!owned) {
+            effect_owner_.erase(effect);  // a recycled address: no longer a far-class object's effect
+            return;
+        }
+        effect_owner_[effect] = owner;
+        ++g_stats.effects_owned;
+    }
+
+    // The owner rule's hooks (Far World on, isolation on).
+    void install_effect_owner_rule(Cpu& cpu) {
+        cpu.install_hle(kEffectBaseCtor, [this](Cpu& c) {
+            if (manager_ != 0u) on_effect_ctor(c);
+            return false;
+        }, "far world: effect base constructor (owner of the effect)");
+        cpu.install_hle(kGadgetExec, [this](Cpu& c) {
+            gadget_object_ = c.gpr[3];  // (f1 dt, r3 gadget)
+            return false;
+        }, "far world: gadget exec (the object whose update runs)");
+        for (const u32 address : kEffectUpdates) {
+            cpu.install_hle(address, [this, address](Cpu& c) {
+                if (effect_passthrough_ == address) {
+                    effect_passthrough_ = 0u;
+                    return false;  // the run below: the original body
+                }
+                const u32 saved = cur_effect_;
+                cur_effect_ = c.gpr[3];
+                effect_passthrough_ = address;
+                u32 ignored = 0;
+                (void)guest_call(c, address, address + 4u, {c.gpr[3]}, ignored);
+                effect_passthrough_ = 0u;
+                cur_effect_ = saved;
+                return true;  // run (or the run is stopped)
+            }, "far world: effect update (the effect whose draws follow)");
+        }
+    }
     // A sound-effect request (PlaySimple / PlayFlags / Play3D, r6 = the owner word) of a far life before orig_seen:
     // the original game has not spawned the entity, so the request does not exist (docs/distance-streaming/
     // sound-fix/README.md). Most come from the per-frame flush 0x801D4650 of the looping emitters the objects
@@ -637,7 +770,39 @@ private:
 
     // Read-only observers for the trace (both modes): what the ON / OFF comparison of the enemy registry and the
     // death / group notifications reads. Every call is declined.
-    void install_trace_observers(Cpu& cpu) {
+    // A draw from the global generator, for the trace: keyed by the wrapper's return address and the one above it.
+    void log_draw(Cpu& c) {
+        u32 caller = 0;
+        const u32 back = c.mem_read32(c.gpr[1]);
+        if (guest_pointer(c.gpr[1]) && guest_pointer(back)) caller = c.mem_read32(back + 4u);
+        ++draw_log_[(static_cast<u64>(c.lr) << 32) | caller];
+    }
+
+    void flush_draw_log() {
+        if (draw_log_.empty()) return;
+        std::vector<std::pair<u64, u32>> rows(draw_log_.begin(), draw_log_.end());
+        std::sort(rows.begin(), rows.end());
+        std::string line = "{\"e\":\"rnd\",\"c\":[";
+        char item[48];
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            std::snprintf(item, sizeof item, "%s[%u,%u,%u]", i == 0 ? "" : ",", static_cast<u32>(rows[i].first >> 32),
+                          static_cast<u32>(rows[i].first), rows[i].second);
+            line += item;
+        }
+        line += "]}";
+        trace("%s", line.c_str());
+        draw_log_.clear();
+    }
+
+    void install_trace_observers(Cpu& cpu, bool observe_random) {
+        // The global generator's callers per layout pass (rnd events): with isolation on, classify() logs the draws
+        // it leaves to the generator; otherwise these observers log every draw.
+        if (observe_random)
+            for (const u32 wrapper : kRandomWrappers)
+                cpu.install_hle(wrapper, [this](Cpu& c) {
+                    log_draw(c);
+                    return false;
+                }, "far world trace: random wrapper (observed)");
         cpu.install_hle(kRegistryAdd, [this](Cpu& c) {
             const int slot = cur_spawn_ >= 0 && inside(c, kTrySpawnBegin, kTrySpawnEnd) ? cur_spawn_ : -1;
             trace("{\"e\":\"reg\",\"f\":%u,\"slot\":%d}", frame(c), slot);
@@ -659,6 +824,8 @@ private:
     void reset(u32 stage) {
         for (Life& l : lives_) l = Life{};
         far_live_.clear();
+        effect_owner_.clear();
+        cur_effect_ = effect_passthrough_ = gadget_object_ = 0u;
         cur_spawn_ = -1;
         manager_ = 0u;
         rng::reset(stage);
@@ -672,6 +839,11 @@ private:
     std::unordered_map<u32, bool> far_classes_;
     int cur_spawn_ = -1;
     bool in_fade_call_ = false;  // the fade-in run of a far prop is in progress
+    std::unordered_map<u64, u32> draw_log_;  // trace: (wrapper LR, its caller's LR) -> global draws since the last pass
+    std::unordered_map<u32, EffectOwner> effect_owner_;  // effect -> the far-class object it was made for
+    u32 cur_effect_ = 0;          // the effect whose update runs (kEffectUpdates), 0 outside
+    u32 effect_passthrough_ = 0;  // the effect update entry the wrapper is running right now
+    u32 gadget_object_ = 0;       // the gadget whose exec started last
 };
 
 void at_exit() {

@@ -318,3 +318,89 @@ Plan, in order:
    classes to render-only residency (2).
 5. **Enhance:** LOD and screen-size culling for the far instances (ARCHITECTURE 2.4), and a perf HUD line for far
    instances.
+
+
+## 7. Randomness: the owner rule (task 2, 2026-12-01)
+
+Replaces B10's blanket isolation. Code: `entity_range.cpp` `classify`, `on_effect_ctor`, `install_effect_owner_rule`.
+Exe `.build\split7\ShadowTheHedgehog.exe` (md5 7e21f44c).
+
+**The rule.** A draw comes from a keyed stream only when the original game would not make it at all:
+- a draw inside a FAR life's spawn (its constructor, and the effects it makes there): that life's stream (B11);
+- a draw of the effect system's random slot (0x80028754, return address 0x80028764) made for an effect whose owner is
+  a far-class object the original does not have now: before orig_seen, past the original's release
+  (`beyond_original`, cached per frame), or after the owner's life ended.
+
+Everything else draws from the global generator as in the original, the damage shake (0x801A11CC / 0x801A11E4) and
+RainEffect (0x800D5478 / 0x800D54AC / 0x800D54D8) included.
+
+**Which effect a draw is for.** The six per-effect updates run through `guest_call` with the effect as the current
+one: 0x804226BC, 0x8042736C, 0x80427E2C, 0x80429958, 0x8042B93C, 0x8042C3FC (f1 dt, r3 effect; each calls the
+transform step 0x80426C84 and its emitters, e.g. 0x80427E2C -> 0x80428338, which holds 11 random draws). Measured:
+every effect draw of both tapes comes from inside one of them (0 outside).
+
+**Who owns an effect** (the effect base constructor 0x80426F8C, observed; creation chains measured with the trace's
+`fx` events on Westopolis: 4,770 creations). The owner is decided innermost context first:
+1. A child effect, made by an effect's update (0x8042736C -> 0x80427A90 -> 0x80423ADC; 2,289 of the 4,770), gets its
+   parent's owner.
+2. An effect made inside a layout spawn of a far class belongs to that object.
+3. An effect made inside a gadget's update (under Gadget's exec 0x8015AD28 = gate vt+0x1C, then update vt+0x10;
+   r3 the gadget) belongs to that gadget. This covers the base step's attach (0x800E5280 -> 0x8016749C) and a
+   class's own path (STICK 0x80122A38 -> 0x8016760C).
+
+**Measured** (global generator digest per layout pass against OFF, the trace's `mt`; callers per pass, the `rnd`
+events; `.build\split-scratch\rnd_diff.py`, `phase_check.py`, `meas\keep\`):
+
+| | OFF global draws | ON before (split2: B10 blanket) | ON owner rule (split7) |
+|---|---|---|---|
+| Westopolis: digest equal until pass | - | 1 | **68** |
+| Final Haunt: digest equal until pass | - | 98 | **98** |
+| Westopolis global draws (whole run) | 1,006,880 | 10,170 (4.0 M isolated) | 929,031 (3.12 M of far objects' effects isolated, 303 effects owned) |
+| Final Haunt global draws | 334,500 | 5,506 (1.6 M isolated) | 291,528 (1.35 M isolated, 714 effects owned) |
+| Westopolis camera identical until pass | | 3559 | **4584** |
+| Westopolis behaviour | | camera / player differ from row 1216 | player within 0.019 units, all counters, gauges, lives and checkpoints equal over the whole tape; rings +1 from 7.11e9 ticks |
+| Final Haunt camera identical until pass | | 5295 | 5295 |
+
+**Why the digest still parts (the phase reason).** VERIFIED on Final Haunt:
+- At pass 97 the original spawns STICK slots 358 / 359 and ART GADGET slots 1131 / 1133 (OFF `spawn` events). ON
+  reaches orig_seen for exactly these slots in exactly that pass.
+- From that pass the OFF generator serves the new objects' freshly created effects: their first emission, callers
+  0x804256DC / 0x80425700 / 0x80425724. ON serves its own effects of the same objects, made at the far spawn and
+  already in steady emission: callers 0x804284CC / 0x804285F4.
+- The per-pass draw sets differ from pass 97 on, so the digest parts at 98.
+
+Westopolis parts at pass 68 with no original spawn of a far class in the 67 passes before it. INFERRED: the mirror
+case.
+- The original releases near far-class objects of the start area (slots 167-170, 592-597) when the player leaves.
+- Their effects then end or fade with their own draws, while ON keeps the objects and their effects (isolated as
+  beyond_original).
+- The OFF trace logs no leaves, so the release pass is not shown directly.
+
+**What exact ON == OFF needs.** An effect's draw sequence depends on its age, so equality needs the far object's
+effects to start when the original's do:
+- either the far object has no guest effects (and no guest object) until the original spawns it, and none after the
+  original releases it - render-only residency, plan item 2, waiting for the user's decision;
+- or its effects are destroyed and re-created at orig_seen and at the original's release. That is not feasible
+  without rewriting the effect system's state: the original's fresh effect also depends on the creation-time draws
+  and timers.
+
+The owner rule is as close as the current residency allows: the generator equals OFF up to the first far-class object
+the original spawns or releases.
+**Acceptance of the owner rule (split7, md5 7e21f44c, built from the commit's tree):**
+- Gate OFF: 12/12, bit for bit.
+- Far World ON, new references:
+
+  | Tape | State | Runs | Screenshots |
+  |---|---|---|---|
+  | Westopolis | **a19a7734a80a** | twice, identical | 10 PNGs identical between the runs |
+  | Final Haunt | **895a18932181** | three times, identical | run 2's f-1800 differs from runs 1 and 3 in one pixel (125, 6) by 1 level |
+
+  The one-pixel difference is host presentation; the guest state is identical in every run.
+- Screenshots against split2: they differ where enemies and effects differ, because the global random sequence now
+  follows OFF longer.
+- Stage-exit replay with `--far-world`: exit 0, no fault.
+- A/B, Westopolis x10 with Far World off, against split2 (A):
+  - A: median 20.516 s, min 20.313 s, mean 20.542 s;
+  - B: median 20.531 s, min 20.266 s, mean 20.617 s (one 22.125 s round);
+  - not slower, inside the spread.
+- ctest: 6 / 6.
