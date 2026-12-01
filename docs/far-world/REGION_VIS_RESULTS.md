@@ -445,7 +445,7 @@ Far World OFF output is step 16's in every commit (the gate's screenshots, behav
 |---|---|---|
 | FW-T1 | +0.11 % (4 / 10) / +0.26 % | +0.28 % (1 / 5) / +0.07 % |
 | FW-T2 | +0.11 % (4 / 10) / -0.14 % | +0.14 % (2 / 5) / +0.46 % |
-| V10a | pending (A/B was running at hand-off: `.buildb10-west-x10`) | pending (`.buildb10-west-on-x5`) |
+| V10a | +0.49 % (3 / 10) / +0.21 % | +0.07 % (2 / 5) / +0.01 % |
 
 All inside the run-to-run spread.
 
