@@ -202,6 +202,21 @@ is a single component, so connectivity cannot separate them), the static census 
 
 Final Haunt's withheld glare (blocks 1 / 3 / 20, cards in no region box) is not in view at the ten capture frames.
 
+### 6.4a Westopolis, the user's full run rec-west1 (step 14, `--far-world`, 196 s to the goal), 1920x1080
+
+Replays of `H:\NukkoroGit-ds-int\.build\step14\rec-west1` (copied; with a copy of step 14's `save-data`, whose console
+settings preselect 60 Hz) on rv3, captures every 600 frames from 600 (20): rule on, rule off, cache off.
+
+| Run | Checkpoints | Region rule |
+|---|---|---|
+| rule on | 195 / 195 | 176 resident foreign triangles; 2,885 V1 submesh draws withheld (block 21's triangles inside 13's region); V5 0, V6 0 |
+| rule off | 195 / 195 | 0 |
+| cache off | 195 / 195 | - |
+
+Rule on vs rule off: 0.0000 on all 20 captures; rule on vs cache off: at most 0.0002 (frame 4,800). Westopolis' far
+scenery is unchanged (`region_vis/westopolis_recwest1_1080p.jpg`); the withheld triangles of block 21 are not in view at
+these frames. The run stays deterministic with every rule state (195 of 195 checkpoints).
+
 ### 6.5 Speed and memory (exclusive interleaved A/B against step 14 e3c2d198; `ab_summary.py`, median [min .. max])
 
 | A/B | Game-thread CPU, step 14 -> rv3 | Game-thread cycles | Verdict |
@@ -217,11 +232,42 @@ No gain is claimed: every range overlaps. Deterministic counters equal in every 
 rule adds per frame: one 168-bit AND per split submesh, one test per co-located candidate per pass, one flag test per
 glare submesh; at load, one placeless test per glare triangle on the worker threads.
 
-Not measured here: retired instructions (no hardware-counter access in this environment without administrator rights;
-the exe reports cycles via QueryThreadCycleTime only). Render-thread time, GPU frame time and frame-time stability need a
-windowed run: the 1920x1080 windowed A/B (`.build\rd-scratch\perf_window.ps1`) was started and stopped because the user
-began a live play session (its partial data is discarded, `.build\ab\perf-window-rv3-DISCARDED-user-session`); it is
-queued to run once no game has run for five minutes (`perf_when_idle.ps1`, output `.build\ab\perf-window-rv3`).
+### 6.6 Windowed 1920x1080, Far World ON: render thread, presentation stability, memory (MEASURED)
+
+`perf_window.ps1` (exclusive coord reservation, after the user's live session ended; the run that overlapped the session
+was stopped and discarded): the gate tapes played in a 1920x1080 window with `--far-world`, step 14 (A) vs rv3 (B),
+interleaved A B / B A, 2 rounds per tape, `--perf-log` and `--telemetry`; summary `perf_summarize.ps1`
+(`.build\ab\perf-window-rv3\summary_post.tsv`). Values per run, A | B:
+
+| Tape | Metric | step 14 (A) | rv3 (B) |
+|---|---|---|---|
+| Westopolis | state (both arms equal) | 33bc733f6d75 | 33bc733f6d75 |
+| | UI / render thread ("main-ui") cycles | 40.66, 44.10 G | 40.38, 39.54 G |
+| | UI / render thread CPU | 13.75, 14.66 s | 13.66, 14.05 s |
+| | process CPU | 70.6, 80.4 s | 73.6, 73.6 s |
+| | present interval mean | 16.671, 16.667 ms | 16.686, 16.668 ms |
+| | present interval sd | 0.374, 0.245 ms | 0.635, 0.244 ms |
+| | present interval p99 | 17.15, 17.34 ms | 17.27, 17.16 ms |
+| | intervals > 20 ms (of ~18,900) | 5, 0 | 22, 2 |
+| | peak working set / peak private | 481.2, 478.0 / 373.2, 370.4 MiB | 478.8, 478.6 / 371.3, 363.4 MiB |
+| Final Haunt | state (both arms equal) | 701b86d73c6c | 701b86d73c6c |
+| | UI / render thread cycles | 16.20, 15.21 G | 14.97, 15.24 G |
+| | UI / render thread CPU | 5.64, 5.94 s | 4.11, 5.27 s |
+| | process CPU | 28.1, 30.1 s | 25.3, 27.1 s |
+| | present interval mean | 16.681, 16.669 ms | 16.667, 16.671 ms |
+| | present interval sd | 0.626, 0.286 ms | 0.138, 0.330 ms |
+| | present interval p99 | 17.26, 17.29 ms | 17.04, 17.14 ms |
+| | intervals > 20 ms (of ~7,200) | 8, 1 | 0, 2 |
+| | peak working set / peak private | 474.0, 477.5 / 324.7, 323.5 MiB | 478.4, 481.1 / 322.6, 324.4 MiB |
+
+Reading: every metric of B lies inside A's run-to-run spread or overlaps it; the presentation holds 60 Hz (mean 16.67
+ms, p99 <= 17.3 ms) in both. Westopolis' rv3 r1 had 22 intervals over 20 ms against 5 / 0 / 2 in the other runs: one
+run, not repeated in r2 (2), no claim either way with two rounds. No gain is claimed.
+
+Not available from this build: the game-thread time of a windowed run (the windowed report lists no game thread; the
+headless A/B of 6.5 measures it), the GPU frame time (the renderer leaves `gpu_frame_ms` empty in the telemetry; no GPU
+timer queries), and retired instructions (no hardware-counter access without administrator rights). Cycles are
+QueryThreadCycleTime.
 
 ## Open
 
