@@ -43,6 +43,22 @@ life, or nothing). It differs from an original object only in where it lives and
 - **No sound:** a PlaySimple / PlayFlags / Play3D inside a far life is not made (native SE manager).
 - **No fade:** the holder fade-in 0x80160004 is not run inside a far life (the holder stays opaque; the fade would
   need the holder tick, which only the update runs).
+- **Pools of its own:** the game's fixed-block list-node pools (singletons 0x80571D30, 0x18-byte nodes, getter
+  0x8005AA44; 0x80571D9C, 0x24-byte nodes, getter 0x800264A8) hand out the nodes of every pooled std::list, a far
+  life's holder lists included. Measured (audit, `rec-play1`): without a pool of its own every far constructor took
+  game pool nodes (0x80571D34 / 0x80571DA0 advanced), shifting every later original list node. Each far life run
+  therefore swaps the 16-byte pool state with a far pool built in the far arena by the pool's own constructor
+  (0x80050AD4 / 0x80027284).
+- **No shared-registry entry:** the UV-animation registry (map at 0x80580B08, getter 0x8010A840) gets a node on a
+  model's first registration (0x801EB970) and loses it on the last release (0x801EB860). Measured: far lives inserted
+  nodes (count 3 -> 4, arena node pointers in the map header), so an original's later registration would allocate
+  none. Inside a far life both calls are not made (the far model's UV animation is then the shared material's).
+- **Its frames synced inside it:** the constructor places the model (RwFrameTransform), which puts the root frame on
+  RenderWare's dirty-frame list (engine instance [0x805F265C] + 0xBC). Measured: the game's per-frame sync (0x8048C3A4)
+  then tied the far atomics to the layer world's sectors (0x804620B4 -> 0x80461EC4) with ties from the game's heap -
+  24-byte allocations outside the far life that shifted every later original allocation. The far frames are synced
+  at the end of the far life's construction by the game's per-hierarchy sync 0x8048C258 (ties from the far arena) and
+  taken off the list.
 - **CPU and globals as before:** every register (GPRs, FPRs, CR, XER, CTR, LR, FPSCR, MSR, GQRs) is restored after a
   far-life run; MSR[EE] is off inside it (no interrupt is taken there); the MT19937 state (0x805E1894, 2,504 bytes)
   and the task counter 0x805EF278 (Task::Task ++ / ~Task --, no other reader) are put back.

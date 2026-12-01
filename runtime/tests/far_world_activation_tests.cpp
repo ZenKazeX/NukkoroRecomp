@@ -36,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -129,6 +130,15 @@ public:
         Code(m, kColliRegister).li32(5, kSentinel).op(addi(6, 0, 1)).op(stw(6, 0, 5)).op(kBlr);
         Code(m, kColliUnregister).op(kBlr);
         Code(m, kHolderFadeIn).op(kBlr);
+        // The two list-node pools (made at boot in the game): the singletons hold a block pointer; their constructors
+        // (pool r3) take one block from malloc - for the far pools, from the far arena.
+        for (const auto& [singleton, ctor] : {std::pair{0x80571D30u, 0x80050AD4u}, std::pair{0x80571D9Cu, 0x80027284u}}) {
+            m.write32(singleton, kGameHeap + 0x100000u);
+            Code(m, ctor)
+                .op(stwu(1, -16, 1)).op(kMflrR0).op(stw(0, 20, 1)).op(stw(31, 12, 1)).op(mr(31, 3))
+                .op(addi(3, 0, 0x40)).bl(kMalloc).op(stw(3, 0, 31))
+                .op(lwz(31, 12, 1)).op(lwz(0, 20, 1)).op(kMtlrR0).op(addi(1, 1, 16)).op(kBlr);
+        }
         // The factory create (slot r3): object = malloc(0x60); Gadget::Gadget(object, parent, slot); collider; flag 0x200.
         Code(m, kCreate)
             .op(stwu(1, -32, 1)).op(kMflrR0).op(stw(0, 36, 1)).op(stw(31, 28, 1)).op(stw(30, 24, 1))

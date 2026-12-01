@@ -74,6 +74,8 @@ struct Stats {
     // What the inert rules held back, and what a far life's code reached that it should not (expected 0).
     u64 colliders_held = 0;       // CharaColli registrations not made
     u64 orphan_tasks = 0;         // tasks made under a live parent, made parentless
+    u64 uv_registrations_held = 0;  // UV-animation registrations not made
+    u64 far_frames_synced = 0;    // far models' frames synced inside the far life (never on the game's sync)
     u64 far_effects = 0;
     u64 far_random_draws = 0;
     u64 random_restored = 0;      // far-life runs after which the random generator was put back

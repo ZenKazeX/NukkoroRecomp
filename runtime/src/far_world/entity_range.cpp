@@ -55,6 +55,13 @@ constexpr u32 kFree = 0x803A3DA4u;            // MSL free(p) (operator delete 0x
 constexpr u32 kColliRegister = 0x800C4F74u;   // (world, shared_ptr<collider>*): push_front into the group's list
 constexpr u32 kColliUnregister = 0x800C4AC4u; // (world, collider): erase it, expired entries and its contacts
 // Counted inside a far life (nothing of the far classes is expected to reach them).
+// The UV-animation registry (0x8010A840 -> the map at 0x80580B08, keyed by animation, with a use count): the model
+// holder registers its model's animations when it instances the model (0x80162EB4 -> 0x801EB970) and releases them
+// with the model (0x80162BE8 -> 0x801EB860). A first registration inserts a map node; a far life's must not, or the
+// original's own registration later finds the node and allocates none (ACTIVATION.md "Shared registries").
+constexpr u32 kRwFrameSyncHierarchy = 0x8048C258u;  // (root frame): sync its LTMs and objects, clear its dirty bits
+constexpr u32 kUvAnimRegister = 0x801EB970u;
+constexpr u32 kUvAnimRelease = 0x801EB860u;
 constexpr u32 kEffectBaseCtor = 0x80426F8Cu;  // every effect's base constructor
 constexpr u32 kRandomWrappers[] = {0x8040FAE0u, 0x8040FCD0u, 0x8040FD48u, 0x8040FEE0u};
 
@@ -63,11 +70,27 @@ constexpr u32 kRandomWrappers[] = {0x8040FAE0u, 0x8040FCD0u, 0x8040FD48u, 0x8040
 constexpr u32 kTrySpawnCreateLink = 0x800CA950u;  // liveness-roots: value-only
 constexpr u32 kSchedulerDtorLink = 0x8004ED5Cu;  // liveness-roots: value-only
 constexpr u32 kMallocLink = 0x803A3E18u;  // liveness-roots: value-only
+constexpr u32 kRwSyncDirtyLink = 0x8048C3D0u;  // liveness-roots: value-only
 
 // ---- data ---------------------------------------------------------------------------------------------------------
+// The game's fixed-block pools of list nodes (16-byte singletons {blocks, free head, capacity, used}, made at boot by
+// their getters): std::list nodes of every list whose allocator is a pool come from them, and so do a far life's
+// (its holder's model and collider lists). A far life gets pools of its own, built in the far arena by the pool's own
+// constructor; around every far-life run each singleton holds the far pool's state (ACTIVATION.md "Pools").
+struct PoolRow {
+    u32 singleton;
+    u32 ctor;      // (pool, capacity): the pool constructor its getter calls
+    u32 capacity;  // the far pool's blocks (the game's: 0x200 / 0x80); past them the pool's own fallback, operator new
+};
+constexpr PoolRow kPools[] = {
+    {0x80571D30u, 0x80050AD4u, 0x800u},  // 0x18-byte nodes (getter 0x8005AA44)
+    {0x80571D9Cu, 0x80027284u, 0x400u},  // 0x24-byte nodes (getter 0x800264A8)
+};
 constexpr u32 kFrameCounter = 0x8057E7F0u;
 constexpr u32 kRandomGenerator = 0x805E1894u;  // MT19937: 624 state words, the index, (2504 bytes)
 constexpr u32 kRandomGeneratorBytes = 2504u;
+constexpr u32 kRwEngineInstance = 0x805F265Cu;  // r13 + 0x615C: RenderWare's engine instance
+constexpr u32 kRwDirtyFrames = 0xBCu, kRwFrameDirtyLink = 8u;
 constexpr u32 kTaskCount = 0x805EF278u;        // Task::Task ++ / Task::~Task -- (no other reader or writer)
 constexpr u32 kGuestBase = 0x80000000u;
 
@@ -221,7 +244,17 @@ public:
         if (out_ == nullptr) return;
         const u32 f = c.mem_read32(kFrameCounter);
         if (full_) {
-            std::fprintf(out_, "%u %c %u %08X\n", f, kind, size, pointer);
+            // The caller chain: LR, then the saved LRs of the next three frames.
+            u32 chain[4] = {c.lr, 0u, 0u, 0u};
+            u32 sp = c.gpr[1];
+            for (int k = 1; k < 4 && guest_pointer(sp); ++k) {
+                const u32 next = c.mem_read32(sp);
+                if (next <= sp || !guest_pointer(next)) break;
+                chain[k] = c.mem_read32(next + 4u);
+                sp = next;
+            }
+            std::fprintf(out_, "%u %c %u %08X %08X,%08X,%08X,%08X\n", f, kind, size, pointer, chain[0], chain[1],
+                         chain[2], chain[3]);
             return;
         }
         if (f != frame_ && count_ != 0u) flush();
@@ -527,6 +560,14 @@ public:
         }, "far world: CharaColli registration (none for a far life)");
         hook(kColliUnregister, [](Cpu& c) { return far_life_hook::in_arena(c.gpr[4]); },
              "far world: CharaColli removal (a far life's collider was never registered)");
+        hook(kUvAnimRegister, [](Cpu& c) {
+            if (!far_life_hook::active) return false;
+            ++g_stats.uv_registrations_held;
+            c.gpr[3] = 0u;
+            return true;
+        }, "far world: UV-animation registration (none for a far life)");
+        hook(kUvAnimRelease, [](Cpu&) { return far_life_hook::active; },
+             "far world: UV-animation release (a far life registered none)");
         // Counted only: nothing of the far classes is expected to reach them inside a far life.
         hook(kEffectBaseCtor, [](Cpu&) {
             if (far_life_hook::active) ++g_stats.far_effects;
@@ -559,9 +600,11 @@ public:
                      static_cast<unsigned long long>(g_stats.far_leaves),
                      static_cast<unsigned long long>(g_stats.reset_ends), static_cast<unsigned long long>(g_stats.refused));
         std::fprintf(stderr,
-                     "far world inert: colliders not registered %llu, tasks unparented %llu; inside far lives: effects %llu, "
+                     "far world inert: colliders not registered %llu, UV registrations %llu, frames synced %llu, tasks unparented %llu; inside far lives: effects %llu, "
                      "random draws %llu (generator restored %llu), task count restored %llu\n",
                      static_cast<unsigned long long>(g_stats.colliders_held),
+                     static_cast<unsigned long long>(g_stats.uv_registrations_held),
+                     static_cast<unsigned long long>(g_stats.far_frames_synced),
                      static_cast<unsigned long long>(g_stats.orphan_tasks),
                      static_cast<unsigned long long>(g_stats.far_effects),
                      static_cast<unsigned long long>(g_stats.far_random_draws),
@@ -678,9 +721,21 @@ private:
         c.mem_write32(top, 0u);
         c.gpr[1] = top;
         c.set_msr(saved.msr & ~0x8000u);  // MSR[EE] off: no interrupt is taken inside a far life
+        std::array<std::array<u32, 4>, std::size(kPools)> game_pools{};
+        for (std::size_t k = 0; k < std::size(kPools); ++k)
+            for (u32 w = 0; w < 4u; ++w) {
+                game_pools[k][w] = c.mem_read32(kPools[k].singleton + 4u * w);
+                c.mem_write32(kPools[k].singleton + 4u * w, c.mem_read32(far_pools_[k] + 4u * w));
+            }
         far_life_hook::active = true;
-        const bool ran = guest_call(c, target, link, args, result);
+        bool ran = guest_call(c, target, link, args, result);
+        if (ran) ran = sync_far_frames(c);
         far_life_hook::active = false;
+        for (std::size_t k = 0; k < std::size(kPools); ++k)
+            for (u32 w = 0; w < 4u; ++w) {
+                c.mem_write32(far_pools_[k] + 4u * w, c.mem_read32(kPools[k].singleton + 4u * w));
+                c.mem_write32(kPools[k].singleton + 4u * w, game_pools[k][w]);
+            }
         std::array<u8, kRandomGeneratorBytes> after;
         c.guest_memory().read_block(kRandomGenerator, after.data(), after.size());
         if (after != random) {
@@ -696,7 +751,67 @@ private:
         return ran;
     }
 
+    // RenderWare's dirty-frame list (the engine instance [r13+0x615C] + 0xBC: {next, prev}, a frame's link at +8): a
+    // far life's constructor places its model (RwFrameTransform), which puts the model's root frame on the list. The
+    // game syncs the list once a frame (0x8048C3A4) and the sync of an atomic in a world ties it to the world's
+    // sectors (0x804620B4 -> 0x80461EC4, ties from RenderWare's free lists): done there, the far life's ties would come
+    // from the game's heap, outside the far life. So the far frames are synced here, inside the far life, by the
+    // game's own per-hierarchy sync 0x8048C258, and taken off the list; the original frames stay on it as they were.
+    bool sync_far_frames(Cpu& c) {
+        const u32 instance = c.mem_read32(kRwEngineInstance);
+        if (!guest_pointer(instance)) return true;
+        const u32 head = instance + kRwDirtyFrames;
+        u32 link = c.mem_read32(head);
+        for (u32 steps = 0; link != head && guest_pointer(link & ~3u) && steps < 100000u; ++steps) {
+            const u32 next = c.mem_read32(link);
+            const u32 frame = link - kRwFrameDirtyLink;
+            if (far_life_hook::in_arena(frame)) {
+                u32 ignored = 0;
+                if (!guest_call(c, kRwFrameSyncHierarchy, kRwSyncDirtyLink, {frame}, ignored)) return false;
+                const u32 prev = c.mem_read32(link + 4u);
+                c.mem_write32(prev, next);
+                c.mem_write32(next + 4u, prev);
+                c.mem_write32(link, link);
+                c.mem_write32(link + 4u, link);
+                ++g_stats.far_frames_synced;
+            }
+            link = next;
+        }
+        return true;
+    }
+
+    // The far pools, once (in the far arena, by the pools' own constructors, with the game's pools in place: the
+    // constructors touch no pool). False while a game pool is not made yet: no far life before it is.
+    bool far_pools_ready(Cpu& c) {
+        if (far_pools_built_) return true;
+        for (const PoolRow& p : kPools)
+            if (c.mem_read32(p.singleton) == 0u) return false;
+        for (std::size_t k = 0; k < std::size(kPools); ++k) {
+            far_pools_[k] = arena().alloc(16u);
+            for (u32 w = 0; w < 4u; ++w) c.mem_write32(far_pools_[k] + 4u * w, 0u);
+            CpuState saved;
+            saved.save(c);
+            c.gpr[1] = arena().stack_top();
+            c.mem_write32(c.gpr[1], 0u);
+            c.set_msr(saved.msr & ~0x8000u);
+            far_life_hook::active = true;
+            u32 ignored = 0;
+            const bool ran = guest_call(c, kPools[k].ctor, kTrySpawnCreateLink, {far_pools_[k], kPools[k].capacity}, ignored);
+            far_life_hook::active = false;
+            saved.restore(c);
+            if (!ran || !far_life_hook::in_arena(c.mem_read32(far_pools_[k]))) {
+                std::fprintf(stderr, "far world: the far pool for 0x%08X could not be made; far lives are off\n",
+                             kPools[k].singleton);
+                disabled_ = true;
+                return false;
+            }
+        }
+        far_pools_built_ = true;
+        return true;
+    }
+
     void begin_life(Cpu& c, u32 index, u32 slot) {
+        if (!far_pools_ready(c)) return;
         Life& l = lives_[index];
         const u32 factory = factory_of(c, slot);
         if (!guest_pointer(factory)) return;
@@ -807,6 +922,8 @@ private:
     bool teardown_ = false;
     bool in_release_ = false;
     bool disabled_ = false;        // a hook clash: no far life is ever begun
+    bool far_pools_built_ = false;
+    std::array<u32, std::size(kPools)> far_pools_{};
     bool hooks_checked_ = false;
     std::vector<u32> hooks_;
     std::vector<u32> orphans_;
