@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "assets/geometry_import.h"
+#include "assets/independent_land.h"
 #include "assets/light_slots.h"
 #include "gekko/cpu.h"
 #include "gekko/far_life_hook.h"
@@ -1776,12 +1777,66 @@ void RwDriver::particle_batch(Cpu& c, u32 atomic, const render::Material& materi
     stats_.particles += count;
 }
 
+// What every sector mesh gets before upload, whatever its source format: the corridor lights onto their slots and
+// the optional .obj dump.
+void RwDriver::finish_sector_mesh(Cpu& c, u32 sector, u32 mesh_header, u32 mesh_count, assets::MeshData& mesh) {
+    // The corridor lights onto their painted slots (assets/light_slots.h, a deliberate deviation): the submeshes whose
+    // texture is a frame of the blinking-light pattern (*_zn055.N - the pattern swaps the frames, so any of them).
+    {
+        std::vector<bool> glow(mesh.submeshes.size(), false);
+        bool any = false;
+        for (std::size_t s = 0; s < mesh.submeshes.size(); ++s) {
+            const u32 j = mesh.submeshes[s].material;
+            const u32 material =
+                j < mesh_count ? c.mem_read32(mesh_header + layout::kMeshFirst + j * layout::kMeshStride + layout::kMeshMaterial)
+                               : 0u;
+            const u32 texture = material != 0u ? c.mem_read32(material + layout::kMaterialTexture) : 0u;
+            if (texture == 0u)
+                continue;
+            char name[33]{};
+            for (u32 i = 0; i < 32u; ++i) {
+                name[i] = static_cast<char>(c.mem_read8(texture + 0x10u + i));
+                if (name[i] == '\0')
+                    break;
+            }
+            glow[s] = std::strstr(name, "_zn055.") != nullptr;
+            any = any || glow[s];
+        }
+        if (any) {
+            const assets::LightSlotResult fixed = assets::fix_light_slots(mesh, glow);
+            stats_.light_slot_vertices_moved += fixed.moved_vertices;
+            stats_.light_slots_added += fixed.added_lights;
+        }
+    }
+    // Diagnostics: SHADOW_R2_DUMP_SECTORS=<dir> writes each sector's imported mesh as <dir>/<sector>.obj (one group
+    // per material mesh), to measure how the level's surfaces lie on each other.
+    if (const char* dump = std::getenv("SHADOW_R2_DUMP_SECTORS"); dump != nullptr && dump[0] != '\0') {
+        const std::string path = std::string(dump) + "/" + std::to_string(sector) + ".obj";
+        if (std::FILE* f = std::fopen(path.c_str(), "w")) {
+            const std::vector<float>& p = mesh.positions;
+            for (std::size_t i = 0; i + 2 < p.size(); i += 3)
+                std::fprintf(f, "v %.9g %.9g %.9g\n", p[i], p[i + 1], p[i + 2]);
+            const std::vector<float>& uv = mesh.uv0;
+            for (std::size_t i = 0; i + 1 < uv.size(); i += 2)
+                std::fprintf(f, "vt %.9g %.9g\n", uv[i], uv[i + 1]);
+            for (const auto& s : mesh.submeshes) {
+                std::fprintf(f, "g mesh%u\n", s.material);
+                for (std::uint32_t k = s.first_index; k + 2 < s.first_index + s.index_count; k += 3)
+                    std::fprintf(f, "f %u %u %u\n", mesh.indices[k] + 1, mesh.indices[k + 1] + 1,
+                                 mesh.indices[k + 2] + 1);
+            }
+            std::fclose(f);
+        }
+    }
+}
+
 // The sector's native mesh: built from the prepared data the translated reader put in its RG1 block, at the first
-// draw; the handle replaces the block header's flags word (read only by the lowered render callback).
-render::MeshHandle RwDriver::sector_mesh(Cpu& c, u32 sector) {
+// draw; the handle replaces the block header's flags word (read only by the lowered render callback). A sector without
+// a resource entry is a plain-format (RP2) sector: plain_sector_mesh.
+render::MeshHandle RwDriver::sector_mesh(Cpu& c, u32 world, u32 sector) {
     const u32 entry = c.mem_read32(sector + layout::kSectorRepEntry);
     if (entry == 0u)
-        return {};
+        return plain_sector_mesh(c, world, sector);
     const u32 header = entry + layout::kResEntryHeader;
     const u32 word = header + layout::kPreparedFlags;
     const u32 value = c.mem_read32(word);
@@ -1839,54 +1894,7 @@ render::MeshHandle RwDriver::sector_mesh(Cpu& c, u32 sector) {
         ++stats_.sector_import_failures;
         return {};
     }
-    // The corridor lights onto their painted slots (assets/light_slots.h, a deliberate deviation): the submeshes whose
-    // texture is a frame of the blinking-light pattern (*_zn055.N - the pattern swaps the frames, so any of them).
-    {
-        std::vector<bool> glow(imported.mesh.submeshes.size(), false);
-        bool any = false;
-        for (std::size_t s = 0; s < imported.mesh.submeshes.size(); ++s) {
-            const u32 j = imported.mesh.submeshes[s].material;
-            const u32 material =
-                j < mesh_count ? c.mem_read32(mesh_header + layout::kMeshFirst + j * layout::kMeshStride + layout::kMeshMaterial)
-                               : 0u;
-            const u32 texture = material != 0u ? c.mem_read32(material + layout::kMaterialTexture) : 0u;
-            if (texture == 0u)
-                continue;
-            char name[33]{};
-            for (u32 i = 0; i < 32u; ++i) {
-                name[i] = static_cast<char>(c.mem_read8(texture + 0x10u + i));
-                if (name[i] == '\0')
-                    break;
-            }
-            glow[s] = std::strstr(name, "_zn055.") != nullptr;
-            any = any || glow[s];
-        }
-        if (any) {
-            const assets::LightSlotResult fixed = assets::fix_light_slots(imported.mesh, glow);
-            stats_.light_slot_vertices_moved += fixed.moved_vertices;
-            stats_.light_slots_added += fixed.added_lights;
-        }
-    }
-    // Diagnostics: SHADOW_R2_DUMP_SECTORS=<dir> writes each sector's imported mesh as <dir>/<sector>.obj (one group
-    // per material mesh), to measure how the level's surfaces lie on each other.
-    if (const char* dump = std::getenv("SHADOW_R2_DUMP_SECTORS"); dump != nullptr && dump[0] != '\0') {
-        const std::string path = std::string(dump) + "/" + std::to_string(sector) + ".obj";
-        if (std::FILE* f = std::fopen(path.c_str(), "w")) {
-            const std::vector<float>& p = imported.mesh.positions;
-            for (std::size_t i = 0; i + 2 < p.size(); i += 3)
-                std::fprintf(f, "v %.9g %.9g %.9g\n", p[i], p[i + 1], p[i + 2]);
-            const std::vector<float>& uv = imported.mesh.uv0;
-            for (std::size_t i = 0; i + 1 < uv.size(); i += 2)
-                std::fprintf(f, "vt %.9g %.9g\n", uv[i], uv[i + 1]);
-            for (const auto& s : imported.mesh.submeshes) {
-                std::fprintf(f, "g mesh%u\n", s.material);
-                for (std::uint32_t k = s.first_index; k + 2 < s.first_index + s.index_count; k += 3)
-                    std::fprintf(f, "f %u %u %u\n", imported.mesh.indices[k] + 1, imported.mesh.indices[k + 1] + 1,
-                                 imported.mesh.indices[k + 2] + 1);
-            }
-            std::fclose(f);
-        }
-    }
+    finish_sector_mesh(c, sector, mesh_header, mesh_count, imported.mesh);
     const render::MeshHandle handle =
         renderer_.request_mesh(render::Scope::Session, std::move(imported.mesh), &error);
     if (!handle) {
@@ -1897,6 +1905,171 @@ render::MeshHandle RwDriver::sector_mesh(Cpu& c, u32 sector) {
     meshes_.push_back(Owned{handle.value, word});
     ++stats_.sector_meshes_built;
     return handle;
+}
+
+namespace {
+
+// Guest memory as read_independent_sector reads it (assets/independent_land.h).
+struct PlainReader {
+    Cpu& c;
+    u32 r16(u32 a) { return c.mem_read16(a); }
+    u32 r32(u32 a) { return c.mem_read32(a); }
+    assets::ByteView view(u32 address, std::size_t bytes) {
+        if (bytes == 0u)
+            return assets::ByteView{};
+        const u8* p = c.guest_memory().peek(GcAddr(address), static_cast<u32>(bytes));
+        return p != nullptr ? assets::ByteView{p, bytes} : assets::ByteView{};
+    }
+};
+
+}  // namespace
+
+// The words a plain sector's mesh is built from and keyed by: the world's flags and UV-set count, the sector's array
+// pointers and vertex count, its mesh header (pointer, serial, count) and first mesh list. A destroyed world's memory
+// that keeps every one of them can only hold the same member again: the disc's plain worlds (plain_land_census: the
+// three of stg0403 block 68) differ in their counts.
+RwDriver::PlainKey RwDriver::plain_key(Cpu& c, u32 world, u32 sector) const {
+    namespace L = assets::independent_layout;
+    PlainKey key;
+    key.world = world;
+    key.flags = world != 0u ? c.mem_read32(world + L::kWorldFlags) : 0u;
+    key.uv_sets = (key.flags & (L::kFlagTextured | L::kFlagTextured2)) != 0u ? c.mem_read32(world + L::kWorldUvSets) : 0u;
+    key.vertex_count = c.mem_read16(sector + L::kSectorVertexCount);
+    key.positions = c.mem_read32(sector + L::kSectorPositions);
+    key.prelit = (key.flags & L::kFlagPrelit) != 0u ? c.mem_read32(sector + L::kSectorPrelit) : 0u;
+    key.uv0 = key.uv_sets >= 1u ? c.mem_read32(sector + L::kSectorUvSets) : 0u;
+    key.uv1 = key.uv_sets >= 2u ? c.mem_read32(sector + L::kSectorUvSets + 4u) : 0u;
+    key.mesh_header = c.mem_read32(sector + L::kSectorMesh);
+    if (key.mesh_header != 0u) {
+        key.serial = c.mem_read16(key.mesh_header + L::kMeshHeaderSerial);
+        key.mesh_count = c.mem_read16(key.mesh_header + L::kMeshHeaderCount);
+        if (key.mesh_count != 0u) {
+            key.first_indices = c.mem_read32(key.mesh_header + L::kMeshFirst + L::kMeshIndices);
+            key.first_count = c.mem_read32(key.mesh_header + L::kMeshFirst + L::kMeshIndexCount);
+        }
+    }
+    return key;
+}
+
+// A plain-format (RP2) sector: no prepared data on the disc, so no resource entry until the original's instancer
+// 0x8046E518 builds one at the sector's first draw (assets/independent_land.h). The native mesh is made from the
+// sector's own arrays once per sector lifetime and drawn like a prepared sector's (pipeline_sector's per-mesh loop).
+render::MeshHandle RwDriver::plain_sector_mesh(Cpu& c, u32 world, u32 sector) {
+    const PlainKey key = plain_key(c, world, sector);
+    bool rebuilt = false;
+    for (std::size_t i = 0; i < plain_meshes_.size(); ++i) {
+        PlainMesh& p = plain_meshes_[i];
+        if (p.sector != sector)
+            continue;
+        if (p.key == key)
+            return render::MeshHandle{p.handle};
+        renderer_.release(render::MeshHandle{p.handle}, stats_.frames);  // the sector changed: build it again
+        ++stats_.plain_meshes_released;
+        plain_meshes_.erase(plain_meshes_.begin() + static_cast<std::ptrdiff_t>(i));
+        rebuilt = true;
+        break;
+    }
+    PlainReader reader{c};
+    assets::IndependentSector arrays;
+    assets::WorldSector imported;
+    std::string error;
+    if (!assets::read_independent_sector(reader, world, sector, &arrays, &error) ||
+        !assets::build_independent_sector(arrays, &imported, &error)) {
+        ++stats_.plain_failures;
+        return {};
+    }
+    finish_sector_mesh(c, sector, key.mesh_header, key.mesh_count, imported.mesh);
+    const render::MeshHandle handle = renderer_.request_mesh(render::Scope::Session, std::move(imported.mesh), &error);
+    if (!handle) {
+        ++stats_.plain_failures;
+        return {};
+    }
+    plain_meshes_.push_back(PlainMesh{sector, handle.value, key});
+    ++stats_.plain_meshes_built;
+    if (rebuilt)
+        ++stats_.plain_meshes_rebuilt;
+    return handle;
+}
+
+// Once per frame (reconcile): a plain mesh whose sector no longer holds the words it was built from lost its owner
+// (the world was destroyed and the memory may hold something else): released.
+void RwDriver::reconcile_plain_meshes(Cpu& c) {
+    std::size_t kept = 0;
+    for (PlainMesh& p : plain_meshes_) {
+        if (plain_key(c, p.key.world, p.sector) == p.key) {
+            plain_meshes_[kept++] = p;
+            continue;
+        }
+        renderer_.release(render::MeshHandle{p.handle}, stats_.frames);
+        ++stats_.plain_meshes_released;
+    }
+    plain_meshes_.resize(kept);
+}
+
+void RwDriver::release_plain_meshes() {
+    for (const PlainMesh& p : plain_meshes_) {
+        renderer_.release(render::MeshHandle{p.handle}, stats_.frames);
+        ++stats_.plain_meshes_released;
+    }
+    plain_meshes_.clear();
+}
+
+namespace {
+
+// The land manager (static 0x80572560; src/landstream/layout.h, RE 03 4.2): 32 slots of 0xC0 bytes, +4 + 0xC k the
+// layer record of layer k (+0 RpWorld*), +0xBC the block id; the layer table 0x8051E328 (0x18 per layer, +0 the tag
+// string). Read only, to name a sector the driver cannot draw.
+constexpr u32 kLandManager = 0x80572560u, kLandSlots = 32u, kLandSlotStride = 0xC0u, kLandSlotState = 0x00u;
+constexpr u32 kLandSlotLayers = 0x04u, kLandLayerStride = 0x0Cu, kLandLayers = 15u, kLandSlotBlock = 0xBCu;
+constexpr u32 kLandLayerTable = 0x8051E328u, kLandLayerTableStride = 0x18u;
+
+std::string guest_string(Cpu& c, u32 address, u32 limit) {
+    std::string out;
+    for (u32 i = 0; address != 0u && i < limit; ++i) {
+        const char ch = static_cast<char>(c.mem_read8(address + i));
+        if (ch == '\0')
+            break;
+        out.push_back(ch);
+    }
+    return out;
+}
+
+}  // namespace
+
+void RwDriver::note_undrawn_sector(Cpu& c, u32 world, u32 sector, const char* why) {
+    if (undrawn_sectors_.size() >= 32u || !undrawn_seen_.insert(sector).second)
+        return;
+    std::string name;
+    for (u32 s = 0; s < kLandSlots && name.empty(); ++s) {
+        const u32 slot = kLandManager + s * kLandSlotStride;
+        if (c.mem_read32(slot + kLandSlotState) == 0u)
+            continue;
+        for (u32 k = 0; k < kLandLayers; ++k) {
+            if (c.mem_read32(slot + kLandSlotLayers + k * kLandLayerStride) != world)
+                continue;
+            char text[96];
+            std::snprintf(text, sizeof(text), "land block %d layer %s",
+                          static_cast<int>(c.mem_read32(slot + kLandSlotBlock)),
+                          guest_string(c, c.mem_read32(kLandLayerTable + k * kLandLayerTableStride), 16u).c_str());
+            name = text;
+            break;
+        }
+    }
+    if (name.empty())
+        name = "a world outside the land manager";
+    char text[256];
+    std::snprintf(text, sizeof(text), "%s (world %08X sector %08X, %u vertices, flags %08X): %s", name.c_str(), world,
+                  sector, static_cast<unsigned>(c.mem_read16(sector + layout::kSectorVertexCount)),
+                  world != 0u ? c.mem_read32(world + layout::kGeometryFlags) : 0u, why);
+    undrawn_sectors_.push_back(text);
+    std::fprintf(stderr, "[lifted-render] sector not drawn: %s\n", text);
+}
+
+std::string RwDriver::undrawn_sector_report() const {
+    std::string out;
+    for (const std::string& line : undrawn_sectors_)
+        out += "[lifted-render]   not drawn: " + line + "\n";
+    return out;
 }
 
 // The default and MatFX sector pipelines (0x80464FF4 with 0x80463964 / 0x804A62D0): sectors are unlit (the level
@@ -1912,13 +2085,16 @@ u32 RwDriver::pipeline_sector(Cpu& c, u32 pipeline, u32 sector) {
     builder_.set_key(0u);  // the land does not move
     if (c.mem_read16(sector + layout::kSectorVertexCount) == 0u)
         return pipeline;
-    const render::MeshHandle mesh = sector_mesh(c, sector);
-    if (!mesh) {
-        ++stats_.sectors_skipped;
-        return pipeline;
-    }
     const u32 globals = c.mem_read32(layout::kRwGlobals);
     const u32 world = c.mem_read32(globals + layout::kGlobalsCurrentWorld);
+    const render::MeshHandle mesh = sector_mesh(c, world, sector);
+    if (!mesh) {
+        ++stats_.sectors_skipped;
+        note_undrawn_sector(c, world, sector,
+                            c.mem_read32(sector + layout::kSectorRepEntry) != 0u ? "prepared data not importable"
+                                                                                 : "plain-format arrays not importable");
+        return pipeline;
+    }
     const u32 world_flags = world != 0u ? c.mem_read32(world + layout::kGeometryFlags) : 0u;
     const u32 mesh_header = c.mem_read32(sector + layout::kSectorMesh);
     const u32 mesh_count = c.mem_read16(mesh_header + layout::kMeshHeaderCount);

@@ -267,7 +267,7 @@ bool RwDriver::far_edge_sector(Cpu& c, u32 world, u32 sector, const render::Reci
         pipeline = c.mem_read32(world + kWorldPipeline);
     if (pipeline == 0u)
         pipeline = c.mem_read32(globals + c.mem_read32(kPipelineOffsetWord) + kDefaultSectorPipeline);
-    const render::MeshHandle mesh = sector_mesh(c, sector);
+    const render::MeshHandle mesh = sector_mesh(c, world, sector);
     if (!mesh) {
         ++edge_.sectors_not_drawn;
         return false;

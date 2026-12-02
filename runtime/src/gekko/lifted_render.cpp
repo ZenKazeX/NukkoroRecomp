@@ -1646,6 +1646,10 @@ std::string LiftedRender::report_text() const {
         << s.sector_import_failures << " draws without a view " << s.draws_without_view << " without a texture "
         << s.draws_without_texture << "; corridor lights onto their slots: " << s.light_slot_vertices_moved
         << " vertices moved, " << s.light_slots_added << " lights added\n";
+    out << "[lifted-render] plain-format sectors: meshes built " << s.plain_meshes_built << " rebuilt "
+        << s.plain_meshes_rebuilt << " released " << s.plain_meshes_released << " failures " << s.plain_failures
+        << "\n";
+    out << impl_->driver->undrawn_sector_report();
     out << "[lifted-render] models: draws " << s.model_draws << " built " << s.models_built << " rebuilt "
         << s.models_rebuilt << " failed " << s.model_failures << " extra passes " << s.extra_passes
         << " released " << s.geometry_releases << "; skinned draws " << s.skinned_draws << " (unsupported skins "
