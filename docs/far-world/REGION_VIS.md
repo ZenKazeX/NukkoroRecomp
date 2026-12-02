@@ -1,4 +1,4 @@
-# Far World region visibility (rules V1-V7)
+# Far World region visibility (rules V1-V8b)
 
 Piece `region-vis` of the Far World redesign after round 3 (`distance-streaming-re\REDESIGN_BRIEF.md`; record
 `distance-streaming-re\r3-01-madmatrix-live\README.md` sections 2, 6, 8). Branch `rewrite/ds-region-vis` from
@@ -327,6 +327,120 @@ Circuit, 0501 e0 / e1, 0601 e0, 0602, 0604 e1).
 **Not concealment:** w comes from fog data only, before any visibility rule, and never depends on what the cache draws.
 D1 / D2 still need V7 / V8: in the Mad Matrix interior the hub towers lie within 30,000 and still show, fogged as the
 original fogs them. Nothing else changes: no stage list, Far World stays on in every stage, no geometry is removed.
+
+## 4f. Separate spaces (V8b), added 2026-12-02
+
+User decision (2026-12-02): V8b - areas reached only through a warp-hole pair are separate spaces and are never drawn
+from each other; no stage-specific exceptions, no fog or concealment, no new pop-in, keep legitimate distant scenery.
+Record: `distance-streaming-re\r4-01-madmatrix-session\README.md` 2.2 (D2: the red tower interior, blocks 97 / 98,
+and the hub, blocks 1-88, drawn from each other by the cache) and 7.6 of the results (D3: the goal-side spiral and red
+glow = tube blocks 95 / 96 land and hub glare 90-94 seen from the interior). Code: `runtime/src/far_world/spaces.*`
+(the rule), `world_cache.*` (the Spaces job, each block's nearest own boxes), `scaffold/rw_driver/far_world.cpp` (the
+eye and the draw decision). Test: `far_world_region_tests` (unit cases, census over every stage).
+
+### 4f.1 What the original does with the boxes (VERIFIED, 03 5.1 / 04 / r4-02 E12)
+
+- BuildMask 0x8003A8D4 tests ONE point (TBlockManage +0x3C when set, else player 0) against every BDT box with
+  PointInBox 0x8003A578 (half-open); LandDispManager 0x800471BC draws resident blocks of that mask. Two blocks are ever
+  drawn together only where one point lies in a box of each: their boxes meet.
+- While the player walks (or rides), the point moves continuously, so an area is entered from the next one through the
+  masks of a chain of meeting boxes.
+- A warp hole moves the point without a chain: WarpHole::ManagerTask 0x80129A28 fades to black (state 0), moves the
+  player to the partner hole when black (state 1, 0x800B83E8), sets block manager +0x40 = 2 (rebuild around the new
+  point, state 2), waits for +0x978 == 0 and +0x40 == 0 (state 3), fades in (r4-02 screen_effect_triggers.md section 2).
+  The partner is the other enabled WARP_HOLE layout entry with the same link id (r3-03 row 6). On the disc every warp
+  link has exactly two holes (01 `range_census.tsv`: stg0200 links 12 / 20, stg0403 10 / 12 / 18, stg0404 254, stg0503
+  170 / 255, stg0601 1 / 2 / 3, stg0700 2; only in the `cmn` files).
+
+### 4f.2 Why the plain box graph is not enough, and which edges are portals
+
+With the whole-stage box (89) left out (it holds every point and joins nothing), Mad Matrix's boxes are ONE connected
+component (REGION_VIS 4a candidate (a), confirmed): the hub reaches the red tower interior through 79 / 91 / 92 (the
+entrance and puzzle rooms) and the tube 93 -> 94 -> 95 -> 96 -> 97, and block 69 has a box at each end of the warp pair
+(the warp-pad piece: box at the hub end x +-2110, z -11800..-9970, and box 103 at terminal 4, x +-200, y >= 800, z
+-19300..-18850). The warp is therefore not the only connection in the box graph: the tube is. V8b as literally stated
+would separate nothing on Mad Matrix (r4-01 2.2 said so).
+
+What the data says about the tube (VERIFIED from the disc, `far_world_region_tests` with `FAR_WORLD_V8_DIAG=stg0403`,
+which prints per BDT record the collision triangles that touch it, by block and facing): its blocks 93-96 have no
+`_COLI` member; the only collision that touches the boxes of 94, 95 and 96 is ONE triangle of block 89, a plane at
+y = -1,500 under the whole stage (x -16,500..13,500, z -24,500..20,500), active only through 89's whole-stage box; 93's
+box holds 92's room floor (34 up-facing triangles). The tube is the circuit ride: ELEC_ENTRANCE ds1 #54 (link 101)
+stands at its mouth (0, 500, -13,502), and PATH.PTP's `path701_jn` / `path702_jn` (flags 0x1) run from (0, 504,
+-13,503) through the tube to (0, 482, -17,970) in the interior (`docs/re/formats.md` 4 layout, read with
+`07-archives-formats-rw-assets\_scratch\onefmt.py`). The player is a ball on that path (Player::Shadow::Electric,
+r4-02 E14); collision never holds him there.
+
+The criterion, from the original's own use of the boxes: BuildMask uses the player's point, and the point can REST in
+a box only where collision holds him; the original's collision is the `_COLI` worlds of the blocks in the mask (03
+section 6), so a block's triangles answer only at points inside its own boxes. A box where no active collision can hold
+the point is used by the original only while something carries the point through it (a circuit ride, a fall): it is a
+passage, not a place. Collision active through a whole-stage box (Mad Matrix 89's plane) is the same at every point and
+tells no place from another, exactly as a whole-stage box separates nothing in the box graph; it does not count. So:
+- **Walkable box:** a `_COLI` triangle of some block touches the part of the box that also lies in one of that
+  block's own region boxes (closed bounds, exact triangle-box test).
+- **Real opening:** an edge between two walkable boxes: the player can stand on both sides
+  and walk across, and the original shows the two blocks together there.
+- **Portal:** a chain through FREE boxes (no collision): the original's point crosses it only on a transport. It joins
+  spaces the way a warp does.
+- **Space:** a connected component of the walkable boxes (box graph without free and whole-stage boxes).
+- **Separated spaces:** a warp pair whose two holes lie in walkable boxes of different spaces. A pair whose holes lie
+  in one space (a shortcut inside an area) separates nothing; a stage without warps is never touched.
+- A free box that meets walkable boxes of only one of two separated spaces is that space's (the passage's mouth); one
+  that meets both (or neither) is the portal itself and belongs to no space.
+
+No number in this was taken from Mad Matrix: there is no width, distance or count threshold. The same data decides every
+stage (4f.5).
+
+Mad Matrix with it (VERIFIED, test output): 139 boxes, 132 walkable in 2 spaces, 6 free (60: the corridor start, where
+the entry circuit `path501-503` runs; one box each of 20 and 69 that no collision of their own reaches; 94, 95, 96: the
+tube); link 10 (#312 hub / #324 interior) separates the two. Block codes: side a (the hub's hole) = 1-35, 54-73, 75-78,
+80-87, 90-94 (the hub, the corridors, the side sections, the entrance and puzzle rooms, the tube's hub-side mouth 94, and
+69, whose 66 triangles all stand at #312); side b = 96 (the tube's interior-side mouth), 97, 98; the portal 95 and the
+whole-stage 89 are on no side (74 has no archive, 79 / 88 have no display layer). Links 12 and 18 (the side sections'
+warps) lie in one space: the sections are joined to the hub by walkable boxes at the hub's edge and separate nothing.
+
+### 4f.3 The rule (host draw only)
+
+- **Eye:** the mask point (the point BuildMask tested: the landstream owner's hook, else +0x3C, else player 0 - V7's
+  point), never the camera. For each separating pair the eye is on side a when a box holding the point is on side a and
+  none on side b (and the reverse); a point only in portal boxes is on no side.
+- **A block's space:** each triangle's nearest own BDT box (closed boxes; ties keep every nearest box) is recorded at
+  load (`LayerGeometry::own_used`, the non-backdrop layers), and the block belongs to a side when every recorded box is
+  on that side. Block 69 has boxes in both spaces but all its 66 triangles stand at the hub's hole: it is the hub's.
+- **Draw:** a cached block outside the current mask whose space is the side opposite the eye's is not drawn (every
+  layer). Blocks of the current mask, blocks of no side (the portal 95, blocks with whole-stage boxes, stages without a
+  separating pair) and every rule before it (backdrops V4, V1, V3, V5, V6, V7) are unchanged; V8b only withholds.
+- **When:** the space map is computed by a worker job at the stage's inventory (the four layout files; only when a link
+  has two holes, every block's `_COLI`); the draw path waits for it at the stage's first pass, as for the void zones, so
+  it never depends on how fast the workers were. Per pass: one point test over the coded boxes; per block layer one AND.
+- **Switch:** `SHADOW_FAR_WORLD_V8=0` turns it off (and the job); `SHADOW_FAR_WORLD_REGION=0` turns every region rule
+  off; `=show` draws what V8b withholds in magenta. The far-world line reports `V8 on|off`; the space map is logged as
+  `[far-world] V8 <stage>: ...`; the report line counts the withheld block-layer draws.
+
+### 4f.4 The eye at the warp, in the tube, and when camera and player are in different spaces
+
+- **At the warp (#312 <-> #324):** the hole fades to black first; the player is moved only when the screen is fully
+  black; the eye follows the point (with the owner's hook at the next mask build, otherwise at the next pass), so the
+  space switch happens while the screen is black; the guest then waits for its blocks and fades in. The host shows the
+  new space's land from the first visible frame and never the old one: no pop-in beyond the original's.
+- **In the tube (ride from the hub, z falling):** down to z -15,700 the point is in boxes of the hub's side (93, 94 -
+  the hub's mouth - and above z -15,000 also 54, the hub's sky-glow box), so the interior is withheld; between -15,700
+  and -15,710 it is in the portal 95 alone (no side: both drawn); from -15,710 on it is in 96, the interior's mouth, and
+  the hub is withheld. The interior therefore appears at z -15,710, before the original's own mask first holds 97 (z
+  -16,510, where 95's and 97's boxes overlap): earlier than the original, never later; the hub disappears behind the
+  rider at the same point. Both happen inside the tube, 800 units before the original's own switch.
+- **Camera and player in different spaces:** the eye is the player's point, as BuildMask's is: if the camera stands in
+  a portal or in the other space (a camera lagging at the tube's exit, a cutscene camera), the host shows the player's
+  space and withholds the other one, exactly as the original draws the player's mask from any camera. In 2P both
+  viewports use player 0's point, as the original does.
+
+### 4f.5 Census over every stage (far_world_region_tests; numbers in REGION_VIS_RESULTS.md section 10)
+
+Stages with warp holes: stg0200, 0403, 0404, 0503, 0601, 0700. Separating pairs: Mad Matrix (link 10) and Black Comet
+(links 1, 2, 3: its three areas are separate even in the plain box graph and joined only by warps). Every other warp
+pair lies in one space. Westopolis, Final Haunt, Cosmic Fall, Glyphic Canyon and Sky Troops have no warp hole: V8b
+withholds nothing there (checked at every layout point).
 
 ## 5. The eye when camera and player are in different regions
 

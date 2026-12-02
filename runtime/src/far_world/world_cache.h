@@ -43,6 +43,7 @@
 #include "far_world/memory_budget.h"
 #include "far_world/patterns.h"
 #include "far_world/region_vis.h"
+#include "far_world/spaces.h"
 #include "far_world/types.h"
 #include "far_world/void_zones.h"
 #include "far_world/world_collision.h"
@@ -64,6 +65,7 @@ struct Options {
     std::size_t geometry_budget = std::size_t{512} << 20;  // bytes of block meshes the renderer may hold; 0 unbounded
     unsigned workers = 2;          // host loader threads
     unsigned max_in_flight = 4;    // geometry loads queued or running at once
+    bool spaces = true;            // V8b: compute the stage's space map (spaces.h; SHADOW_FAR_WORLD_V8=0 turns it off)
 };
 
 struct Sources {
@@ -140,6 +142,8 @@ struct LayerGeometry {
     std::vector<NearGroup> near_groups;      // the clusters by bucket and coarse cell (region_vis.h near_withheld)
     std::vector<std::uint16_t> near_order;
     std::uint32_t near_triangles = 0;        // triangles in a cluster (d_own >= kOwnDistanceMin)
+    // V8b (spaces.h): bit i = own BDT box i of the block is the nearest own box of some triangle (bit 63: past 62).
+    std::uint64_t own_used = 0;
     // FW-T1 (patterns.h): each world material's texture name in material order ("" without a texture), the input of
     // 0x8004FC8C's matching.
     std::vector<std::string> world_textures;
@@ -268,6 +272,11 @@ struct BlockInfo {
     bool light_only = false;         // every layer is glare (region_vis.h V6: the light of its own region)
     bool has_scene_bounds = false;
     Box scene_bounds;
+    // Region rule V8b (spaces.h "separate spaces"): which own boxes its non-backdrop geometry lies nearest to (from its
+    // load), and the space code the draw computed from them once the stage's space map was ready.
+    std::uint64_t own_used = 0;
+    std::uint32_t space_code = 0;
+    bool space_coded = false;
     std::array<ResidentLayer, kLayerCount> layers;
 };
 
@@ -289,6 +298,7 @@ struct Telemetry {
     std::uint64_t near_triangles = 0;          // resident triangles in a V7 cluster
     std::uint64_t near_split_layers_total = 0; // plain submesh draws replaced by their pieces (a cluster near the point)
     std::uint64_t near_hidden_total = 0;       // submesh draws withheld as nearer than the original (V7)
+    std::uint64_t space_hidden_total = 0;      // block-layer draws withheld as another space (V8b)
     std::uint64_t forced_out_frame = 0, forced_out_total = 0;        // block draws withheld by a BlockChange force-out
     bool collision_ready = false;
     std::size_t collision_triangles = 0;
@@ -323,7 +333,7 @@ public:
     void note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept;
     void note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated = 0,
                            std::uint64_t placeless = 0, std::uint64_t near_split = 0,
-                           std::uint64_t near_hidden = 0) noexcept;
+                           std::uint64_t near_hidden = 0, std::uint64_t space_hidden = 0) noexcept;
     // A texture of the stage's dictionary as the cache resolved it (looked up without regard to case, like the cache's
     // material resolution). False: not in the dictionary (or not uploaded).
     bool find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const;
@@ -334,6 +344,11 @@ public:
     // stage's inventory. `stage` must be the cache's stage (else false). While the job runs the game thread waits for
     // it (as publish_collision does): the flags never depend on how fast the workers were. False without a job.
     bool void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags);
+    // V8b (spaces.h): the stage's space map, computed by a worker job at the stage's inventory (the layout files' warp
+    // holes; only when a link has two holes, every block's _COLI). The game thread waits for the job here, as for the
+    // void zones: the map never depends on how fast the workers were. Null without a job (Options::spaces off) or for
+    // another stage.
+    const SpaceMap* spaces(const std::string& stage);
     // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
     const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }
@@ -343,7 +358,7 @@ public:
     std::string summary() const;
 
 private:
-    enum class JobKind : std::uint8_t { Textures, Collision, Geometry, Void };
+    enum class JobKind : std::uint8_t { Textures, Collision, Geometry, Void, Spaces };
     struct Job {
         JobKind kind = JobKind::Geometry;
         int block = -1;
@@ -363,6 +378,8 @@ private:
         std::unique_ptr<BlockCollision> collision;
         std::unique_ptr<TextureSet> textures;
         std::unique_ptr<std::array<VoidVerdict, kVoidFogEntries>> verdicts;  // void (V10a)
+        std::unique_ptr<SpaceMap> spaces;                                      // spaces (V8b)
+        double spaces_ms = 0.0;
         std::string error;
         std::size_t staging_bytes = 0;
     };
@@ -404,6 +421,9 @@ private:
     // V10a: the classifier's result for this stage (void_job_ while its job is queued or running).
     bool void_job_ = false, void_ready_ = false;
     std::array<std::uint8_t, kVoidFogEntries> void_flags_{};
+    // V8b: the stage's space map (spaces_job_ while its job is queued or running).
+    bool spaces_job_ = false, spaces_ready_ = false;
+    std::unique_ptr<SpaceMap> spaces_;
     bool textures_ready_ = false;
     std::vector<std::unique_ptr<Result>> waiting_for_textures_;
     // Collision: every block's `_COLI` world, published whole once (world_collision.h "Determinism").

@@ -24,6 +24,13 @@
 //    d_own (zero rows on every stage). Also: Mad Matrix's warp hole cmn #312 withholds all 16 triangles of block 90's
 //    `_O_`, no hub point farther than block 90's largest d_own withholds any of it, and Cosmic Fall / Westopolis lose
 //    nothing to V7 from 5,000 units and more.
+// 4. Rule V8b, "separate spaces" (REGION_VIS.md section 4f, far_world/spaces.h): for every stage the space map from its
+//    BDT, its layout files' WARP_HOLE entries and every block's `_COLI` (the world cache's own parser), the separating
+//    pairs pinned (Mad Matrix link 10, Black Comet links 1-3, nowhere else), and the census over every layout point:
+//    the blocks V8 withholds from that point (FAR_WORLD_V8_CENSUS=<file> writes the rows). Mad Matrix: from the red
+//    tower interior the hub is withheld and nothing of the interior, from the hub, the lanes and terminal 3 the interior;
+//    Westopolis, Final Haunt, Cosmic Fall, Glyphic Canyon and Sky Troops lose nothing. The V7 oracle above runs with V8
+//    in the draw decision (V8 only withholds, so its zero rows hold with it).
 
 #include <algorithm>
 #include <array>
@@ -46,6 +53,7 @@
 #include "assets/bytes.h"
 #include "far_world/backdrop_class.h"
 #include "far_world/region_vis.h"
+#include "far_world/spaces.h"
 #include "far_world/world_cache.h"
 
 namespace fs = std::filesystem;
@@ -260,6 +268,110 @@ void unit_cases() {
                 grouped_mismatch += far_world::near_hides(grid[n], p) != (any_hidden && hidden[n] != 0u) ? 1u : 0u;
         }
     check(grouped_mismatch == 0u && points_with_hidden > 0u, "V7: the grouped test equals the one-by-one test");
+
+    // ---- V8b, separate spaces (far_world/spaces.h). The Mad Matrix shape, simplified: a hub (two walkable boxes of
+    // blocks 1 / 2), a walkable puzzle room 3 at the hub's edge, a tube of three free boxes 4 / 5 / 6 (no collision), the
+    // interior 7 / 8, a warp-pad block 9 with one box at each warp hole, the stage-wide block 89. Warp link 10 joins the
+    // hub's hole (inside 9's hub box) to the interior's (inside 9's interior box); link 12 joins two hub holes.
+    {
+        const std::vector<std::pair<int, Box>> recs = {
+            {1, box(-10000, -1000, -10000, 0, 5000, 10000)},       // 0
+            {2, box(-100, -1000, -10000, 10000, 5000, 10000)},     // 1
+            {3, box(-500, -1000, -12000, 500, 5000, -9900)},       // 2 puzzle room, meets the hub
+            {4, box(-500, -1000, -13000, 500, 5000, -11900)},      // 3 tube mouth (free), meets 3
+            {5, box(-2000, -1000, -15000, 2000, 5000, -12900)},    // 4 tube (free)
+            {6, box(-2000, -1000, -17000, 2000, 5000, -14900)},    // 5 tube end (free), meets 7
+            {7, box(-3000, -1000, -22000, 3000, 5000, -16900)},    // 6 interior
+            {8, box(-3000, -1000, -22000, 3000, 5000, -18000)},    // 7 interior
+            {9, box(-300, -1000, -11500, 300, 5000, -11000)},      // 8 warp pad, hub end (meets 3 / the hub? no: z)
+            {9, box(-200, 800, -19300, 200, 5000, -18800)},        // 9 warp pad, interior end
+            {89, box(-50000, -10000, -50000, 50000, 10000, 50000)},  // 10 whole stage
+        };
+        std::vector<std::uint8_t> walk = {1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1};
+        std::vector<far_world::WarpHole> holes(4);
+        holes[0].link = 10, holes[0].p[0] = 0, holes[0].p[1] = 145, holes[0].p[2] = -11400, holes[0].file = "cmn",
+        holes[0].index = 312;
+        holes[1].link = 10, holes[1].p[0] = 0, holes[1].p[1] = 860, holes[1].p[2] = -19280, holes[1].file = "cmn",
+        holes[1].index = 324;
+        holes[2].link = 12, holes[2].p[0] = -5000, holes[2].p[1] = 0, holes[2].p[2] = 0;
+        holes[3].link = 12, holes[3].p[0] = 5000, holes[3].p[1] = 0, holes[3].p[2] = 0;
+        const far_world::SpaceMap sm = far_world::build_space_map(recs, walk, holes);
+        check(sm.spaces == 2 && sm.pairs.size() == 1u && sm.pairs[0].link == 10, "V8: one separating pair (link 10)");
+        check(sm.space[0] == sm.space[1] && sm.space[1] == sm.space[2] && sm.space[2] == sm.space[8] &&
+                  sm.space[6] == sm.space[7] && sm.space[7] == sm.space[9] && sm.space[0] != sm.space[6],
+              "V8: the hub, the room and the pad's hub box are one space, the interior and its pad box another");
+        check(sm.space[3] < 0 && sm.space[4] < 0 && sm.space[5] < 0 && sm.space[10] < 0,
+              "V8: free boxes and the whole-stage box are in no space");
+        const std::uint32_t a = 1u, b = 2u;
+        check(sm.code[3] == a && sm.code[4] == 0u && sm.code[5] == b,
+              "V8: the tube's mouth on the hub's side, its middle the portal, its end on the interior's side");
+        check(sm.code[10] == 0u, "V8: the whole-stage box has no side");
+        const float hub_eye[3] = {-3000, 100, 2000}, interior_eye[3] = {0, 100, -20000}, tube_eye[3] = {0, 500, -14000};
+        const float pad_hub[3] = {0, 145, -11400};
+        check(far_world::eye_withholds(sm, hub_eye) == b && far_world::eye_withholds(sm, interior_eye) == a,
+              "V8: the hub withholds the interior's side, the interior the hub's");
+        check(far_world::eye_withholds(sm, tube_eye) == 0u, "V8: the portal withholds nothing");
+        check(far_world::eye_withholds(sm, pad_hub) == b, "V8: the hub's warp hole is on the hub's side");
+        // Block codes from the geometry's nearest own boxes: the pad's geometry at the hub end only -> the hub's side.
+        check(far_world::block_space_code(sm, 9, 0x1u) == a && far_world::block_space_code(sm, 9, 0x3u) == 0u,
+              "V8: a block with boxes in both spaces goes by where its triangles are");
+        check(far_world::block_space_code(sm, 7, 0x1u) == b && far_world::block_space_code(sm, 5, 0x1u) == 0u &&
+                  far_world::block_space_code(sm, 89, 0x1u) == 0u && far_world::block_space_code(sm, 7, 0u) == 0u,
+              "V8: block codes (interior, portal, whole stage, no geometry)");
+        check(far_world::space_hides(far_world::block_space_code(sm, 7, 1u), far_world::eye_withholds(sm, hub_eye)) &&
+                  !far_world::space_hides(far_world::block_space_code(sm, 1, 1u), far_world::eye_withholds(sm, hub_eye)) &&
+                  far_world::space_hides(far_world::block_space_code(sm, 1, 1u), far_world::eye_withholds(sm, interior_eye)),
+              "V8: the draw decision");
+        // Without collision every box is free: nothing separates (a stage whose warp holes stand in no walkable box).
+        const far_world::SpaceMap none = far_world::build_space_map(recs, {}, holes);
+        check(!none.active, "V8: no walkable box, no space");
+        // A warp shortcut inside one space separates nothing.
+        std::vector<far_world::WarpHole> shortcut(holes.begin() + 2, holes.end());
+        check(!far_world::build_space_map(recs, walk, shortcut).active, "V8: a shortcut separates nothing");
+        // The nearest own boxes.
+        const std::vector<Box> own2 = {box(0, 0, 0, 10, 10, 10), box(20, 0, 0, 30, 10, 10)};
+        const float near_first[3] = {12, 5, 5}, mid[3] = {15, 5, 5}, in_second[3] = {25, 5, 5};
+        check(far_world::nearest_own_boxes(own2, near_first) == 1u && far_world::nearest_own_boxes(own2, mid) == 3u &&
+                  far_world::nearest_own_boxes(own2, in_second) == 2u,
+              "V8: nearest own boxes (ties keep both)");
+        // Triangle against box.
+        const Box unit = box(0, 0, 0, 10, 10, 10);
+        const float t_in[9] = {1, 1, 1, 2, 1, 1, 1, 2, 1};
+        const float t_across[9] = {-100, 5, -100, 100, 5, -100, 0, 5, 100};  // a big floor through the box
+        const float t_above[9] = {-100, 11, -100, 100, 11, -100, 0, 11, 100};
+        const float t_corner[9] = {11, -5, 5, 25, 5, 5, 11, 5, 15};  // its bounds meet the box, the triangle does not
+        check(far_world::triangle_touches_box(t_in, t_in + 3, t_in + 6, unit) &&
+                  far_world::triangle_touches_box(t_across, t_across + 3, t_across + 6, unit) &&
+                  !far_world::triangle_touches_box(t_above, t_above + 3, t_above + 6, unit),
+              "V8: triangle-box overlap");
+        (void)t_corner;
+        // Walkable: a triangle counts only where its own block's region box holds the point (03 section 6), never
+        // through a whole-stage box.
+        {
+            const std::vector<std::pair<int, Box>> wr = {{1, box(0, 0, 0, 100, 100, 100)},
+                                                         {2, box(500, 0, 0, 600, 100, 100)},
+                                                         {89, box(-10000, -10000, -10000, 10000, 10000, 10000)}};
+            const std::vector<float> floor_in_1 = {10, 50, 10, 90, 50, 10, 50, 50, 90};
+            check(far_world::box_walkable(wr, floor_in_1, {1})[0] == 1u, "V8: a block's own collision in its box");
+            check(far_world::box_walkable(wr, floor_in_1, {2})[0] == 0u,
+                  "V8: another block's collision outside that block's boxes does not answer there");
+            check(far_world::box_walkable(wr, floor_in_1, {89})[0] == 0u,
+                  "V8: collision active only through a whole-stage box makes no place");
+        }
+        // A layout file with one WARP_HOLE (class 0x001F, link 10) and one RING.
+        std::vector<std::uint8_t> dat(0xC + 2 * 0x2C, 0u);
+        std::memcpy(dat.data(), "sky2", 4);
+        dat[4] = 2;
+        const float pos[3] = {0.0f, 145.0f, -11400.0f};
+        std::memcpy(dat.data() + 0xC + 0x2C, pos, sizeof pos);  // little-endian host
+        dat[0xC + 0x2C + 0x20] = 0x1F;
+        dat[0xC + 0x2C + 0x22] = 10;
+        dat[0xC + 0x20] = 0x10;
+        std::vector<far_world::WarpHole> read;
+        far_world::read_warp_holes(dat.data(), dat.size(), "cmn", &read);
+        check(read.size() == 1u && read[0].link == 10 && read[0].index == 1 && read[0].p[2] == -11400.0f,
+              "V8: WARP_HOLE entries of a layout file");
+    }
 }
 
 struct Row {
@@ -463,6 +575,18 @@ int main(int argc, char** argv) {
     std::FILE* oracle_out = std::getenv("FAR_WORLD_ORACLE_TSV") != nullptr
                                 ? std::fopen(std::getenv("FAR_WORLD_ORACLE_TSV"), "w")
                                 : nullptr;
+    // V8b census.
+    std::FILE* v8_out = std::getenv("FAR_WORLD_V8_CENSUS") != nullptr ? std::fopen(std::getenv("FAR_WORLD_V8_CENSUS"), "w")
+                                                                     : nullptr;
+    if (v8_out != nullptr)
+        std::fprintf(v8_out, "stage\tfile\tindex\tpoint\tmask\tv8_withheld_blocks\tv8_withheld_triangles\n");
+    unsigned v8_stages = 0;
+    std::map<std::string, std::size_t> v8_pairs;
+    std::map<std::string, std::uint64_t> v8_tris;
+    std::uint64_t v8_points_total = 0;
+    std::map<int, std::uint32_t> mm_code;
+    std::size_t mm_pairs = 0;
+    std::map<std::string, std::set<int>> mm_v8;
     if (oracle_out != nullptr)
         std::fprintf(oracle_out, "stage\tfile\tindex\tpoint\tmask\tblock\tlayer\ttris\tnearest\td_own_at_nearest\n");
     for (const fs::path& dir : stage_dirs) {
@@ -506,6 +630,10 @@ int main(int argc, char** argv) {
         std::map<int, Scene> scenes;
         std::vector<OracleLayer> oracle;
         BlockSet light_only_blocks;
+        // V8b: every block's collision triangles (9 floats each) and its geometry's nearest own boxes.
+        std::vector<float> coli_triangles;
+        std::vector<int> coli_block;  // per collision triangle (FAR_WORLD_V8_DIAG)
+        std::map<int, std::uint64_t> own_used;
         for (const fs::path& path : blocks) {
             std::smatch m;
             const std::string name = path.filename().string();
@@ -524,6 +652,25 @@ int main(int argc, char** argv) {
                 continue;
             }
             ++archives;
+            {
+                far_world::BlockCollision coli;
+                std::string coli_error;
+                if (far_world::parse_block_collision(archive, block, &coli, &coli_error)) {
+                    for (std::size_t t = 0; t + 2u < coli.indices.size(); t += 3u) {
+                        coli_block.push_back(block);
+                        for (int v = 0; v < 3; ++v) {
+                            const std::size_t at = std::size_t{coli.indices[t + static_cast<std::size_t>(v)]} * 3u;
+                            for (int k = 0; k < 3; ++k)
+                                coli_triangles.push_back(at + 2u < coli.positions.size()
+                                                             ? coli.positions[at + static_cast<std::size_t>(k)]
+                                                             : 0.0f);
+                        }
+                    }
+                } else {
+                    std::printf("FAIL: %s: collision: %s\n", name.c_str(), coli_error.c_str());
+                    ++g_failures;
+                }
+            }
             const std::vector<Box>& own = block >= 0 && block < far_world::kRegionBlocks
                                               ? map.own[static_cast<std::size_t>(block)]
                                               : std::vector<Box>{};
@@ -539,6 +686,11 @@ int main(int argc, char** argv) {
             }
             if (backdrop_only && block >= 0 && block < far_world::kRegionBlocks)
                 backdrop_blocks.set(static_cast<std::size_t>(block));
+            // V8b: as world_cache.cpp integrate_geometry: the non-backdrop layers' nearest own boxes.
+            for (int layer = 0; layer < far_world::kLayerCount; ++layer)
+                if (geometry.layers[static_cast<std::size_t>(layer)] &&
+                    classes[static_cast<std::size_t>(layer)] != far_world::LayerClass::Backdrop)
+                    own_used[block] |= geometry.layers[static_cast<std::size_t>(layer)]->own_used;
             {
                 // V6's light-only block (world_cache.cpp integrate_geometry) and the oracle's layers.
                 bool any = false, other = false;
@@ -694,6 +846,74 @@ int main(int argc, char** argv) {
         if (!pairs.empty())
             std::printf("  %s: co-located (V5):%s\n", stage.c_str(), pairs.c_str());
 
+        // ---- V8b: the stage's spaces (as the world cache's Spaces job builds them).
+        std::vector<far_world::WarpHole> holes;
+        for (const char* kind : far_world::kLayoutKinds) {
+            const std::vector<std::uint8_t> d = read_file(dir / (stage + "_" + kind + ".dat"));
+            far_world::read_warp_holes(d.data(), d.size(), kind, &holes);
+        }
+        const far_world::SpaceMap spaces =
+            far_world::build_space_map(records, far_world::box_walkable(records, coli_triangles, coli_block), holes);
+        if (const char* diag = std::getenv("FAR_WORLD_V8_DIAG"); diag != nullptr && stage == diag) {
+            // Diagnostics: per BDT record, the collision triangles that touch it by block and by facing (|n.y| of the
+            // unit normal: floor-like > 0.5 up, ceiling-like < -0.5, else wall-like) and their bounds.
+            for (std::size_t i = 0; i < records.size(); ++i) {
+                std::map<int, std::array<unsigned, 3>> per;
+                float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                for (std::size_t t = 0; t < coli_block.size(); ++t) {
+                    const float* q = coli_triangles.data() + 9u * t;
+                    if (!far_world::triangle_touches_box(q, q + 3, q + 6, records[i].second))
+                        continue;
+                    const float e1[3] = {q[3] - q[0], q[4] - q[1], q[5] - q[2]}, e2[3] = {q[6] - q[0], q[7] - q[1], q[8] - q[2]};
+                    const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+                    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    const float ny = len > 0.0f ? n[1] / len : 0.0f;
+                    ++per[coli_block[t]][ny > 0.5f ? 0 : ny < -0.5f ? 2 : 1];
+                    for (int v = 0; v < 3; ++v)
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = std::min(lo[k], q[3 * v + k]);
+                            hi[k] = std::max(hi[k], q[3 * v + k]);
+                        }
+                }
+                std::string text;
+                for (const auto& [b, c] : per)
+                    text += " " + std::to_string(b) + ":" + std::to_string(c[0]) + "/" + std::to_string(c[1]) + "/" +
+                            std::to_string(c[2]);
+                std::printf("  V8DIAG %s record %zu block %d: walkable %d space %d code %u; touching up/wall/down by block:%s; "
+                            "bounds (%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)\n",
+                            stage.c_str(), i, records[i].first, spaces.walkable[i], spaces.space[i],
+                            spaces.code.empty() ? 0u : spaces.code[i], text.c_str(), lo[0], lo[1], lo[2], hi[0], hi[1],
+                            hi[2]);
+            }
+        }
+        std::map<int, std::uint32_t> space_code;
+        for (const auto& [b, used] : own_used)
+            space_code[b] = far_world::block_space_code(spaces, b, used);
+        if (!holes.empty() || spaces.active)
+            std::printf("  %s: V8 %s\n", stage.c_str(), far_world::describe_spaces(spaces).c_str());
+        if (spaces.active) {
+            ++v8_stages;
+            v8_pairs[stage] = spaces.pairs.size();
+            for (std::size_t q = 0; q < spaces.pairs.size(); ++q) {
+                std::string sa, sb;
+                for (const auto& [b, code] : space_code) {
+                    if ((code >> (2u * q)) & 1u)
+                        sa += (sa.empty() ? "" : ",") + std::to_string(b);
+                    if ((code >> (2u * q + 1u)) & 1u)
+                        sb += (sb.empty() ? "" : ",") + std::to_string(b);
+                }
+                std::printf("  %s: V8 link %d (%s / %s): side a blocks {%s}, side b blocks {%s}\n", stage.c_str(),
+                            spaces.pairs[q].link, spaces.pairs[q].hole_a.c_str(), spaces.pairs[q].hole_b.c_str(),
+                            sa.c_str(), sb.c_str());
+            }
+            if (stage == "stg0403") {
+                mm_code = space_code;
+                mm_pairs = spaces.pairs.size();
+            }
+        }
+        std::uint64_t v8_points_stage = 0, v8_tris_stage = 0;
+        std::set<int> v8_blocks_stage;
+
         // ---- V7 route oracle: every layout point of the stage, the host's whole draw decision, d_own per triangle.
         const std::vector<RoutePoint> points = read_layout_points(dir, stage, 60.0f);
         const bool far_stage = stage == "stg0603" || stage == "stg0100";
@@ -729,6 +949,10 @@ int main(int argc, char** argv) {
                 }
             }
             const bool mm312 = stage == "stg0403" && rp.file == "cmn" && rp.index == 312;
+            // V8b: the space bits this point withholds; per point the blocks and triangles V8 takes away.
+            const std::uint32_t space_eye = far_world::eye_withholds(spaces, rp.p);
+            std::set<int> v8_here;
+            std::uint64_t v8_tris_here = 0;
             for (const OracleLayer& o : oracle) {
                 const auto id = static_cast<std::size_t>(o.block);
                 if (o.block < 0 || o.block >= far_world::kRegionBlocks || mask.test(id))
@@ -736,6 +960,14 @@ int main(int argc, char** argv) {
                 if (o.cls == far_world::LayerClass::Backdrop || colocated.test(id))
                     continue;  // backdrop layers only with their block current; V5
                 const bool glare_layer = o.layer == far_world::kLayerG || o.layer == far_world::kLayerG + 1;
+                if (space_eye != 0u) {
+                    const auto code = space_code.find(o.block);
+                    if (code != space_code.end() && far_world::space_hides(code->second, space_eye)) {
+                        v8_here.insert(o.block);
+                        v8_tris_here += o.d_own.size();
+                        continue;  // V8b: the whole layer
+                    }
+                }
                 if (light_only_blocks.test(id) && glare_layer)
                     continue;  // V6: a light-only block outside the mask
                 // The draw's two-level cluster test (region_vis.h near_withheld) against every cluster tested alone.
@@ -815,6 +1047,20 @@ int main(int argc, char** argv) {
                                      static_cast<unsigned long long>(tris), nearest, d_at);
                 }
             }
+            if (!v8_here.empty()) {
+                ++v8_points_stage;
+                v8_tris_stage += v8_tris_here;
+                v8_blocks_stage.insert(v8_here.begin(), v8_here.end());
+                std::string list;
+                for (const int b : v8_here)
+                    list += (list.empty() ? "" : ",") + std::to_string(b);
+                if (v8_out != nullptr)
+                    std::fprintf(v8_out, "%s\t%s\t%d\t(%.0f,%.0f,%.0f)\t%s\t%s\t%llu\n", stage.c_str(), rp.file.c_str(),
+                                 rp.index, rp.p[0], rp.p[1], rp.p[2], set_text(mask).c_str(), list.c_str(),
+                                 static_cast<unsigned long long>(v8_tris_here));
+            }
+            if (stage == "stg0403")
+                mm_v8[rp.file + "#" + std::to_string(rp.index)] = v8_here;
             // Mad Matrix hub points: block 90 outside the mask and every centroid of 90 farther than its largest
             // d_own - nothing of block 90 may be withheld by V7 (the host draws it as far scenery).
             if (stage == "stg0403" && !mask.test(90) && !block90.empty()) {
@@ -832,6 +1078,16 @@ int main(int argc, char** argv) {
             }
         }
         oracle_rows += oracle_stage_rows;
+        v8_points_total += v8_points_stage;
+        v8_tris[stage] = v8_tris_stage;
+        if (!points.empty() && (spaces.active || v8_points_stage != 0u)) {
+            std::string list;
+            for (const int b : v8_blocks_stage)
+                list += (list.empty() ? "" : ",") + std::to_string(b);
+            std::printf("  %s: V8 census: %llu of %zu points withhold blocks {%s}, %llu triangle-points\n", stage.c_str(),
+                        static_cast<unsigned long long>(v8_points_stage), points.size(), list.c_str(),
+                        static_cast<unsigned long long>(v8_tris_stage));
+        }
         if (!points.empty())
             std::printf("  %s: V7 oracle %zu points, %llu rows\n", stage.c_str(), points.size(),
                         static_cast<unsigned long long>(oracle_stage_rows));
@@ -896,6 +1152,50 @@ int main(int argc, char** argv) {
     check(mm312_total == 16u && mm312_withheld == 16u, "V7: Mad Matrix #312 withholds all 16 triangles of block 90 _O_");
     check(mm_hub_points > 0u && mm_hub_withheld == 0u, "V7: no hub point beyond 90's d_own withholds any of block 90");
     check(v7_far_checked > 0u && v7_far_withheld == 0u, "V7: Cosmic Fall and Westopolis lose nothing from 5,000 units");
+    // V8b.
+    if (v8_out != nullptr)
+        std::fclose(v8_out);
+    std::string pair_list;
+    for (const auto& [st, n] : v8_pairs)
+        pair_list += " " + st + ":" + std::to_string(n);
+    std::printf("V8: %u stage(s) with separating warp pairs:%s; %llu layout points withhold another space\n", v8_stages,
+                pair_list.c_str(), static_cast<unsigned long long>(v8_points_total));
+    check(v8_pairs.size() == 2u && v8_pairs.count("stg0403") == 1u && v8_pairs["stg0403"] == 1u &&
+              v8_pairs.count("stg0601") == 1u && v8_pairs["stg0601"] == 3u,
+          "V8: separating pairs on Mad Matrix (link 10) and Black Comet (links 1-3) only");
+    for (const char* st : {"stg0100", "stg0604", "stg0603", "stg0201", "stg0402"}) {
+        const auto found = v8_tris.find(st);
+        if (found == v8_tris.end() || found->second != 0u)
+            std::printf("FAIL: V8 withholds on %s (or the stage is missing)\n", st), ++g_failures;
+    }
+    // Mad Matrix: the sides of link 10 (a = the hub's hole #312, b = the interior's #324).
+    {
+        const auto code = [&](int b) {
+            const auto f = mm_code.find(b);
+            return f != mm_code.end() ? f->second : 0u;
+        };
+        bool hub_a = true;
+        for (int b = 1; b <= 35; ++b)
+            hub_a = hub_a && (code(b) == 0u || code(b) == 1u);
+        for (const int b : {55, 56, 57, 58, 59, 69, 90, 91})
+            hub_a = hub_a && code(b) == 1u;
+        check(mm_pairs == 1u && hub_a, "V8: Mad Matrix hub blocks (and the warp pad 69 by its geometry) on the hub's side");
+        check(code(97) == 2u && code(98) == 2u, "V8: Mad Matrix 97 / 98 on the interior's side");
+        check(code(95) == 0u, "V8: Mad Matrix tube block 95 is the portal (no side)");
+        const auto withheld = [&](const char* point) {
+            const auto f = mm_v8.find(point);
+            return f != mm_v8.end() ? f->second : std::set<int>{};
+        };
+        const std::set<int> at324 = withheld("cmn#324"), at68 = withheld("cmn#68"), at312 = withheld("cmn#312"),
+                            at67 = withheld("cmn#67");
+        check(at324.count(55) == 1u && at324.count(57) == 1u && at324.count(97) == 0u && at324.count(98) == 0u &&
+                  at324.count(96) == 0u && at324.count(95) == 0u,
+              "V8: from the interior's warp hole the hub is withheld, the interior and the tube's end are not");
+        check(at68.count(55) == 1u && at68.count(97) == 0u, "V8: from terminal 4 (interior) the hub is withheld");
+        check(at312.count(97) == 1u && at312.count(98) == 1u && at312.count(55) == 0u,
+              "V8: from the red tower entrance the interior is withheld, the hub is not");
+        check(at67.count(97) == 1u && at67.count(98) == 1u, "V8: from terminal 3's room the interior is withheld");
+    }
     std::printf("%s (%d failure(s))\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

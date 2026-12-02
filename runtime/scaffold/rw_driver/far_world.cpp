@@ -89,6 +89,9 @@ RegionMode g_region_mode = RegionMode::On;
 // SHADOW_FAR_WORLD_V7=0 (comparisons): without rule V7 "never nearer than the original" (REGION_VIS.md 4b); it is on
 // whenever the region rule is (SHADOW_FAR_WORLD_REGION=0 turns every rule off).
 bool g_near_rule = true;
+// SHADOW_FAR_WORLD_V8=0 (comparisons): without rule V8b "separate spaces" (REGION_VIS.md 4f, far_world/spaces.h); it is on
+// whenever the region rule is (the stage's space map is then not computed either).
+bool g_space_rule = true;
 constexpr u32 kTbmOverride = 0x2E8u;  // s32[168]: 1 force in, 2 force out (BlockChange, consumed per build)
 // BuildMask's point (0x8003A8D4): TBlockManage +0x3C (f32[3]*) when set, else player 0's position, 0x80010244(
 // 0x80009548(), 0): the list [r13+0x2B34], its element vector at +0xC (8-byte elements, object at +0), the position at
@@ -151,8 +154,14 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
                              std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read) {
     if (!config.enabled || world_cache_)
         return;
+    if (const char* v8 = std::getenv("SHADOW_FAR_WORLD_V8"))
+        g_space_rule = v8[0] != '0';
+    if (const char* region = std::getenv("SHADOW_FAR_WORLD_REGION"))
+        if (region[0] == '0')
+            g_space_rule = false;  // every region rule off: no space map either
     ::far_world::Options options;
     options.enabled = true;
+    options.spaces = g_space_rule;
     options.geometry_budget = config.geometry_budget;
     options.workers = config.workers;
     ::far_world::Sources sources;
@@ -235,10 +244,11 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     if (const char* layers = std::getenv("SHADOW_FAR_WORLD_SKIP_LAYERS"))
         g_skip_layers = static_cast<u32>(std::strtoul(layers, nullptr, 0));
     std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s), region rule %s, "
-                         "V7 %s\n",
+                         "V7 %s, V8 %s\n",
                  static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers),
                  g_region_mode == RegionMode::Off ? "off" : g_region_mode == RegionMode::Show ? "show" : "on",
-                 g_region_mode != RegionMode::Off && g_near_rule ? "on" : "off");
+                 g_region_mode != RegionMode::Off && g_near_rule ? "on" : "off",
+                 g_region_mode != RegionMode::Off && g_space_rule ? "on" : "off");
 }
 
 // The guest's masks and resident slots, once per pass over the layers (the guest's land draw reads them the same way
@@ -299,6 +309,21 @@ void RwDriver::far_world_read_guest(Cpu& c) {
         }
     }
     far_world_read_patterns(c);
+    // V8b (far_world/spaces.h): the stage's space map (waited for once, at the stage's first pass), the space bits the
+    // mask point withholds, and each loaded block's space code (from its geometry's nearest own boxes).
+    fw_.space_withhold = 0u;
+    if (world_cache_ && world_cache_->has_stage() && g_space_rule && g_region_mode != RegionMode::Off) {
+        const ::far_world::SpaceMap* spaces = world_cache_->spaces(world_cache_->stage());
+        if (spaces != nullptr && spaces->active) {
+            if (fw_.has_mask_point)
+                fw_.space_withhold = ::far_world::eye_withholds(*spaces, fw_.mask_point);
+            for (::far_world::BlockInfo& b : world_cache_->blocks())
+                if (!b.space_coded && b.own_used != 0u) {
+                    b.space_code = ::far_world::block_space_code(*spaces, b.id, b.own_used);
+                    b.space_coded = true;
+                }
+        }
+    }
     // The eye's regions: the current mask without its backdrop-only blocks (a backdrop block's boxes say where its
     // skyline is shown from, not where land is: far_world/region_vis.h "eye_regions").
     fw_.eye_regions = fw_.current_mask;
@@ -666,6 +691,15 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             if (g_region_mode != RegionMode::Show)
                 continue;
         }
+        // V8b (far_world/spaces.h): a block of a space separated from the eye's does not exist from here (the whole
+        // layer is withheld), as the original never has the two spaces in one mask.
+        const bool spaced = region_applies && fw_.space_withhold != 0u &&
+                            ::far_world::space_hides(b.space_code, fw_.space_withhold);
+        if (spaced) {
+            ++fw_.space_hidden;
+            if (g_region_mode != RegionMode::Show)
+                continue;
+        }
         // V7 (far_world/region_vis.h "never nearer than the original"): while a near cluster of this layer is nearer
         // to the mask point than its d_own, a plain submesh holding such a cluster is drawn as its other pieces;
         // every other submesh, and the whole layer otherwise, exactly as before.
@@ -774,7 +808,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             }
         };
         const SubmeshDraw draw_submesh{
-            *this, c, rl, b, r, cutoff, prelit, modulate, second_uv, colocated, region_applies, patterned};
+            *this, c, rl, b, r, cutoff, prelit, modulate, second_uv, colocated || spaced, region_applies, patterned};
         if (!split) {
             for (std::size_t j = 0; j < split_first; ++j)
                 draw_submesh(j, false);
@@ -876,7 +910,7 @@ void RwDriver::far_world_frame(Cpu& c) {
     }
     world_cache_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
     world_cache_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks, fw_.colocated_hidden,
-                                    fw_.placeless_hidden, fw_.near_split, fw_.near_hidden);
+                                    fw_.placeless_hidden, fw_.near_split, fw_.near_hidden, fw_.space_hidden);
     world_cache_->update(input);
     {
         std::lock_guard<std::mutex> lock(fw_text_mutex_);
@@ -887,6 +921,7 @@ void RwDriver::far_world_frame(Cpu& c) {
     fw_.region_hidden = fw_.forced_out_blocks = 0u;
     fw_.colocated_hidden = fw_.placeless_hidden = 0u;
     fw_.near_split = fw_.near_hidden = 0u;
+    fw_.space_hidden = 0u;
     fw_.masks_read = false;
     fw_.last_layer = 99;
     fw_.pending = 0u;
@@ -948,11 +983,15 @@ std::string RwDriver::far_world_report() const {
     char duals[160];
     std::snprintf(duals, sizeof(duals), "[far-world] FW-T2 dual: submesh draws with the MatFX DUAL second pass %llu" "\n",
                   static_cast<unsigned long long>(fw_.dual_draws));
+    char spaces[200];
+    std::snprintf(spaces, sizeof(spaces), "[far-world] V8 spaces: %s; block-layer draws withheld as another space %llu" "\n",
+                  g_region_mode != RegionMode::Off && g_space_rule ? "on" : "off",
+                  static_cast<unsigned long long>(t.space_hidden_total));
     char voids[200];
     std::snprintf(voids, sizeof(voids),
                   "[far-world] V10a void: weight %.3f; additive layer draws scaled beyond the guest far plane %llu" "\n",
                   static_cast<double>(e5_.void_weight()), static_cast<unsigned long long>(fw_.void_scaled_layers));
-    return std::string(line) + patterns + duals + voids;
+    return std::string(line) + patterns + duals + spaces + voids;
 }
 
 }  // namespace gekko::scaffold

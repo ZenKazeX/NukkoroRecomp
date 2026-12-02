@@ -214,6 +214,9 @@ std::unique_ptr<LayerGeometry> merge_world(assets::World& world, int block, cons
                         placeless = true;
                         ++out->placeless_triangles;
                     }
+                    // V8b (spaces.h): the own boxes the triangle lies nearest to.
+                    if (own != nullptr)
+                        out->own_used |= nearest_own_boxes(*own, centroid);
                     // V7: d_own, its bucket and the bucket's spatial cell name the triangle's near cluster.
                     const float d_own = own != nullptr ? own_distance(*own, centroid) : 0.0f;
                     const std::uint32_t bucket = near_bucket(d_own);
@@ -683,6 +686,47 @@ void WorldCache::worker_main() {
             if (has_fog)
                 *result->verdicts = classify_void_zones(entries, stage);
             result->ok = true;
+        } else if (job.kind == JobKind::Spaces) {
+            // V8b (spaces.h): the warp holes of the stage's four layout files; only when a link has two holes, every
+            // block's _COLI (the walkable boxes) - the same members the collision jobs parse.
+            std::vector<WarpHole> holes;
+            for (const char* kind : kLayoutKinds) {
+                ArchiveBytes layout;
+                if (sources_.read && sources_.read(layout_file_path(job.path, kind), &layout))
+                    read_warp_holes(layout.data, layout.size, kind, &holes);
+            }
+            std::map<int, unsigned> per_link;
+            bool pair = false;
+            for (const WarpHole& h : holes)
+                pair = pair || ++per_link[h.link] >= 2u;
+            std::vector<std::uint8_t> walkable;
+            if (pair) {
+                std::vector<float> triangles;
+                std::vector<int> triangle_blocks;
+                for (const auto& [id, path] : job.archives) {
+                    ArchiveBytes block;
+                    if (!sources_.read || !sources_.read(path, &block))
+                        continue;
+                    BlockCollision coli;
+                    std::string error;
+                    if (!parse_block_collision(block, id, &coli, &error))
+                        continue;
+                    for (std::size_t t = 0; t + 2u < coli.indices.size(); t += 3u) {
+                        triangle_blocks.push_back(id);
+                        for (int v = 0; v < 3; ++v) {
+                            const std::size_t at = std::size_t{coli.indices[t + static_cast<std::size_t>(v)]} * 3u;
+                            if (at + 2u < coli.positions.size())
+                                triangles.insert(triangles.end(), coli.positions.begin() + static_cast<std::ptrdiff_t>(at),
+                                                 coli.positions.begin() + static_cast<std::ptrdiff_t>(at + 3u));
+                            else
+                                triangles.insert(triangles.end(), 3u, 0.0f);
+                        }
+                    }
+                }
+                walkable = box_walkable(job.records, triangles, triangle_blocks);
+            }
+            result->spaces = std::make_unique<SpaceMap>(build_space_map(job.records, walkable, holes));
+            result->ok = true;
         } else if (!sources_.read || !sources_.read(job.path, &bytes)) {
             result->error = "cannot read " + job.path;
         } else {
@@ -701,6 +745,7 @@ void WorldCache::worker_main() {
                 break;
             }
             case JobKind::Void:
+            case JobKind::Spaces:
                 break;  // handled above
             case JobKind::Geometry: {
                 result->geometry = std::make_unique<BlockGeometry>();
@@ -771,6 +816,8 @@ void WorldCache::release_all() {
     blocks_.clear();
     records_.clear();
     regions_.reset();
+    spaces_.reset();
+    spaces_ready_ = false;
     stage_.clear();
     {
         // Results of the old stage that are still queued are dropped by their epoch when they arrive.
@@ -846,6 +893,19 @@ void WorldCache::inventory(const FrameInput& input) {
         void_flags_.fill(0u);
         submit(std::move(job));
     }
+    // V8b: the space map (spaces.h; `path` carries the stage name), waited for at the first draw of the stage.
+    spaces_.reset();
+    spaces_ready_ = false;
+    spaces_job_ = false;
+    if (options_.spaces) {
+        Job job{JobKind::Spaces, -1, stage_, epoch_};
+        job.records = records_;
+        for (const BlockInfo& b : blocks_)
+            if (b.state != BlockState::NoArchive)
+                job.archives.push_back({b.id, b.archive});
+        spaces_job_ = true;
+        submit(std::move(job));
+    }
     const std::string texcm = texcm_archive_path(stage_);
     if (sources_.exists && sources_.exists(texcm))
         submit(Job{JobKind::Textures, -1, texcm, epoch_});
@@ -906,6 +966,9 @@ void WorldCache::integrate_geometry(Result& result) {
     block->scene_foreign.reset();
     block->has_scene_bounds = false;
     block->light_only = false;
+    block->own_used = 0u;
+    block->space_code = 0u;
+    block->space_coded = false;
     {
         bool any = false, other = false;
         for (int layer = 0; layer < kLayerCount; ++layer) {
@@ -1018,6 +1081,9 @@ void WorldCache::integrate_geometry(Result& result) {
         block->near_triangles += lg->near_triangles;
         // V5: the block's scene geometry (not its region backdrops) - its foreign sets, and its bounds without glare.
         const LayerClass lc = block->layer_class[static_cast<std::size_t>(layer)];
+        // V8b: where the geometry the region rules govern lies (a region backdrop is drawn only with its block current).
+        if (lc != LayerClass::Backdrop)
+            block->own_used |= lg->own_used;
         if (lc == LayerClass::Scene || lc == LayerClass::LocalDetail) {
             for (std::size_t gi = 1; gi < rl.region_groups.size(); ++gi)
                 block->scene_foreign |= rl.region_groups[gi];
@@ -1095,6 +1161,14 @@ void WorldCache::integrate(Result& result) {
     case JobKind::Geometry:
         integrate_geometry(result);
         break;
+    case JobKind::Spaces:
+        spaces_job_ = false;
+        spaces_ready_ = true;
+        spaces_ = std::move(result.spaces);
+        if (spaces_ && (spaces_->active || !spaces_->notes.empty()))
+            std::fprintf(stderr, "[far-world] V8 %s: %s (%.1f ms)\n", stage_.c_str(), describe_spaces(*spaces_).c_str(),
+                         result.ms);
+        break;
     case JobKind::Void:
         void_job_ = false;
         void_ready_ = true;
@@ -1137,6 +1211,30 @@ bool WorldCache::void_zones(const std::string& stage, std::array<std::uint8_t, k
         return false;
     *flags = void_flags_;
     return true;
+}
+
+const SpaceMap* WorldCache::spaces(const std::string& stage) {
+    if (stage_.empty() || (stage != stage_ && upper(stage) != upper(stage_)))
+        return nullptr;
+    if (spaces_ready_ || !spaces_job_)
+        return spaces_ready_ ? spaces_.get() : nullptr;
+    // Wait for the job as void_zones waits (results integrated in arrival order).
+    while (spaces_job_ && !spaces_ready_) {
+        std::unique_ptr<Result> r;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_cv_.wait(lock, [this] { return !results_.empty(); });
+            r = std::move(results_.front());
+            results_.pop_front();
+        }
+        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
+        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
+            waiting_for_textures_.push_back(std::move(r));
+            continue;
+        }
+        integrate(*r);
+    }
+    return spaces_ready_ ? spaces_.get() : nullptr;
 }
 
 void WorldCache::publish_collision() {
@@ -1329,7 +1427,9 @@ void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std
 }
 
 void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated,
-                                   std::uint64_t placeless, std::uint64_t near_split, std::uint64_t near_hidden) noexcept {
+                                   std::uint64_t placeless, std::uint64_t near_split, std::uint64_t near_hidden,
+                                   std::uint64_t space_hidden) noexcept {
+    telemetry_.space_hidden_total += space_hidden;
     telemetry_.near_split_layers_total += near_split;
     telemetry_.near_hidden_total += near_hidden;
     telemetry_.colocated_hidden_total += colocated;

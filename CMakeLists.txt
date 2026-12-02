@@ -570,6 +570,7 @@ add_library(shadow_far_world STATIC
     runtime/src/far_world/memory_budget.cpp
     runtime/src/far_world/patterns.cpp
     runtime/src/far_world/region_vis.cpp
+    runtime/src/far_world/spaces.cpp
     runtime/src/far_world/void_zones.cpp
     runtime/src/far_world/world_collision.cpp
     runtime/src/far_world/world_cache.cpp)
