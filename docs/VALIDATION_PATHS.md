@@ -29,6 +29,25 @@ Modern PC (`SHADOW_RETAIL_SHOE_JETS=1`, E7 on by default):
   jets, rec-play1 every group but mission (the mission manager's pointer words, unchanged from step 15).
 - Speed vs step 15 (gate settings): Westopolis x10 -0.76 % CPU, Final Haunt x5 -0.39 % (inside the spread).
 
+## E8 (fix/gf-torch 00c90e0, exe gf1 md5 164d1f7e)
+
+E8 (GUN Fortress torches, `docs/GUN_FORTRESS_TORCHES.md`) acts in the Particle3D draw and leaves guest memory as the
+original's; it touches only stg0600_fx's `plasmalight` elements, which the gate stages do not have. Its switch for the
+original path is `SHADOW_ERRATA_E8=0`; the errata line counts `E8 on|off, plasma-lamp draws N`.
+- Original compatibility (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, `SHADOW_ERRATA_E8=0`, `gate.ps1` called
+  in-process with an array `-Env`): **12/12** (`.build/gate/gf1-original`); every run's line: `E7 BK_SOLDIER
+  constructed 0`, `E8 off, plasma-lamp draws 0`.
+- Modern (`SHADOW_RETAIL_SHOE_JETS=1`, E7 and E8 on): 10/12, the two differing checks exactly step 16's modern digests
+  (Westopolis 3180204493e7, Final Haunt 4700079a19a9); behaviour, audio and the 10 screenshots equal the original
+  references; lines `E7 BK_SOLDIER constructed 6 / 8`, `E8 on, plasma-lamp draws 0` (no torch in the gate stages).
+- Speed, Westopolis x10, exclusive: the same exe with E8 off vs on (single `-Env` values): median CPU 20.508 s vs
+  20.414 s (E8 on -0.5 %, inside the spread 20.34-20.77). Step 16 (c6ad8117) vs gf1, gate settings, two runs: medians
+  20.492 / 20.813 s and 20.492 / 20.688 s, with 4 + 2 rounds of gf1 near 22.3 s; since E8 itself costs nothing in the
+  same binary, that difference is between two builds (INFERRED: code layout / machine noise), not the hook.
+- Tooling note: `ab_tape.ps1` passes `-Env` to `run_tape.ps1` comma-joined through `powershell -File`, and run_tape
+  then reads `A=1,B=2` as one variable `A` with value `1,B=2`: a two-value `-Env` loses the second variable. Seen live
+  (an "E8 off" arm ran with E8 on); caught from the errata line.
+
 ## E7's memory differences (MEASURED, step 16)
 
 Method: the same exe, tape and settings with E7 on and off (`SHADOW_ERRATA_E7=1/0`), the differing 64 KiB blocks

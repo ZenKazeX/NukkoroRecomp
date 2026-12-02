@@ -9058,7 +9058,9 @@ int run(Options options) {
                       << errata.motion_counter_cleared << "; E3 land layers loaded " << errata.land_layers_ready
                       << ", land pattern sets seen " << errata.land_pattern_sets << ", clocks aligned "
                       << errata.land_clocks_aligned << "; E7 BK_SOLDIER constructed " << errata.soldiers_constructed
-                      << ", look-at garbage cleared " << errata.soldier_look_cleared << '\n';
+                      << ", look-at garbage cleared " << errata.soldier_look_cleared << "; E8 "
+                      << (gekko::errata::e8_requested() ? "on" : "off") << ", plasma-lamp draws " << errata.torch_draws
+                      << ", dark frames held " << errata.torch_dark_filled << '\n';
             gekko::message_voice_owner::print_report(stdout);
             const auto& exit_stats = system.main_menu_exit_stats();
             std::cout << "main menu EXIT (gekko/main_menu_exit.h): " << (gekko::main_menu_exit::enabled() ? "on" : "off")
