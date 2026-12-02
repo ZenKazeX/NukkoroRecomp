@@ -41,5 +41,13 @@ inline MaskOverridesHook mask_overrides = nullptr;
 using MaskPointHook = void (*)(const float* point);
 inline MaskPointHook mask_point = nullptr;
 
+// Far World far-class range R3 (docs/far-world/ACTIVATION.md section 10): whether the land at a world point is drawn
+// from the current eye region - some block whose BDT region box holds the point (whole-stage and backdrop-only blocks
+// left out) is in the guest's current mask, or is drawn by the host there (not forced out by BlockChange, V3, and not
+// co-located with an eye region, V5); a point in no such box is shown. The far-class entity layer asks it, on the game
+// thread, from the last pass's masks. Read only. Null without the lifted renderer's Far World (then no region gate).
+using PointLandShownHook = bool (*)(const float* point);
+inline PointLandShownHook point_land_shown = nullptr;
+
 }  // namespace far_world_hook
 }  // namespace gekko

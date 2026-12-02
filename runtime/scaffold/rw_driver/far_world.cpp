@@ -132,6 +132,12 @@ void mask_point_trampoline(const float* point) {
         d->far_world_mask_point(point);
 }
 
+bool point_land_shown_trampoline(const float* point) {
+    if (RwDriver* d = RwDriver::installed())
+        return d->far_world_point_land_shown(point);
+    return true;
+}
+
 ::far_world::Camera far_camera(const render::Camera& rc, float aspect, float height_px) {
     ::far_world::Camera f;
     for (int k = 0; k < 3; ++k) {
@@ -216,6 +222,7 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
     gekko::far_world_hook::mask_overrides = &mask_overrides_trampoline;
     gekko::far_world_hook::mask_point = &mask_point_trampoline;
+    gekko::far_world_hook::point_land_shown = &point_land_shown_trampoline;
     if (const char* v7 = std::getenv("SHADOW_FAR_WORLD_V7"))
         g_near_rule = v7[0] != '0';
     if (const char* region = std::getenv("SHADOW_FAR_WORLD_REGION")) {
@@ -255,6 +262,7 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
 // at its draw: 0x800471BC, 0x8003AA58 mode 1).
 void RwDriver::far_world_read_guest(Cpu& c) {
     fw_.masks_read = true;
+    fw_.region_gate_ready = true;
     fw_.current_mask.reset();
     fw_.either_mask.reset();
     fw_.guest_drawn.reset();
@@ -494,6 +502,30 @@ void RwDriver::far_world_mask_point(const float* point) {
     if (point != nullptr)
         for (int k = 0; k < 3; ++k)
             fw_.mask_point[k] = point[k];
+}
+
+bool RwDriver::far_world_point_land_shown(const float* point) const {
+    // Far-class range R3 (gekko/far_world_hook.h point_land_shown), from the last pass's masks (far_world_read_guest).
+    if (!world_cache_ || !fw_.region_gate_ready || g_region_mode == RegionMode::Off)
+        return true;
+    bool boxed = false;
+    for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
+        if (b.id < 0 || b.id >= ::far_world::kMaxBlocks || b.stage_wide || (b.classified && b.backdrop_only))
+            continue;
+        bool holds = false;
+        for (const ::far_world::Box& box : b.boxes)
+            if (::far_world::point_in_box(box, point)) {
+                holds = true;
+                break;
+            }
+        if (!holds)
+            continue;
+        boxed = true;
+        const auto id = static_cast<std::size_t>(b.id);
+        if (fw_.current_mask.test(id) || (!fw_.forced_out.test(id) && !fw_.colocated.test(id)))
+            return true;
+    }
+    return !boxed;
 }
 
 void RwDriver::far_world_layer_drawn(Cpu& c, u32 task, bool before) {
@@ -860,6 +892,7 @@ void RwDriver::far_world_frame(Cpu& c) {
         if (tbm != fw_.tbm || bdt != fw_.bdt || count != fw_.records || fw_.stage != name) {
             fw_.override_tap = false;  // the owner's hook reports the new TBlockManage from its next build
             fw_.forced_out.reset();
+            fw_.region_gate_ready = false;  // a new stage: no gate until its masks are read
             fw_.point_tap = false;
             fw_.has_mask_point = false;
             fw_.tbm = tbm;
@@ -934,6 +967,7 @@ void RwDriver::far_world_shutdown() {
     gekko::far_world_hook::land_layer_drawn = nullptr;
     gekko::far_world_hook::mask_overrides = nullptr;
     gekko::far_world_hook::mask_point = nullptr;
+    gekko::far_world_hook::point_land_shown = nullptr;
     world_cache_->stop(true);
 }
 

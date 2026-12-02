@@ -19,7 +19,11 @@
 //   (F) the original range leave: the game's destruction deactivates it instead (collider removed, slot released,
 //       task unlinked); it stays, inactive, and nothing replaces it;
 //   (G) an enemy entry and a SPRING entry beyond their authored range get no far life;
-//   (H) back in range: the same object is activated again, with the construction's side effects made again.
+//   (H) back in range: the same object is activated again, with the construction's side effects made again;
+//   (I) a switch-aware Land class (ELEC_BARRIER, ACTIVATION.md section 10): without a host view its far range is the
+//       authored one; with a host view it is the horizon (an entry far beyond 8x its range gets an entity); no entity
+//       before the switch table exists or while switch[link] == 1, an inactive entity ends when the switch becomes 1
+//       and is built again when it is not; the land gate (far_world_hook::point_land_shown) ends it too.
 // Expectation changed on purpose (user, 2026-12-01: one continuous lifetime; heap equality with OFF is no longer a
 // requirement): (E) used to compare the image and game heap with an OFF run byte for byte after a destroy-and-rebuild,
 // (F) used to expect a new far life at the release.
@@ -27,7 +31,9 @@
 #include "far_world/far_arena.h"
 #include "far_world/far_world.h"
 #include "gekko/cpu.h"
+#include "far_world/far_render.h"
 #include "gekko/far_life_hook.h"
+#include "gekko/far_world_hook.h"
 #include "gekko/guest_memory.h"
 #include "gekko/native_guest_call.h"
 #include "gekko/native_object_range.h"
@@ -40,6 +46,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -66,9 +73,12 @@ constexpr u32 kCreate = 0x801177D8u, kDtor = 0x801187E8u, kVtable = 0x80100200u,
 constexpr u32 kManager = 0x81000000u, kSlots = 0x81001000u, kFactoryTable = 0x81020200u, kFactories = 0x81020300u;
 constexpr u32 kNames = 0x81020400u, kEye = 0x81020500u, kParent = 0x81020600u, kSentinel = 0x81020700u;
 constexpr u32 kBump = 0x81020710u, kGameHeap = 0x81200000u, kStack = 0x817E0000u, kLink = 0x81050100u;
-constexpr const char* kClassNames[] = {"SAVEPOINT", "BK_SOLDIER", "SPRING"};
-enum ClassIndex : u32 { kSavepoint = 0, kSoldier = 1, kSpring = 2 };
-constexpr u32 kClassCount = 3u;
+// ELEC_BARRIER's fake sits at its real create and destructor (a second copy of the same code).
+constexpr u32 kBarrierCreate = 0x80263BC0u, kBarrierDtor = 0x80263F88u, kBarrierVtable = 0x80100300u;
+constexpr u32 kSwitchHolderCache = 0x805EF7A0u, kSwitchHolder = 0x805EF79Cu, kSwitchTable = 0x81030000u;
+constexpr const char* kClassNames[] = {"SAVEPOINT", "BK_SOLDIER", "SPRING", "ELEC_BARRIER"};
+enum ClassIndex : u32 { kSavepoint = 0, kSoldier = 1, kSpring = 2, kBarrier = 3 };
+constexpr u32 kClassCount = 4u;
 
 // ---- a small assembler --------------------------------------------------------------------------------------------
 u32 addi(u32 d, u32 a, s32 v) { return (14u << 26) | (d << 21) | (a << 16) | (static_cast<u32>(v) & 0xFFFFu); }
@@ -117,7 +127,7 @@ public:
             const u32 factory = kFactories + k * 0x20u, name = kNames + k * 0x20u;
             m.write32(kFactoryTable + k * 4u, factory);
             m.write32(factory, name);
-            m.write32(factory + 0x0Cu, kCreate);
+            m.write32(factory + 0x0Cu, k == kBarrier ? kBarrierCreate : kCreate);
             const std::string_view text = kClassNames[k];
             for (u32 i = 0; i < text.size(); ++i) m.write8(name + i, static_cast<u8>(text[i]));
             m.write8(name + static_cast<u32>(text.size()), 0u);
@@ -148,38 +158,42 @@ public:
                 .op(lwz(31, 12, 1)).op(lwz(0, 20, 1)).op(kMtlrR0).op(addi(1, 1, 16)).op(kBlr);
         }
         // The factory create (slot r3): object = malloc(0x60); Gadget::Gadget(object, parent, slot); collider; flag 0x200.
-        Code(m, kCreate)
-            .op(stwu(1, -32, 1)).op(kMflrR0).op(stw(0, 36, 1)).op(stw(31, 28, 1)).op(stw(30, 24, 1))
-            .op(mr(30, 3)).op(addi(3, 0, 0x60)).bl(kMalloc).op(mr(31, 3))
-            .op(mr(3, 31)).li32(4, kParent).op(mr(5, 30)).bl(kGadgetCtor)
-            .li32(3, 0x80571D50u).op(addi(4, 31, 0x30)).bl(kColliRegister)
-            .op(mr(3, 30)).op(addi(4, 0, 0x200)).bl(kFlagsSet)
-            .li32(0, kVtable).op(stw(0, 0x18, 31)).op(mr(3, 31))
-            .op(lwz(30, 24, 1)).op(lwz(31, 28, 1)).op(lwz(0, 36, 1)).op(kMtlrR0).op(addi(1, 1, 32)).op(kBlr);
-        // The deleting destructor (object, how): Gadget::~Gadget.
-        Code(m, kDtor)
-            .op(kMflrR0).op(stw(0, 4, 1)).op(stwu(1, -16, 1)).bl(kGadgetDtor)
-            .op(lwz(0, 20, 1)).op(addi(1, 1, 16)).op(kMtlrR0).op(kBlr);
-        m.write32(kVtable + 8u, kDtor);
+        // The deleting destructor (object, how): Gadget::~Gadget. Once at SAVEPOINT's addresses, once at ELEC_BARRIER's.
+        for (const auto& [create, dtor, vtable] : {std::tuple{kCreate, kDtor, kVtable},
+                                                   std::tuple{kBarrierCreate, kBarrierDtor, kBarrierVtable}}) {
+            Code(m, create)
+                .op(stwu(1, -32, 1)).op(kMflrR0).op(stw(0, 36, 1)).op(stw(31, 28, 1)).op(stw(30, 24, 1))
+                .op(mr(30, 3)).op(addi(3, 0, 0x60)).bl(kMalloc).op(mr(31, 3))
+                .op(mr(3, 31)).li32(4, kParent).op(mr(5, 30)).bl(kGadgetCtor)
+                .li32(3, 0x80571D50u).op(addi(4, 31, 0x30)).bl(kColliRegister)
+                .op(mr(3, 30)).op(addi(4, 0, 0x200)).bl(kFlagsSet)
+                .li32(0, vtable).op(stw(0, 0x18, 31)).op(mr(3, 31))
+                .op(lwz(30, 24, 1)).op(lwz(31, 28, 1)).op(lwz(0, 36, 1)).op(kMtlrR0).op(addi(1, 1, 32)).op(kBlr);
+            Code(m, dtor)
+                .op(kMflrR0).op(stw(0, 4, 1)).op(stwu(1, -16, 1)).bl(kGadgetDtor)
+                .op(lwz(0, 20, 1)).op(addi(1, 1, 16)).op(kMtlrR0).op(kBlr);
+            m.write32(vtable + 8u, dtor);
+        }
         cpu_.reset();
         cpu_.gpr[13] = kR13;
         range_.install();
         set_.set_object_range(&range_);
         set_.install();
-        far_world::g_enabled = far;
-        far_world::install(cpu_, range_, &set_);
+        gekko::far_world::g_enabled = far;
+        gekko::far_world::install(cpu_, range_, &set_);
     }
 
     GuestMemory& memory() { return memory_; }
     Cpu& cpu() { return cpu_; }
 
     // One layout entry at (x, 0, 0), authored range 5 (spawn 500, far 4000).
-    void entry(u32 index, ClassIndex cls, float x = 0.0f) {
+    void entry(u32 index, ClassIndex cls, float x = 0.0f, u8 link = 0u) {
         const u32 entry = 0x81060000u + index * 0x100u, slot = kSlots + index * 0x20u;
         memory_.write32(slot, entry);
         memory_.write32(slot + 0x10u, cls);
         for (u32 k = 0; k < 3u; ++k) put_f32(memory_, entry + 4u * k, k == 0u ? x : 0.0f);
         memory_.write32(entry + 0x18u, 1u);  // enabled, not live
+        memory_.write8(entry + 0x22u, link);
         memory_.write8(entry + 0x23u, 5u);
     }
     u32 slot(u32 index) const { return kSlots + index * 0x20u; }
@@ -231,10 +245,10 @@ private:
 
 void arena_tests() {
     GuestMemory memory;
-    far_world::FarArena arena;
+    gekko::far_world::FarArena arena;
     require(arena.open(memory), "(C) the arena did not map");
     const u32 a = arena.alloc(0x10), b = arena.alloc(0x50), c = arena.alloc(0x10);
-    require(a == far_world::FarArena::kBase + far_world::FarArena::kStackBytes + 0x20u, "(C) the first block");
+    require(a == gekko::far_world::FarArena::kBase + gekko::far_world::FarArena::kStackBytes + 0x20u, "(C) the first block");
     require(b == a + 0x40u && c == b + 0x80u, "(C) blocks are 32-aligned behind a 0x20 header");
     require(memory.read32(a - 0x20u + 8u) == 0x40u, "(C) the header holds the cell size like an OS heap cell");
     arena.free(b);
@@ -244,7 +258,7 @@ void arena_tests() {
     require(arena.alloc(0x60) == a, "(C) neighbouring free blocks coalesce");
     arena.free(0x80001234u);
     require(arena.stats().foreign_frees == 1u, "(C) a foreign pointer is ignored");
-    require(arena.owns(far_world::FarArena::kBase) && !arena.owns(0x81000000u), "(C) the range");
+    require(arena.owns(gekko::far_world::FarArena::kBase) && !arena.owns(0x81000000u), "(C) the range");
 }
 
 }  // namespace
@@ -254,14 +268,14 @@ int main() {
         // (A) The classification.
         for (const char* name : {"GUN_SOLDIER", "BK_SOLDIER", "BK_WORM", "BK_LARVA", "EGG_PAWN", "BLACK_DOOM",
                                  "SET GENERATOR", "BA GUNSHIP", "EggFleet", "SET_VEHICLE", "WATCH CAMERA"}) {
-            require(far_world::class_category(name) == far_world::Category::EnemyCoupled && !far_world::far_class(name),
+            require(gekko::far_world::class_category(name) == gekko::far_world::Category::EnemyCoupled && !gekko::far_world::far_class(name),
                     std::string("(A) an enemy-coupled class is far: ") + name);
         }
         for (const char* name : {"ART WORK", "ART WORK ZONE", "ART GADGET", "ART GADGET ZONE", "STICK", "JUMP_BOARD",
                                  "DASHPANEL", "SAVEPOINT"})
-            require(far_world::far_class(name), std::string("(A) a world / gadget class is not far: ") + name);
+            require(gekko::far_world::far_class(name), std::string("(A) a world / gadget class is not far: ") + name);
         for (const char* name : {"SPRING", "HINTRING", "RING", "CONTAINER", "ELEC_WALL", "PARTICLE", "an unknown name"})
-            require(!far_world::far_class(name), std::string("(A) far: ") + name);
+            require(!gekko::far_world::far_class(name), std::string("(A) far: ") + name);
 
         arena_tests();
 
@@ -293,6 +307,8 @@ int main() {
         on.entry(3u, kSavepoint);
         on.entry(5u, kSoldier);
         on.entry(6u, kSpring);
+        // (I)'s ELEC_BARRIER (candidates are taken at the layout's first pass): far beyond its 8x range, no switch table.
+        on.entry(7u, kBarrier, 20000.0f, 6u);
         const std::vector<u8> random_before = [&] {
             std::vector<u8> r(2504);
             m.read_block(kRandomGenerator, r.data(), r.size());
@@ -301,7 +317,7 @@ int main() {
 
         // (D) Beyond the original range, inside the far range: an inert far life.
         on.pass(2000.0f);
-        require(far_world::stats().far_spawns == 1u, "(D) not exactly one far life (the SAVEPOINT) began at 2000");
+        require(gekko::far_world::stats().far_spawns == 1u, "(D) not exactly one far life (the SAVEPOINT) began at 2000");
         // (G) No far life for an enemy or a SPRING: neither spawned beyond its authored range.
         require(m.read32(on.slot(5u) + 0x0Cu) == 0u && m.read32(on.slot(6u) + 0x0Cu) == 0u && on.flags(5u) == 1u &&
                     on.flags(6u) == 1u,
@@ -309,26 +325,26 @@ int main() {
         require(m.read32(on.slot(3u) + 0x0Cu) == 0u, "(D) the far life bound the slot");
         require(on.flags(3u) == 1u, "(D) the far life wrote its entry's flags (live / 0x200)");
         require(m.read32(kSentinel) == 0u, "(D) the far life registered a collider");
-        require(far_world::stats().colliders_held == 1u, "(D) the collider registration was not held");
+        require(gekko::far_world::stats().colliders_held == 1u, "(D) the collider registration was not held");
         require(m.read32(kParent + 0x14u) == 0u, "(D) the far life's task joined a live parent");
         require(m.read32(kBump) == kGameHeap, "(D) the far life allocated from the game's heap");
         std::vector<u8> random_now(2504);
         m.read_block(kRandomGenerator, random_now.data(), random_now.size());
         require(random_now == random_before, "(D) the random generator changed");
-        require(far_life_hook::in_arena(far_life_hook::arena_base + far_world::FarArena::kStackBytes + 0x20u),
+        require(far_life_hook::in_arena(far_life_hook::arena_base + gekko::far_world::FarArena::kStackBytes + 0x20u),
                 "(D) the far arena");
 
         // Still beyond: the life stays, nothing more happens.
         on.pass(1500.0f);
-        require(far_world::stats().far_spawns == 1u && far_world::stats().orig_seen == 0u, "(D) the life did not stay");
+        require(gekko::far_world::stats().far_spawns == 1u && gekko::far_world::stats().orig_seen == 0u, "(D) the life did not stay");
 
         // (E) orig_seen: the entity is ACTIVATED, not replaced: the same object (in the far arena) is bound to the slot,
         // linked under its task parent, its collider registered and its constructor's 0x200 written - what the
         // original construction makes then - and nothing is constructed (no game-heap allocation).
-        const u32 entity = far_life_hook::arena_base + far_world::FarArena::kStackBytes + 0x20u;
+        const u32 entity = far_life_hook::arena_base + gekko::far_world::FarArena::kStackBytes + 0x20u;
         require(far_life_hook::in_arena(entity), "(E) the entity");
         on.pass(400.0f);
-        require(far_world::stats().activations == 1u && far_world::stats().far_spawns == 1u,
+        require(gekko::far_world::stats().activations == 1u && gekko::far_world::stats().far_spawns == 1u,
                 "(E) orig_seen did not activate the entity (or built another)");
         require(m.read32(on.slot(3u) + 0x0Cu) != 0u && far_life_hook::in_arena(m.read32(on.slot(3u) + 0x0Cu)),
                 "(E) the slot is not bound to the entity");
@@ -347,22 +363,60 @@ int main() {
         on.pass(2000.0f);
         require(m.read32(on.slot(3u) + 0x0Cu) == bound, "(F) the active entity left before the game made it leave");
         on.destroy(bound);
-        require(far_world::stats().deactivations == 1u, "(F) the range leave did not deactivate the entity");
+        require(gekko::far_world::stats().deactivations == 1u, "(F) the range leave did not deactivate the entity");
         require(m.read32(on.slot(3u) + 0x0Cu) == 0u && (on.flags(3u) & 2u) == 0u, "(F) the slot was not released");
         require(m.read32(kSentinel) == 0u, "(F) the collider was not removed");
         require(m.read32(kParent + 0x14u) == 0u && m.read32(bound + 0x10u) == 0u, "(F) the task was not unlinked");
-        require(far_world::stats().far_spawns == 1u, "(F) another entity was built");
+        require(gekko::far_world::stats().far_spawns == 1u, "(F) another entity was built");
         on.pass(1500.0f);
-        require(far_world::stats().far_spawns == 1u && m.read32(on.slot(3u) + 0x0Cu) == 0u,
+        require(gekko::far_world::stats().far_spawns == 1u && m.read32(on.slot(3u) + 0x0Cu) == 0u,
                 "(F) the inactive entity was replaced or bound");
 
         // (H) Back within the original range: the SAME object is activated again.
         on.pass(400.0f);
-        require(far_world::stats().activations == 2u && m.read32(on.slot(3u) + 0x0Cu) == bound,
+        require(gekko::far_world::stats().activations == 2u && m.read32(on.slot(3u) + 0x0Cu) == bound,
                 "(H) the entity was not activated again (one lifetime)");
         require(m.read32(kSentinel) == 1u && m.read32(kParent + 0x14u) == bound && (on.flags(3u) & 0x202u) == 0x202u,
                 "(H) the reactivation did not make the construction's side effects again");
         require(m.read32(kBump) == kGameHeap + 0x200u, "(H) the reactivation constructed an object");
+
+        // (I) ELEC_BARRIER (switch-aware, far range = the land's): entry 7 at x = 20000, link 6; the eye at 400. It got no
+        // entity in (D)-(H): no host view, so its range was 8x the authored one.
+        require(gekko::far_world::far_class("ELEC_BARRIER") && gekko::far_world::far_class("ELEC_FIREWALL") &&
+                    gekko::far_world::far_class("ELEC_BIGBLOCK"),
+                "(I) an ELEC far class is not far");
+        const u64 spawns_before = gekko::far_world::stats().far_spawns;
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before, "(I) an entity without a host view beyond 8x range");
+        ::far_world::HostView view;
+        view.valid = true;
+        view.horizon = 50000.0f;
+        ::far_world::publish_view(0, view);
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before, "(I) an entity before the switch table exists");
+        m.write32(kSwitchHolderCache, kSwitchHolder);
+        m.write32(kSwitchHolder, kSwitchTable);
+        m.write32(kSwitchTable + 6u * 8u, 1u);
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before, "(I) an entity while switch[link] == 1");
+        m.write32(kSwitchTable + 6u * 8u, 0u);
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before + 1u && m.read32(on.slot(7u) + 0x0Cu) == 0u &&
+                    on.flags(7u) == 1u,
+                "(I) no inert entity at the horizon with the switch closed");
+        m.write32(kSwitchTable + 6u * 8u, 1u);
+        on.pass(400.0f);
+        require(gekko::far_world::stats().switch_ends == 1u, "(I) the entity did not end when its switch became 1");
+        m.write32(kSwitchTable + 6u * 8u, 0u);
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before + 2u, "(I) the entity was not built again");
+        far_world_hook::point_land_shown = [](const float*) { return false; };
+        on.pass(400.0f);
+        require(gekko::far_world::stats().region_ends == 1u, "(I) the land gate did not end the entity");
+        on.pass(400.0f);
+        require(gekko::far_world::stats().far_spawns == spawns_before + 2u, "(I) an entity while its land is not shown");
+        far_world_hook::point_land_shown = nullptr;
+        ::far_world::clear_views();
 
         std::printf("far world activation: one entity per entry - inert (no bind, flag, collider, task parent, "
                     "game-heap allocation or random draw) until orig_seen, activated in place (bound, linked, registered, "

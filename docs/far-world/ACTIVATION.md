@@ -316,3 +316,97 @@ changes, so the user chose E7 in both modes (act30, commit 0f4a527): `rec-west1`
   (docs/GAME_ERRATA.md E7); behaviour, audio and screenshots equal. With `SHADOW_ERRATA_E7=0`: 12 / 12.
 - A/B Westopolis Far World OFF x10 vs step 15 (fcee6b64): cycles 62.34 [61.69..66.09] G vs 62.75 [61.99..65.93] G
   (+0.67 %, spreads overlap), CPU 20.84 vs 20.92 s, peak resident 216.8 vs 217.0 MB: not slower beyond the spread.
+
+## 10. The ELEC classes and the land's far range (branch `rewrite/ds-far-classes`, 2026-12-02)
+
+Record: `distance-streaming-re\r4-03-dev-vs-shipping-and-circuit-door\README.md` (rules R1-R4), the pop-in oracle
+(`POPIN_ORACLE.md`). Decompiles: `H:\ShadowTheHedgehogDiskGC_Extract\ghidra\decomp`. Code: `far_world/entity_range.cpp`
+(`kClassLives`, `may_live`, `within_far_range`, `switch_closed`), `gekko/far_world_hook.h` (`point_land_shown`),
+`scaffold/rw_driver/far_world.cpp` (`far_world_point_land_shown`).
+
+### 10.1 Three more far classes (VERIFIED in the decompiles unless marked)
+
+| Class | Create / ctor / deleting dtor / update, size | State word (intact) | Holder | Constructor side effects (all made inside the far run) | Placed again at a deactivation |
+|---|---|---|---|---|---|
+| ELEC_BARRIER | 0x80263BC0 / 0x8026401C / 0x80263F88 / 0x80263E58, 0x50 (vtable 0x8054D094) | +0x48: 0 closed (intact); 1 opening -> Slot_Remove 0x8015AB78 | +0x3C | entry reads (0x800CA2FC / 0x800CA2BC / 0x800CA248 / 0x800CA1A4: position, rotation, link -> +0x40, type -> +0x30); model holder from BARRIER.BIN (0x801641F4); colliders per type (0x801623AC -> 0x80162468 -> 0x800C85DC: each registered with 0x800C4F74, held); the collider attribute 0x30301 / 0x30302 (vcall +0x58 = 0x800C0C78: a word in the collider's shape, not a sound); the switch read (0x800CBA84 -> 0x80169430); ApplyMatrix 0x80263C44 | none: its pose never changes (0x80263C44 rebuilds the same matrix every update) |
+| ELEC_FIREWALL | 0x801F68EC / 0x801F75F8 / 0x801F7268 / 0x801F7024, 0xB8 (vtable 0x80543364) | +0x50: 0 wait, 1 rise, 2 settle, 3 rest (intact); 4 broken -> fragments 0x801F6970, Slot_Remove | +0x4C | entry and misc (0x14 bytes: scale x/y/z, search range, initial Y); holder from FIREWALL.BIN; colliders (0x801622EC: by name -> 0x80162468 -> 0x800C85DC -> 0x800C4F74, held) and their scale / offset (0x80161BB4 / 0x80161B24); a motion of the holder with two member callbacks (0x80054EF8: writes the motion object only; ticked by the holder's tick, which only the update runs); pose 0x801F6B00 | 0x801F6B00 (holder matrix from +0x54), 0x801F6DD4 (collider offsets from +0x54) |
+| ELEC_BIGBLOCK | 0x80158A10 / 0x8015922C / 0x8015918C / 0x80158F58, 0x70 (vtable 0x8052BE24) | +0x5C: 0 wait, 1 move, 2 settle, 3 rest (intact) | +0x54 | entry and misc (0x1C bytes); holder from BIGBLOCK.BIN; colliders when misc word +0x48 != 0 (0x801622EC as above, held; scale / offset 0x80158D68); pose 0x80158A94 | 0x80158A94 (holder matrix from +0x60) |
+
+None of the three constructors reaches the random generator (factories.tsv `rng_reach` empty), makes a task, an effect,
+a sound request or a layout-state write (Slot_WriteMisc 0x800CA150 is in ELEC_BARRIER's ResetFromOwner 0x80263D34, which
+only the layout's restart calls on a live object). Their updates (sounds 0x7242 / 0x723D, the player-distance triggers
+0x80158C88 / 0x801F6CF4, the switch poll, Slot_Remove) run only while the entity is active, i.e. as in the original.
+
+**Resources** (coordinator's note on r5-01 S1b, the gadget TXD purge): an entity is built by the class's own constructor
+from the stage's own resources, the same ones the original object uses at `orig_seen`; it never makes a model the stage
+did not request. For the three classes in Mad Matrix (`r5-01 _scratch\adb_purge.tsv`): DE0403BARRIER1-3.ADB (96 frame
+references) and DE0000FIREWALL3.ADB (16) are not in the archive TXD (resolved elsewhere), DE0000BIGBLOCK1-4_1.ADB keep
+48 of 64 frame textures and resolve 16 elsewhere: no frame texture is purged (VERIFIED from the table).
+
+### 10.2 The rules
+
+- **R1 (one entity, ClassLife).** As the eight first classes (section 2), with the class's holder offset
+  (`ClassLife::holder`; the first eight have +0x38) and, for the two classes whose update moves the model, the
+  placement functions run after a deactivation put the state back (`ClassLife::place`, as a far run, so the model's
+  frames are synced inside it). A broken FIREWALL (state 4) or an opening BARRIER (state 1) is not intact: destroyed for
+  good as the original destroys it (both Slot_Remove themselves, so the entry gets no new entity).
+- **R2 (switch, ELEC_BARRIER).** An entity exists only while switch[entry link] is not 1 (`switch_closed`: a read of
+  the table the getter 0x800CBA84 returns - its holder cached at 0x805EF7A0, words at table + 8 x link). Before the
+  table's holder exists no entity is begun (the getter would make it, and register its static destructor, inside a far
+  run). An inactive entity whose switch becomes 1 ends at the next pass ("switch"). An active one opens and removes
+  itself as in the original; a deactivation is refused when the switch is 1.
+- **R3 (the land's far range).** `FarRange::Land`: the entry is within the host horizon of the published view
+  (`far_render.h`: the stage's farthest corner from the eye, so every point of the stage) and the land at its position
+  is shown from the current eye region (`far_world_hook::point_land_shown`: some non-whole-stage, non-backdrop block
+  whose BDT box holds the point is in the guest's current mask, or is drawn by the host there - not forced out by
+  BlockChange, V3, not co-located with an eye region, V5; a point in no such box is shown). The entity ends when its land
+  stops being shown ("region") and is built again when it is shown. Without a published view (the DEV exe: legacy
+  renderer, no Far World land) Land falls back to 8x the authored range.
+- **R4** unchanged: activation at `orig_seen`, deactivation at the original range leave, gameplay ranges untouched.
+
+### 10.3 The circuit-board door of Mad Matrix (VERIFIED live, `rec-dev1`)
+
+- **Census** (DEV exe, `GEKKO_CALL_CENSUS` on the 44 creates of every class placed in stg0403 plus ELEC_BARRIER's
+  constructor and destructor, `r3` word 0 = entry; slots 0x809A6288 + 0x20 x index): ELEC_BARRIER cmn #8 created at
+  game time 48.27 s and destroyed at 63.87 s (opened: its switch, link 1), cmn #55 created at 73.63 s and destroyed at
+  103.18 s; ELEC_WALL cmn #16-#24 (the 3 x 3 crystal-wall grid, links 2 / 3) at 57.40 s; ELEC_ACCESS cmn #63 at 85.62
+  s and 100.92 s. Far World ON and OFF give the same census. **No layout object of any stg0403 class is created
+  between 109.2 s and the end of the tape (149 s)**: the F8 point at 125.96 s marks no spawn; at that moment the player
+  stands on the terminal bridge (pictures, frames 7100-7160).
+- **Pictures** (1920 x 1080, step 18 shipping `--far-world` vs this branch's exe fc3, same tape and frames): at render
+  frame 2400 (stage clock 0:08.44, the corridor start) the yellow circuit-pattern door at the corridor's end -
+  ELEC_BARRIER cmn #8, BARRIER.BIN, its ADB circuit pattern - is drawn by fc3 and absent in step 18; by frame 2960
+  both show it (step 18 builds it at 100 x 10 = 1,000 units); it opens with the white flash of its state 1 at frames
+  3360-3400 in both. `.build\fc-scratch\door_before_after.png` (crops), full frames `.build\fcruns\door-fc3-on\s-2400.png`
+  and `.build\fcruns\bar-ship-on\s-2400.png`. The identity is therefore ELEC_BARRIER (r4-03's ranking 1), entry cmn #8
+  rather than #55 (#55 is never in view on this tape: frames 3700-4140 are equal ON / OFF but for the shaft's far land).
+- The green "barrier set to keep out any intruders" (frames 3530-3760) is the ELEC_WALL crystal grid assembling after
+  its ELEC_WALLSWITCH fired - gameplay, not a range spawn.
+- **ELEC_WALL stays at the original rule** (VERIFIED): its constructor 0x801F9CA4 draws the random generator four times
+  (0x8040FAE0 at 0x801F9EC0 / 0x801F9F0C / 0x801F9F34 / 0x801F9F5C: fly-in spin axis and speeds), so a construction
+  that is not made at `orig_seen` changes the random sequence; and it places its model and collider from members
+  +0x74..+0x7C that nothing writes before its switch fires (r3-05 finding 6), so its pre-trigger pose depends on stale
+  heap bytes. Making it far needs the four draws made again at the activation (the constructor's own code path) and an
+  erratum that defines +0x74..+0x7C - both are decisions for the user.
+
+### 10.4 Results (exe fc3, md5 e4fa5115, commit of this section's code a0ad68e)
+
+- Gate, original path (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, `SHADOW_ERRATA_E8=0`, passed in-process as an
+  array; every run's errata line E7 c=0, E8 off): **PASS 12 / 12**.
+- Gate, modern path (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12 equal to the references; the two state.json digests are the
+  current modern ones, Westopolis 3180204493e7 and Final Haunt 4700079a19a9 (E7 c=6 / 8).
+- Far World ON = OFF (checkpoint logs): Westopolis tape 315 / 315, Final Haunt tape 119 / 119, `rec-west1` 239 / 239 with 3 and with 4 jets, `rec-madmatrix1` 469 / 469, `rec-play1` every group but mission (84 lines, the mission manager's pointer
+  words as before), `rec-dev1` as recorded (4 jets) 139 / 139 recorded checkpoints matched ON and OFF, ON = OFF 199 /
+  199 lines. fc3 ON equals step 18 ON on every line of Westopolis, Final Haunt, `rec-madmatrix1` and `rec-play1`.
+- Hand-over (`SHADOW_FAR_WORLD_HANDOVER`, `.build\fc-scratch\analyze_ho.ps1`): ELEC_BARRIER 7 and ELEC_BIGBLOCK 13
+  activations seen (drawn before and after) on `rec-madmatrix1`, `rec-play1`, `rec-dev1`: 0 frames without a draw, 0
+  parts lost, 0 alpha dips, 0 pose jumps. No ELEC_FIREWALL hand-over happens on these tapes. For the first eight
+  classes the analyzer's figures are identical to step 18's traces (same tapes).
+- Speed (exclusive A/B, Westopolis, vs step 18 md5 83254e69): OFF x10 cycles 61.23 [60.99..61.56] G -> 61.27
+  [61.12..61.58] G, CPU 20.43 -> 20.46 s (inside the spread); ON x5 cycles 66.89 [66.81..67.61] G -> 67.23
+  [66.95..67.52] G (inside the spread). Westopolis has no ELEC class: the added cost there is the per-candidate class
+  pointer. Mad Matrix (`rec-madmatrix1`, not exclusive): 564 entities built far vs 54 (the 59 ELEC entries are built at
+  every layout load / restart: 502 ended by layout resets), arena peak 178,720 vs 17,632 bytes, peak resident 232.6 vs
+  231.5 MB; inside far runs 0 effects, 0 random draws.
+- Pattern phase: the barrier's circuit pattern runs from its construction (stage start), not from `orig_seen`, so its
+  phase differs from step 18's (pixels of the door only; INFERRED presentation, checkpoints equal).

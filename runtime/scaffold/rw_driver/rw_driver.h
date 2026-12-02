@@ -351,6 +351,9 @@ public:
     void far_world_mask_overrides(const s32* overrides, u32 count);
     // The same owner's hook: the point its mask build tested (region rule V7); null when it tested none.
     void far_world_mask_point(const float* point);
+    // The far-class entity layer's hook (gekko/far_world_hook.h point_land_shown, range R3): the land at `point` is
+    // drawn from the current eye region (the last pass's masks).
+    bool far_world_point_land_shown(const float* point) const;
     // The land layer a render-class flags word names (layers.cpp).
     static shadow::render::EffectLayer land_layer_of(u32 flags) noexcept;
     // Diagnostics: GEKKO_MATERIAL_PROBE (material_probe.h).
@@ -1064,6 +1067,7 @@ private:
         std::uint32_t space_withhold = 0;
         std::uint64_t space_hidden = 0;  // block layers withheld as another space (V8b)
         bool masks_read = false;
+        bool region_gate_ready = false;  // the masks below were read at least once on this stage (point_land_shown)
         int last_layer = 99;     // the last layer drawn this pass (a lower one starts a new pass: frame or viewport)
         u32 pending = 0;         // layers waiting for a synchronised camera
         u32 done = 0;            // layers drawn this pass

@@ -30,9 +30,11 @@
 #include <vector>
 
 #include "far_world/far_arena.h"
+#include "far_world/far_render.h"
 #include "far_world/far_world.h"
 #include "gekko/cpu.h"
 #include "gekko/far_life_hook.h"
+#include "gekko/far_world_hook.h"
 #include "gekko/game_memory_end.h"
 #include "gekko/guest_memory.h"
 #include "gekko/native_guest_call.h"
@@ -99,9 +101,8 @@ constexpr u32 kSlotObject = 0x0Cu;  // the slot's live object (0x800CA0B8)
 constexpr u32 kObjectSlot = 0x28u;  // Gadget +0x28: its slot
 constexpr u32 kObjectFresh = 0x2Cu; // the class's own members start here (0x8015AE00 writes up to +0x28)
 
-// ---- the model holder (GadgetModelInfo, object +0x38 in every far class: each constructor assigns it there,
-// 0x800CE7D8(this + 0x38)) ---------------------------------------------------------------------------------------------
-constexpr u32 kObjectHolder = 0x38u;
+// ---- the model holder (GadgetModelInfo): object +0x38 in the first eight far classes (each constructor assigns it
+// there, 0x800CE7D8(this + 0x38)), elsewhere in the ELEC classes - ClassLife::holder ------------------------------------
 constexpr u32 kHolderTimers = 0x38u;      // +0x38 timer, +0x3C bits, +0x40 blink timer, +0x44 fade alpha, +0x48 step
 constexpr u32 kHolderBits = 0x3Cu;        // bit 2 hidden, 4/5 blink, 6 parts in _AL_, 7 fading, 8 out, 9 in, 10 faded
 constexpr u32 kHolderAlpha = 0x44u;
@@ -121,6 +122,12 @@ struct Release {
     u32 offset = 0, function = 0, arg2 = 0;
     bool with_arg2 = false;
 };
+// The far range of a class (docs/far-world/ACTIVATION.md section 10): Authored = props_scale x the authored range (the
+// first eight classes); Land = the land's own visibility (rule R3 of distance-streaming-re r4-03): the entry is within
+// the host horizon (far_world/far_render.h: the stage's farthest corner from the eye, so every point of the stage) and
+// the land around it is drawn from the current eye region (far_world_hook::point_land_shown: region rules V3 / V5).
+// Without a published host view (the legacy renderer of the DEV exe) Land falls back to Authored.
+enum class FarRange : u8 { Authored, Land };
 struct ClassLife {
     std::string_view name;
     u32 create, dtor, size;   // the factory create (its activation point), the deleting destructor, the object size
@@ -128,10 +135,25 @@ struct ClassLife {
     u32 state_max;
     Release release[2];
     bool timers;        // DASHPANEL / JUMP_BOARD: 16 bytes at **(object + 0x40)
+    u32 holder = 0x38u; // the object's GadgetModelInfo pointer (the eight first classes: +0x38)
+    FarRange range = FarRange::Authored;
+    bool switch_link = false;  // R2: no entity while switch[entry link] == 1 (the constructor's own "done at once")
+    u32 place[3] = {0u, 0u, 0u};  // (object): re-placed after a deactivation put the state back (pose, colliders, look)
 };
 constexpr u32 kEmitterReset = 0x801D48FCu;    // (emitter): stop and clear a sound emitter member
 constexpr u32 kParticlesReset = 0x800CCB80u;  // (shared_ptr<particle set>*): reset to empty
 constexpr u32 kHolderPtrDtor = 0x800CDB44u;   // (shared_ptr<GadgetModelInfo>*, -1): release
+// The ELEC classes of Mad Matrix (docs/far-world/ACTIVATION.md section 10; decompiles in ghidra\decomp):
+//  ELEC_BARRIER  create 0x80263BC0 (new 0x50) ctor 0x8026401C, vtable 0x8054D094: dtor 0x80263F88, update 0x80263E58;
+//                state +0x48 (0 closed; 1 opening, then Slot_Remove), holder +0x3C, link +0x40 (= entry +0x22);
+//                its pose never changes (0x80263C44 every update from the entry's transform).
+//  ELEC_FIREWALL create 0x801F68EC (0xB8) ctor 0x801F75F8, vtable 0x80543364: dtor 0x801F7268, update 0x801F7024;
+//                state +0x50 (0 wait, 1 rise, 2 settle, 3 rest; 4 broken: fragments, Slot_Remove), holder +0x4C; pose
+//                0x801F6B00 (holder matrix from +0x54), colliders 0x801F6DD4 (their scale / offset from +0x54). Its
+//                look 0x801F6EEC (a material colour from +0x5C) is not re-made: it writes the model's material, which
+//                the next update writes again.
+//  ELEC_BIGBLOCK create 0x80158A10 (0x70) ctor 0x8015922C, vtable 0x8052BE24: dtor 0x8015918C, update 0x80158F58;
+//                state +0x5C (0 wait, 1 move, 2 settle, 3 rest), holder +0x54; pose 0x80158A94 (from +0x60).
 constexpr ClassLife kClassLives[] = {
     {"ART GADGET", 0x800E4360u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
     {"ART GADGET ZONE", 0x800E42D0u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
@@ -141,7 +163,15 @@ constexpr ClassLife kClassLives[] = {
     {"SAVEPOINT", 0x801177D8u, 0x801187E8u, 0x58u, 0x48, 2u, {{0x40u, kHolderPtrDtor, 0xFFFFFFFFu, true}, {}}, false},
     {"DASHPANEL", 0x800FF3D8u, 0x800FF894u, 0x50u, -1, 0u, {{}, {}}, true},
     {"JUMP_BOARD", 0x8010E8FCu, 0x8010ED38u, 0x58u, -1, 0u, {{}, {}}, true},
+    {"ELEC_BARRIER", 0x80263BC0u, 0x80263F88u, 0x50u, 0x48, 0u, {{}, {}}, false, 0x3Cu, FarRange::Land, true, {}},
+    {"ELEC_FIREWALL", 0x801F68ECu, 0x801F7268u, 0xB8u, 0x50, 3u, {{}, {}}, false, 0x4Cu, FarRange::Land, false,
+     {0x801F6B00u, 0x801F6DD4u, 0u}},
+    {"ELEC_BIGBLOCK", 0x80158A10u, 0x8015918Cu, 0x70u, 0x5C, 3u, {{}, {}}, false, 0x54u, FarRange::Land, false,
+     {0x80158A94u, 0u, 0u}},
 };
+// The link-switch table (0x800CBA84 -> the static 0x805EF79C, cached at 0x805EF7A0; 0x80169430: word [table + 8 x link]
+// for a link in [0, 0x100)), read only.
+constexpr u32 kSwitchHolderCache = 0x805EF7A0u;
 const ClassLife* class_life(std::string_view name) {
     for (const ClassLife& c : kClassLives)
         if (c.name == name) return &c;
@@ -164,6 +194,11 @@ constexpr ClassRow kClasses[] = {
     {"JUMP_BOARD", Category::Gadget},
     {"DASHPANEL", Category::Gadget},
     {"SAVEPOINT", Category::Gadget},
+    // (b) the Mad Matrix ELEC gadgets (ACTIVATION.md section 10): constructors that read only the entry, its misc
+    // words, the link switch (ELEC_BARRIER) and the class's BIN; colliders and nothing else registered.
+    {"ELEC_BARRIER", Category::Gadget},
+    {"ELEC_FIREWALL", Category::Gadget},
+    {"ELEC_BIGBLOCK", Category::Gadget},
     // (c) enemies: the 14 core-based classes (core ctor 0x8018F80C) and the larva nest.
     {"GUN_SOLDIER", Category::EnemyCoupled},
     {"GUN_BEETLE", Category::EnemyCoupled},
@@ -548,7 +583,7 @@ public:
             if (l.active) continue;  // the original game's object now
             const u32 slot = base + index * kSlotSize;
             const bool keep = may_live(c, slot, l.object != 0u);
-            if (l.object != 0u && !keep) end_life(c, index, "far_out");
+            if (l.object != 0u && !keep) end_life(c, index, why_not_);
             else if (l.object == 0u && keep && !l.refused) begin_life(c, index, slot);
         }
     }
@@ -745,6 +780,11 @@ public:
                      static_cast<unsigned long long>(g_stats.far_frames_synced),
                      static_cast<unsigned long long>(g_stats.orphan_tasks));
         std::fprintf(stderr,
+                     "far world ELEC classes: ended by their switch %llu, by their land region %llu; poses placed again %llu\n",
+                     static_cast<unsigned long long>(g_stats.switch_ends),
+                     static_cast<unsigned long long>(g_stats.region_ends),
+                     static_cast<unsigned long long>(g_stats.replaced_poses));
+        std::fprintf(stderr,
                      "far world arena: %llu allocations, %llu frees, %llu failed, %llu foreign frees; live %u blocks / %u "
                      "bytes, peak %u bytes\n",
                      static_cast<unsigned long long>(a.allocs), static_cast<unsigned long long>(a.frees),
@@ -843,6 +883,7 @@ private:
         candidates_built_ = true;
         candidates_.clear();
         candidate_.fill(false);
+        class_of_.fill(nullptr);
         const u32 base = c.mem_read32(manager_ + kManagerSlots);
         for (u32 index = 0; index < kSlotCount; ++index) {
             const u32 slot = base + index * kSlotSize;
@@ -860,6 +901,7 @@ private:
             candidates_.push_back(index);
             candidate_[index] = true;
             class_names_[index] = name;
+            class_of_[index] = class_life(name);
         }
         trace("{\"e\":\"candidates\",\"n\":%zu}", candidates_.size());
     }
@@ -870,9 +912,11 @@ private:
 
     // Whether the entry may have an inactive entity now: the original does not have its object and would not build it
     // in this pass, nothing of the original's rules would keep an object of it away (disabled, held, data error, an
-    // event's restriction, the global leave), and an eye is within the far range (`alive`: within the far range plus
-    // the leave margin, the hysteresis of an entity that exists).
+    // event's restriction, the global leave, a switch-aware class's open switch), and an eye is within the far range
+    // (`alive`: within the far range plus the leave margin, the hysteresis of an entity that exists). `why_not_` names
+    // the reason an existing entity ends.
     bool may_live(Cpu& c, u32 slot, bool alive) {
+        why_not_ = "far_out";
         const u32 entry = c.mem_read32(slot);
         if (!guest_pointer(entry)) return false;
         const u32 flags = c.mem_read32(entry + kEntryFlags);
@@ -881,7 +925,25 @@ private:
         if (!entry_may_live(c, flags)) return false;
         if (static_cast<s32>(c.mem_read32(slot + kSlotFactoryIndex)) < 0) return false;
         if (NativeSetManager::original_would_spawn(c, manager_, slot, eye_ptrs_.data(), eye_count_)) return false;
-        return within_far_range(c, entry, alive);
+        const int index = slot_index(c, slot);
+        const ClassLife* cls = index >= 0 ? class_of_[static_cast<u32>(index)] : nullptr;
+        if (cls != nullptr && cls->switch_link && !switch_closed(c, entry)) {
+            why_not_ = "switch";
+            return false;
+        }
+        return within_far_range(c, entry, alive, cls);
+    }
+
+    // R2 (ELEC_BARRIER): its constructor ends the object at once when switch[link] == 1, and its update opens it when
+    // the switch becomes 1; an entity exists only while the switch is not 1. Read only (the getter 0x800CBA84 makes the
+    // table's holder on its first call: before that no entity is begun, so a far construction never makes it).
+    static bool switch_closed(Cpu& c, u32 entry) {
+        const u32 holder = c.mem_read32(kSwitchHolderCache);
+        if (!guest_pointer(holder)) return false;
+        const u32 table = c.mem_read32(holder);
+        if (table == 0u) return true;  // 0x80169430 reads 0 then
+        if (!guest_pointer(table)) return false;
+        return c.mem_read32(table + 8u * c.mem_read8(entry + kEntryLink)) != 1u;
     }
 
     // Enabled, not held, not asked to leave, no data error, not restricted by an event or the global leave (non-ds1).
@@ -895,8 +957,22 @@ private:
         return true;
     }
 
-    bool within_far_range(Cpu& c, u32 entry, bool alive) const {
+    bool within_far_range(Cpu& c, u32 entry, bool alive, const ClassLife* cls) {
         const setobj::Vec3 position = read_vec(c, entry);
+        // R3: a Land class follows the land's visibility - within the host horizon of the published view (the stage's
+        // farthest corner from the eye: every point of the stage) and its land shown from the current eye region.
+        ::far_world::HostView view;
+        if (cls != nullptr && cls->range == FarRange::Land && ::far_world::view(0, &view) && view.valid) {
+            const float dx = position.x - view.eye.x, dy = position.y - view.eye.y, dz = position.z - view.eye.z;
+            const float horizon = alive ? view.horizon * (1.0f + g_config.leave_margin) + 50.0f : view.horizon;
+            if (dx * dx + dy * dy + dz * dz > horizon * horizon) return false;
+            const float p[3] = {position.x, position.y, position.z};
+            if (far_world_hook::point_land_shown != nullptr && !far_world_hook::point_land_shown(p)) {
+                why_not_ = "region";
+                return false;
+            }
+            return true;
+        }
         const float radius = far_radius(c, entry);
         const float limit = alive ? radius * (1.0f + g_config.leave_margin) + 50.0f : radius;
         for (u32 k = 0; k < eye_count_; ++k)
@@ -1002,7 +1078,7 @@ private:
         const u32 o = l.object;
         l.fresh.resize(l.cls->size - kObjectFresh);
         c.guest_memory().read_block(o + kObjectFresh, l.fresh.data(), l.fresh.size());
-        const u32 holder = c.mem_read32(o + kObjectHolder);
+        const u32 holder = c.mem_read32(o + l.cls->holder);
         for (u32 k = 0; k < 5u; ++k) l.holder_fresh[k] = object_pointer(holder) ? c.mem_read32(holder + kHolderTimers + 4u * k) : 0u;
         if (l.cls->timers) {
             const u32 block = timers_block(c, o);
@@ -1153,7 +1229,8 @@ private:
         // Why the gate marked it done (0x8015AC7C, 0x800E43F0): asked to leave (entry flag 4, or the global leave of a
         // non-ds1 entry), removed / killed (Slot_Remove clears the enabled bit) - or every player out of its range, the
         // only reason left when the entry may still live.
-        if (teardown_ || !intact || !entry_may_live(c, flags) || !within_far_range(c, entry, false)) {
+        if (teardown_ || !intact || !entry_may_live(c, flags) || !within_far_range(c, entry, false, l.cls) ||
+            (l.cls->switch_link && !switch_closed(c, entry))) {
             if (!intact) ++g_stats.broken_destroyed;
             ++g_stats.destroyed_active;
             forget(static_cast<u32>(index));  // destroyed for good; slot_released builds the entry afresh if it may
@@ -1170,7 +1247,7 @@ private:
             if (r.with_arg2) call_game(c, r.function, kSchedulerDtorLink, {object + r.offset, r.arg2});
             else call_game(c, r.function, kSchedulerDtorLink, {object + r.offset});
         }
-        const u32 holder = c.mem_read32(object + kObjectHolder);
+        const u32 holder = c.mem_read32(object + l.cls->holder);
         if (object_pointer(holder)) {
             if ((c.mem_read32(holder + kHolderBits) & kHolderHidden) != 0u && (l.holder_fresh[1] & kHolderHidden) == 0u)
                 call_game(c, kHolderShowAll, kSchedulerDtorLink, {holder});
@@ -1218,6 +1295,15 @@ private:
                 ++g_stats.children_lost;
             }
         }
+        // A class whose update moves its model (ELEC_FIREWALL, ELEC_BIGBLOCK): its pose and its colliders' offsets
+        // placed again from the state just put back, by the class's own placement functions, as a far run (its frames
+        // synced inside it, as a far construction's).
+        for (const u32 place : l.cls->place) {
+            if (place == 0u) continue;
+            u32 ignored = 0;
+            (void)run_far(c, place, kSchedulerDtorLink, {object}, ignored, "place", class_names_[index]);
+            ++g_stats.replaced_poses;
+        }
         l.active = false;
         ++g_stats.deactivations;
         trace("{\"e\":\"deact\",\"f\":%u,\"slot\":%d}", frame(c), index);
@@ -1233,10 +1319,10 @@ private:
         const u32 base = c.mem_read32(manager_ + kManagerSlots);
         for (const u32 index : candidates_) {
             const Life& l = lives_[index];
-            if (!l.active || c.mem_read32(l.object + kObjectHolder) != holder) continue;
+            if (!l.active || l.cls == nullptr || c.mem_read32(l.object + l.cls->holder) != holder) continue;
             const u32 slot = base + index * kSlotSize;
             const u32 entry = c.mem_read32(slot);
-            if (!entry_may_live(c, c.mem_read32(entry + kEntryFlags)) || !within_far_range(c, entry, false)) return false;
+            if (!entry_may_live(c, c.mem_read32(entry + kEntryFlags)) || !within_far_range(c, entry, false, l.cls)) return false;
             ++g_stats.fades_kept_visible;
             return true;
         }
@@ -1271,6 +1357,8 @@ private:
         l = Life{};
         l.refused = refused;
         if (std::strcmp(why, "far_out") == 0) ++g_stats.far_leaves;
+        else if (std::strcmp(why, "switch") == 0) ++g_stats.switch_ends;
+        else if (std::strcmp(why, "region") == 0) ++g_stats.region_ends;
         else if (std::strcmp(why, "refused") != 0) ++g_stats.reset_ends;
         trace("{\"e\":\"end\",\"f\":%u,\"slot\":%u,\"why\":\"%s\"}", frame(c), index, why);
     }
@@ -1329,6 +1417,7 @@ private:
         candidates_built_ = false;
         candidates_.clear();
         candidate_.fill(false);
+        class_of_.fill(nullptr);
         manager_ = 0u;
         eye_count_ = 0u;
         teardown_ = false;
@@ -1415,7 +1504,7 @@ private:
             const Life& l = lives_[index];
             trace_slots_[index].active = l.active;
             if (l.object == 0u) continue;
-            const u32 holder = c.mem_read32(l.object + kObjectHolder);
+            const u32 holder = l.cls != nullptr ? c.mem_read32(l.object + l.cls->holder) : 0u;
             if (!object_pointer(holder)) continue;
             u32 n = 0;
             for_each_part(c, holder, [&](u32, u32 clump) {
@@ -1429,6 +1518,8 @@ private:
     std::array<Life, kSlotCount> lives_{};
     std::array<bool, kSlotCount> candidate_{};
     std::array<std::string, kSlotCount> class_names_{};
+    std::array<const ClassLife*, kSlotCount> class_of_{};
+    const char* why_not_ = "far_out";  // why may_live said no (an existing entity's end)
     std::vector<u32> candidates_;
     bool candidates_built_ = false;
     std::array<u32, 2> eye_ptrs_{};
@@ -1474,6 +1565,12 @@ Category class_category(std::string_view name) noexcept {
 bool far_class(std::string_view name) noexcept {
     const Category category = class_category(name);
     return category == Category::World || category == Category::Gadget;
+}
+
+FarRangeRule far_range_rule(std::string_view name) noexcept {
+    const ClassLife* life = far_class(name) ? class_life(name) : nullptr;
+    if (life == nullptr) return FarRangeRule::None;
+    return life->range == FarRange::Land ? FarRangeRule::Land : FarRangeRule::Authored;
 }
 
 void set_config(const Config& config) noexcept { g_config = config; }
