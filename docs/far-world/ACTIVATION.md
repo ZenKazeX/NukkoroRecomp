@@ -363,3 +363,50 @@ references) and DE0000FIREWALL3.ADB (16) are not in the archive TXD (resolved el
   stops being shown ("region") and is built again when it is shown. Without a published view (the DEV exe: legacy
   renderer, no Far World land) Land falls back to 8x the authored range.
 - **R4** unchanged: activation at `orig_seen`, deactivation at the original range leave, gameplay ranges untouched.
+
+### 10.3 The circuit-board door of Mad Matrix (VERIFIED live, `rec-dev1`)
+
+- **Census** (DEV exe, `GEKKO_CALL_CENSUS` on the 44 creates of every class placed in stg0403 plus ELEC_BARRIER's
+  constructor and destructor, `r3` word 0 = entry; slots 0x809A6288 + 0x20 x index): ELEC_BARRIER cmn #8 created at
+  game time 48.27 s and destroyed at 63.87 s (opened: its switch, link 1), cmn #55 created at 73.63 s and destroyed at
+  103.18 s; ELEC_WALL cmn #16-#24 (the 3 x 3 crystal-wall grid, links 2 / 3) at 57.40 s; ELEC_ACCESS cmn #63 at 85.62
+  s and 100.92 s. Far World ON and OFF give the same census. **No layout object of any stg0403 class is created
+  between 109.2 s and the end of the tape (149 s)**: the F8 point at 125.96 s marks no spawn; at that moment the player
+  stands on the terminal bridge (pictures, frames 7100-7160).
+- **Pictures** (1920 x 1080, step 18 shipping `--far-world` vs this branch's exe fc3, same tape and frames): at render
+  frame 2400 (stage clock 0:08.44, the corridor start) the yellow circuit-pattern door at the corridor's end -
+  ELEC_BARRIER cmn #8, BARRIER.BIN, its ADB circuit pattern - is drawn by fc3 and absent in step 18; by frame 2960
+  both show it (step 18 builds it at 100 x 10 = 1,000 units); it opens with the white flash of its state 1 at frames
+  3360-3400 in both. `.build\fc-scratch\door_before_after.png` (crops), full frames `.build\fcruns\door-fc3-on\s-2400.png`
+  and `.build\fcruns\bar-ship-on\s-2400.png`. The identity is therefore ELEC_BARRIER (r4-03's ranking 1), entry cmn #8
+  rather than #55 (#55 is never in view on this tape: frames 3700-4140 are equal ON / OFF but for the shaft's far land).
+- The green "barrier set to keep out any intruders" (frames 3530-3760) is the ELEC_WALL crystal grid assembling after
+  its ELEC_WALLSWITCH fired - gameplay, not a range spawn.
+- **ELEC_WALL stays at the original rule** (VERIFIED): its constructor 0x801F9CA4 draws the random generator four times
+  (0x8040FAE0 at 0x801F9EC0 / 0x801F9F0C / 0x801F9F34 / 0x801F9F5C: fly-in spin axis and speeds), so a construction
+  that is not made at `orig_seen` changes the random sequence; and it places its model and collider from members
+  +0x74..+0x7C that nothing writes before its switch fires (r3-05 finding 6), so its pre-trigger pose depends on stale
+  heap bytes. Making it far needs the four draws made again at the activation (the constructor's own code path) and an
+  erratum that defines +0x74..+0x7C - both are decisions for the user.
+
+### 10.4 Results (exe fc3, md5 e4fa5115, commit of this section's code a0ad68e)
+
+- Gate, original path (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, `SHADOW_ERRATA_E8=0`, passed in-process as an
+  array; every run's errata line E7 c=0, E8 off): **PASS 12 / 12**.
+- Gate, modern path (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12 equal to the references; the two state.json digests are the
+  current modern ones, Westopolis 3180204493e7 and Final Haunt 4700079a19a9 (E7 c=6 / 8).
+- Far World ON = OFF (checkpoint logs): Westopolis tape 315 / 315, Final Haunt tape 119 / 119, `rec-west1` 239 / 239 with 3 and with 4 jets, `rec-madmatrix1` 469 / 469, `rec-play1` every group but mission (84 lines, the mission manager's pointer
+  words as before), `rec-dev1` as recorded (4 jets) 139 / 139 recorded checkpoints matched ON and OFF, ON = OFF 199 /
+  199 lines. fc3 ON equals step 18 ON on every line of Westopolis, Final Haunt, `rec-madmatrix1` and `rec-play1`.
+- Hand-over (`SHADOW_FAR_WORLD_HANDOVER`, `.build\fc-scratch\analyze_ho.ps1`): ELEC_BARRIER 7 and ELEC_BIGBLOCK 13
+  activations seen (drawn before and after) on `rec-madmatrix1`, `rec-play1`, `rec-dev1`: 0 frames without a draw, 0
+  parts lost, 0 alpha dips, 0 pose jumps. No ELEC_FIREWALL hand-over happens on these tapes. For the first eight
+  classes the analyzer's figures are identical to step 18's traces (same tapes).
+- Speed (exclusive A/B, Westopolis, vs step 18 md5 83254e69): OFF x10 cycles 61.23 [60.99..61.56] G -> 61.27
+  [61.12..61.58] G, CPU 20.43 -> 20.46 s (inside the spread); ON x5 cycles 66.89 [66.81..67.61] G -> 67.23
+  [66.95..67.52] G (inside the spread). Westopolis has no ELEC class: the added cost there is the per-candidate class
+  pointer. Mad Matrix (`rec-madmatrix1`, not exclusive): 564 entities built far vs 54 (the 59 ELEC entries are built at
+  every layout load / restart: 502 ended by layout resets), arena peak 178,720 vs 17,632 bytes, peak resident 232.6 vs
+  231.5 MB; inside far runs 0 effects, 0 random draws.
+- Pattern phase: the barrier's circuit pattern runs from its construction (stage start), not from `orig_seen`, so its
+  phase differs from step 18's (pixels of the door only; INFERRED presentation, checkpoints equal).
