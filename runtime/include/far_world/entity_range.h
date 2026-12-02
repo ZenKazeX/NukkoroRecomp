@@ -22,7 +22,8 @@
 // Eligible (from the evidence in ENEMY_SPLIT.md, re-checked against the activation rules in ACTIVATION.md):
 //  * (a) world content: ART WORK, ART WORK ZONE;
 //  * (b) gadgets: ART GADGET, ART GADGET ZONE (not an entry with a link id: its model follows a link switch every
-//    update), STICK, JUMP_BOARD, DASHPANEL, SAVEPOINT.
+//    update), STICK, JUMP_BOARD, DASHPANEL, SAVEPOINT; the Mad Matrix ELEC gadgets ELEC_BARRIER (only while its link
+//    switch is not 1), ELEC_FIREWALL, ELEC_BIGBLOCK, whose far range is the land's (ACTIVATION.md section 10).
 // Never: (c) enemies and every class coupled to them, (d) local effect volumes, every class not re-checked.
 //
 // Off: install() installs nothing.
@@ -57,6 +58,10 @@ enum class Category : u8 {
 Category class_category(std::string_view name) noexcept;
 // True for the classes that get far lives: World and Gadget.
 bool far_class(std::string_view name) noexcept;
+// The far range of a class's entity (ACTIVATION.md section 10): None = no entity (the original rule), Authored =
+// props_scale x the authored range, Land = the land's own visibility (host horizon + the region gate, rule R3).
+enum class FarRangeRule : u8 { None, Authored, Land };
+FarRangeRule far_range_rule(std::string_view name) noexcept;
 
 // Installs the far lives (Far World on). `set` is the native layout manager (its pass is the seam: far lives begin
 // and end around it, orig_seen comes from the range owner's admitted spawns); without it nothing is installed.
@@ -95,6 +100,11 @@ struct Stats {
     u64 fades_kept_visible = 0;   // fade-out alpha applications not made (the entity stays)
     u64 children_rebuilt = 0;     // SAVEPOINT's constructor child task made again at a deactivation
     u64 children_lost = 0;        // another class's constructor child destroyed with the object (expected 0)
+    // The ELEC classes (ACTIVATION.md section 10): inactive entities ended because their link switch became 1 (R2) or
+    // their land stopped being shown from the eye region (R3); poses placed again after a deactivation.
+    u64 switch_ends = 0;
+    u64 region_ends = 0;
+    u64 replaced_poses = 0;
 };
 const Stats& stats() noexcept;
 

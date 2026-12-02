@@ -3247,6 +3247,17 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME far_world_activation_tests COMMAND far_world_activation_tests)
         set_tests_properties(far_world_activation_tests PROPERTIES TIMEOUT 120 LABELS "reference;native-contract")
+        # Far World pop-in oracle (docs/far-world/POPIN_ORACLE.md): every placement of every stage, from the disc data
+        add_executable(far_world_popin_oracle_tests runtime/tests/far_world_popin_oracle_tests.cpp)
+        target_link_libraries(far_world_popin_oracle_tests PRIVATE shadow_lift shadow_runtime_reference shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_popin_oracle_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_popin_oracle_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_popin_oracle_tests COMMAND far_world_popin_oracle_tests "${SHADOW_RECOMP_DOL}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/docs/far-world/popin_classes.tsv"
+                 "${CMAKE_CURRENT_BINARY_DIR}/popin_oracle_rows.tsv")
+        set_tests_properties(far_world_popin_oracle_tests PROPERTIES TIMEOUT 300 LABELS "native-contract")
         # s1/target
         add_executable(s1_target2_contract_tests runtime/tests/s1_target2_contract_tests.cpp)
         target_link_libraries(s1_target2_contract_tests PRIVATE shadow_lift shadow_runtime_reference)

@@ -316,3 +316,50 @@ changes, so the user chose E7 in both modes (act30, commit 0f4a527): `rec-west1`
   (docs/GAME_ERRATA.md E7); behaviour, audio and screenshots equal. With `SHADOW_ERRATA_E7=0`: 12 / 12.
 - A/B Westopolis Far World OFF x10 vs step 15 (fcee6b64): cycles 62.34 [61.69..66.09] G vs 62.75 [61.99..65.93] G
   (+0.67 %, spreads overlap), CPU 20.84 vs 20.92 s, peak resident 216.8 vs 217.0 MB: not slower beyond the spread.
+
+## 10. The ELEC classes and the land's far range (branch `rewrite/ds-far-classes`, 2026-12-02)
+
+Record: `distance-streaming-re\r4-03-dev-vs-shipping-and-circuit-door\README.md` (rules R1-R4), the pop-in oracle
+(`POPIN_ORACLE.md`). Decompiles: `H:\ShadowTheHedgehogDiskGC_Extract\ghidra\decomp`. Code: `far_world/entity_range.cpp`
+(`kClassLives`, `may_live`, `within_far_range`, `switch_closed`), `gekko/far_world_hook.h` (`point_land_shown`),
+`scaffold/rw_driver/far_world.cpp` (`far_world_point_land_shown`).
+
+### 10.1 Three more far classes (VERIFIED in the decompiles unless marked)
+
+| Class | Create / ctor / deleting dtor / update, size | State word (intact) | Holder | Constructor side effects (all made inside the far run) | Placed again at a deactivation |
+|---|---|---|---|---|---|
+| ELEC_BARRIER | 0x80263BC0 / 0x8026401C / 0x80263F88 / 0x80263E58, 0x50 (vtable 0x8054D094) | +0x48: 0 closed (intact); 1 opening -> Slot_Remove 0x8015AB78 | +0x3C | entry reads (0x800CA2FC / 0x800CA2BC / 0x800CA248 / 0x800CA1A4: position, rotation, link -> +0x40, type -> +0x30); model holder from BARRIER.BIN (0x801641F4); colliders per type (0x801623AC -> 0x80162468 -> 0x800C85DC: each registered with 0x800C4F74, held); the collider attribute 0x30301 / 0x30302 (vcall +0x58 = 0x800C0C78: a word in the collider's shape, not a sound); the switch read (0x800CBA84 -> 0x80169430); ApplyMatrix 0x80263C44 | none: its pose never changes (0x80263C44 rebuilds the same matrix every update) |
+| ELEC_FIREWALL | 0x801F68EC / 0x801F75F8 / 0x801F7268 / 0x801F7024, 0xB8 (vtable 0x80543364) | +0x50: 0 wait, 1 rise, 2 settle, 3 rest (intact); 4 broken -> fragments 0x801F6970, Slot_Remove | +0x4C | entry and misc (0x14 bytes: scale x/y/z, search range, initial Y); holder from FIREWALL.BIN; colliders (0x801622EC: by name -> 0x80162468 -> 0x800C85DC -> 0x800C4F74, held) and their scale / offset (0x80161BB4 / 0x80161B24); a motion of the holder with two member callbacks (0x80054EF8: writes the motion object only; ticked by the holder's tick, which only the update runs); pose 0x801F6B00 | 0x801F6B00 (holder matrix from +0x54), 0x801F6DD4 (collider offsets from +0x54) |
+| ELEC_BIGBLOCK | 0x80158A10 / 0x8015922C / 0x8015918C / 0x80158F58, 0x70 (vtable 0x8052BE24) | +0x5C: 0 wait, 1 move, 2 settle, 3 rest (intact) | +0x54 | entry and misc (0x1C bytes); holder from BIGBLOCK.BIN; colliders when misc word +0x48 != 0 (0x801622EC as above, held; scale / offset 0x80158D68); pose 0x80158A94 | 0x80158A94 (holder matrix from +0x60) |
+
+None of the three constructors reaches the random generator (factories.tsv `rng_reach` empty), makes a task, an effect,
+a sound request or a layout-state write (Slot_WriteMisc 0x800CA150 is in ELEC_BARRIER's ResetFromOwner 0x80263D34, which
+only the layout's restart calls on a live object). Their updates (sounds 0x7242 / 0x723D, the player-distance triggers
+0x80158C88 / 0x801F6CF4, the switch poll, Slot_Remove) run only while the entity is active, i.e. as in the original.
+
+**Resources** (coordinator's note on r5-01 S1b, the gadget TXD purge): an entity is built by the class's own constructor
+from the stage's own resources, the same ones the original object uses at `orig_seen`; it never makes a model the stage
+did not request. For the three classes in Mad Matrix (`r5-01 _scratch\adb_purge.tsv`): DE0403BARRIER1-3.ADB (96 frame
+references) and DE0000FIREWALL3.ADB (16) are not in the archive TXD (resolved elsewhere), DE0000BIGBLOCK1-4_1.ADB keep
+48 of 64 frame textures and resolve 16 elsewhere: no frame texture is purged (VERIFIED from the table).
+
+### 10.2 The rules
+
+- **R1 (one entity, ClassLife).** As the eight first classes (section 2), with the class's holder offset
+  (`ClassLife::holder`; the first eight have +0x38) and, for the two classes whose update moves the model, the
+  placement functions run after a deactivation put the state back (`ClassLife::place`, as a far run, so the model's
+  frames are synced inside it). A broken FIREWALL (state 4) or an opening BARRIER (state 1) is not intact: destroyed for
+  good as the original destroys it (both Slot_Remove themselves, so the entry gets no new entity).
+- **R2 (switch, ELEC_BARRIER).** An entity exists only while switch[entry link] is not 1 (`switch_closed`: a read of
+  the table the getter 0x800CBA84 returns - its holder cached at 0x805EF7A0, words at table + 8 x link). Before the
+  table's holder exists no entity is begun (the getter would make it, and register its static destructor, inside a far
+  run). An inactive entity whose switch becomes 1 ends at the next pass ("switch"). An active one opens and removes
+  itself as in the original; a deactivation is refused when the switch is 1.
+- **R3 (the land's far range).** `FarRange::Land`: the entry is within the host horizon of the published view
+  (`far_render.h`: the stage's farthest corner from the eye, so every point of the stage) and the land at its position
+  is shown from the current eye region (`far_world_hook::point_land_shown`: some non-whole-stage, non-backdrop block
+  whose BDT box holds the point is in the guest's current mask, or is drawn by the host there - not forced out by
+  BlockChange, V3, not co-located with an eye region, V5; a point in no such box is shown). The entity ends when its land
+  stops being shown ("region") and is built again when it is shown. Without a published view (the DEV exe: legacy
+  renderer, no Far World land) Land falls back to 8x the authored range.
+- **R4** unchanged: activation at `orig_seen`, deactivation at the original range leave, gameplay ranges untouched.
