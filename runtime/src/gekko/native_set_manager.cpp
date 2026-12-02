@@ -19,10 +19,13 @@
 #include "gekko/far_life_hook.h"
 #include "gekko/native_guest_call.h"
 #include "gekko/native_object_range.h"
+#include "stageload/stage_switches.h"
 
 namespace gekko {
 
 namespace {
+
+namespace sw = ::stageload::sw;  // stage-loading debug switches B62, B93 (docs/STAGE_LOADING_SWITCHES.md)
 
 using setobj::flag::kAlwaysInRange;
 using setobj::flag::kDataError;
@@ -844,7 +847,14 @@ void spawn_gate(X& x, u32 holder) {
     }
     const u32 resources = x.call(kResourceManager, kLink800CB9B8, {});
     s32 pending = static_cast<s32>(x.r32(resources + 0x10u));
-    if (pending != 0) {
+    if (sw::tracing(sw::B62)) {
+        static s32 last = -1;
+        if ((pending != 0) != (last != 0) || last < 0)
+            sw::trace_line(sw::B62, "gate %s (ResourceManager pending %d)", pending != 0 ? "closed" : "open", pending);
+        last = pending;
+    }
+    // B62 alt (SHADOW_SL_SPAWN_GATE=alt): the pending count is ignored.
+    if (pending != 0 && !sw::is_alt(sw::B62)) {
         ++x.m.mutable_stats().gate_closed;
         return;
     }
@@ -1658,6 +1668,7 @@ const Owner kOwners[] = {
          Frame f(x, 0x10u);
          f.stw(31, 0xCu);
          x.nv(31, holder);
+         if (sw::tracing(sw::B93)) sw::trace_line(sw::B93, "set data release (manager 0x%08X)", x.r32(holder));
          x.link(kLink800CBC2C);
          factories_call(x, x.r32(holder), kFactoryTable, false);
          x.link(kLink800CBC34);

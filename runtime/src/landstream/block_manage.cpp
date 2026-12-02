@@ -108,7 +108,7 @@ void BlockManage::stream(SlotPool& land) {
             } else if (land.slot_state(slots_[i]) == 5) {
                 list_.push_back(static_cast<std::int16_t>(b));
             }
-        } else if (slots_[i] != kNoSlot && land.slot_state(slots_[i]) == 5) {
+        } else if (!errata_.keep_resident && slots_[i] != kNoSlot && land.slot_state(slots_[i]) == 5) {
             land.unload(slots_[i]);
             slots_[i] = kNoSlot;
         }

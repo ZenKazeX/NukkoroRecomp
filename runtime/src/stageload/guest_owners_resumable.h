@@ -164,7 +164,8 @@ bool serve_init_ctor(Cpu& c, u32 at) {
         c.mem_write32(r[30] + kInitFlags, r[31]);
         c.mem_write8(r[30] + kInitPointSet, 0u);
         c.mem_write32(r[30] + kInitSettle, 0u);
-        c.mem_write32(r[30] + kInitCountdown, static_cast<u32>(kReadPausePasses));
+        // B49 (SHADOW_SL_READ_PAUSE_COUNTDOWN): 30 unless the switch gives another count.
+        c.mem_write32(r[30] + kInitCountdown, static_cast<u32>(sw::is_alt(sw::B49) ? sw::value(sw::B49) : kReadPausePasses));
         record_flag20(c, kStageRecord, 1u);  // 0x80203C80, a leaf
         c.mem_write16(r[30] + 4u, static_cast<u16>(c.mem_read16(r[30] + 4u) | 0x100u));  // runs while paused
         r[3] = r[30];
@@ -188,6 +189,7 @@ bool serve_init_blocks_ready(Cpu& c, u32 at) {
             r[3] = 0u;
             return epilogue(c, 0x10u, 30u, 8u);
         }
+        if (sw::tracing(sw::B55)) sw::trace_line(sw::B55, "blocks ready (start=%u)", r[31] & 0xFFu);
         if ((r[31] & 0xFFu) == 1u) {
             record_singleton(c);
             if ((row_flags(c, find_row(c, static_cast<s32>(c.mem_read32(kStageRecord)))) & kFlagTwoPlayers) == 0u) {
@@ -238,6 +240,7 @@ bool serve_init_update(Cpu& c, u32 at) {
         // The read pause (set by StageManager's ctor) lifts in the 30th update: the countdown is decremented first.
         c.mem_write32(r[31] + kInitCountdown, c.mem_read32(r[31] + kInitCountdown) - 1u);
         if (c.mem_read32(r[31] + kInitCountdown) == 0u) {
+            if (sw::tracing(sw::B49)) sw::trace_line(sw::B49, "task=0x%08X read pause lifted", r[31]);
             r[3] = 0u;
             STAGELOAD_CALL(0x80177544u, kReadPause)
         }
@@ -253,6 +256,10 @@ bool serve_init_update(Cpu& c, u32 at) {
             r[3] = c.mem_read32(kBlockManage);
             STAGELOAD_CALL(0x801775A8u, kBlockForceFlip)
             c.mem_write8(r[31] + kInitPointSet, 1u);
+            if (sw::tracing(sw::B50))
+                sw::trace_line(sw::B50, "task=0x%08X start point %08X %08X %08X, flip forced", r[31],
+                               c.mem_read32(r[31] + kInitPoint), c.mem_read32(r[31] + kInitPoint + 4u),
+                               c.mem_read32(r[31] + kInitPoint + 8u));
         }
         if ((c.mem_read32(r[31] + kInitFlags) & 1u) != 0u) {
             r[3] = r[31];
@@ -268,7 +275,10 @@ bool serve_init_update(Cpu& c, u32 at) {
         }
         if (c.mem_read32(r[31] + kInitFlags) != 0u) return epilogue(c, 0x10u, 31u, 0xCu);
         c.mem_write32(r[31] + kInitSettle, c.mem_read32(r[31] + kInitSettle) + 1u);
-        if (static_cast<s32>(c.mem_read32(r[31] + kInitSettle)) < kSettleUpdates) return epilogue(c, 0x10u, 31u, 0xCu);
+        // B60 (SHADOW_SL_INIT_SETTLE): 3 unless the switch gives another count.
+        if (static_cast<s32>(c.mem_read32(r[31] + kInitSettle)) < (sw::is_alt(sw::B60) ? sw::value(sw::B60) : kSettleUpdates))
+            return epilogue(c, 0x10u, 31u, 0xCu);
+        if (sw::tracing(sw::B60)) sw::trace_line(sw::B60, "task=0x%08X init done (0x805F0CC8 = 1)", r[31]);  // liveness-roots: value-only
         r[3] = c.mem_read32(kCurrentManager);  // 0x801780C8, a leaf
         if (r[3] != 0u) {
             c.mem_write8(r[3] + 0x14u, 1u);  // StageManager "init done"
@@ -719,6 +729,7 @@ bool serve_continue(Cpu& c, u32 at) {
         r[4] = 0u;
         STAGELOAD_CALL(0x802047ACu, 0x80178F10u)
         if (c.mem_read32(r[3] + 0x20u) == 0u) {
+            if (sw::tracing(sw::B76)) sw::trace_line(sw::B76, "no checkpoint data: RestartFromCheckpoint + TryAgainAction (0xB)");
             STAGELOAD_CALL(0x802047BCu, 0x800C9F6Cu)
             STAGELOAD_CALL(0x802047C0u, 0x800CBA3Cu)
             STAGELOAD_CALL(0x802047C4u, kActionController)

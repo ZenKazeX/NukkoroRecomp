@@ -6,6 +6,7 @@
 
 #include "gekko/recomp.h"
 #include "stageload/far_preload.h"
+#include "stageload/stage_switches.h"
 #include "stageload/stage_table.h"
 
 #include <array>
@@ -21,6 +22,7 @@ namespace stageload::guest {
 namespace {
 
 using s32 = std::int32_t;
+namespace sw = ::stageload::sw;  // the stage-loading debug switches (docs/STAGE_LOADING_SWITCHES.md)
 using gekko::u8;
 using gekko::u16;
 using gekko::u64;
