@@ -1065,6 +1065,7 @@ private:
         std::bitset<168> colocated;    // blocks co-located with an eye region: not drawn this pass (V5)
         // V8b (far_world/spaces.h): the space bits the eye's point withholds this pass (0: nothing).
         std::uint32_t space_withhold = 0;
+        std::bitset<168> passage;  // V8c: passage blocks of the stage (drawn only while in the current mask)
         std::uint64_t space_hidden = 0;  // block layers withheld as another space (V8b)
         bool masks_read = false;
         bool region_gate_ready = false;  // the masks below were read at least once on this stage (point_land_shown)

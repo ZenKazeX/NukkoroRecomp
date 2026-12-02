@@ -1,4 +1,4 @@
-# Region visibility: results (2026-12-01; V7 in section 7, its draw speed in 8, FW-T1 / FW-T2 / V10a in 9, V8b in 10)
+# Region visibility: results (2026-12-01; V7 in section 7, its draw speed in 8, FW-T1 / FW-T2 / V10a in 9, V8b in 10, V8c in 10.7)
 
 Design: `REGION_VIS.md`. Exe `.build\rv1\ShadowTheHedgehog.exe`, md5 b67e9ebd194e35d560bfb20eb5fee06f (commit b51d34c;
 later commits change tests and docs only). Every run went through `.coord\coord.ps1 -Session ds-region-vis`. Scripts and
@@ -608,6 +608,43 @@ Both inside the run-to-run spread (B's range lies inside A's); state digests equ
 c9f3c3058085 ON). Westopolis has no warp hole: V8b's draw-time work there is one ready-flag test per pass; on Mad Matrix
 the space map took 3.3 ms on a worker (logged), and the draw adds one box test per pass and one AND per block layer.
 
+### 10.7 V8c, passage blocks (commit a0afa74; REGION_VIS.md 4g)
+
+Exe `.build\v8c\ShadowTheHedgehog.exe`, md5 3dcf08e353a6cd45e4a63bd1cf7ee215; runs `.build\runs-v8c\`, suite
+`.build\suite-v8c\`, pictures `.build\pics-v8\v8c\`.
+
+- Static: ctest 34 / 34. Passage blocks on the disc: stg0401 {40}, stg0403 {60, 94, 95, 96}, stg0906 {4}, stg0911 {6},
+  stg9900 {2, 7-22} (stages whose collision acts only through a whole-stage box have none). Only Mad Matrix (and Black
+  Comet's V8b) withhold anything at a layout point (asserted); Mad Matrix's 851 points now withhold 12,360-71,175
+  triangles each (median 17,420), every one of them the tube 95 (and 94 / 96 where not in the mask). The goal (nrm #88)
+  and #324 withhold 95 / 96, not 97 / 98. V7 oracle 0 rows. Deliberate test change: the V8b assertion "from #324 the
+  tube's end 95 / 96 is not withheld" now expects them withheld (V8c's purpose).
+- Original gate **12 / 12** (E7 0, E8 off, from the run output); modern 10 / 12 with 3180204493e7 / 4700079a19a9.
+- Far World ON = OFF: Westopolis 315 / 315, Final Haunt 119 / 119 (files equal to step 18's), rec-west1 239 / 239 (3 and 4
+  jets), rec-play1 all but mission (84), rec-madmatrix1 4 jets 469 / 469 (ON = OFF = V8 off; 444 / 444 recorded
+  checkpoints matched in every arm; the 3-jet ON arm of this round was overwritten by the 4-jet one in the same folder,
+  its OFF and V8-off arms equal step 18's). Westopolis ON captures 10 / 10 byte-identical to step 18; Final Haunt 9 / 10,
+  f-1800 one pixel (125, 6) one level (5,5,6 vs 5,4,6): the known run-to-run capture variation of the step 18 record.
+- Pictures (4 jets, after - OFF, 96x54): **24,300 (goal) 0.00** (V8b 1.40), **18,000 0.00** (V8b 0.47), 17,700 0.00,
+  22,860 / 22,200 now equal OFF; whole 261-frame series mean 0.046 (V8b 0.068); entrance max 0.03 (11,520 0.02). Grids
+  `pics-v8\v8c\g24300.png` and `g18000.png` (V8 off / V8b / V8b + V8c / OFF): the spiral left of the goal and above the
+  interior is gone. The ride itself (`tube15045.png` .. `tube15270.png`, every 15 frames from 14,970 in
+  `tube_on_vs_off-*.png`): the tube spiral is drawn while riding, ON = OFF (max 0.02), as the guest draws its mask.
+- Route suite: Mad Matrix 48 / 48 reached, FAIL 0, guest ON = OFF 495 / 495, Dark mission completes; Hero as 10.5 (HUD to
+  3/4, then the stage-end dialog, guest ON = OFF); Black Comet 3 of 6 reached, ON - REF 0 (SECRETKEY 4.14 known).
+- Speed (exclusive, game-thread CPU median, B vs A; `.build\v8-scratch\ab_*v8c*.log`):
+
+  | A/B | B vs A | B lower in |
+  |---|---:|---:|
+  | step 18 vs V8c, Westopolis x10, FW OFF | +0.65 %, repeat +0.53 % | 1 / 10, 2 / 10 |
+  | step 18 vs V8c, Westopolis x5, FW ON | +1.20 %, repeat +0.84 % | 0 / 5, 0 / 5 |
+  | same V8c exe, `SHADOW_FAR_WORLD_V8=0` vs `=1`, Westopolis x5 ON | **-0.14 %** (cycles -0.24 %) | 3 / 5 |
+
+  The rule itself costs nothing measurable (same-binary control, which also switches the space job off). The ON A/B
+  against step 18 is higher in every round (outside its spread); with Far World OFF no V8 code runs at all (no world
+  cache), yet OFF is +0.5-0.65 % too. INFERRED: a difference between the two binaries (code layout), as the E8 record
+  found between builds (VALIDATION_PATHS.md E8); not claimed inside the spread for ON.
+
 ## Open
 
 - (First pass, resolved by V5 / V6 in section 6.) The arena's remaining cache picture: the hub's glow and underside
@@ -623,8 +660,9 @@ the space map took 3.3 ms on a worker (logged), and the draw adds one box test p
   boxes are withheld from hub eyes); not checked live (rec-play1 never stands in the hub).
 - (Resolved by V8b, section 10.) V7's frame 11,520 (0.13 ON vs OFF) and D2: the interior and the hub no longer see
   each other; 11,520 is 0.02.
-- D3 after V8b (10.4): the hub's glow is gone; the tube's spiral (95 / 96) is still drawn from the interior, by V8b's own
-  definition (the passage). Hiding the passage from the spaces it joins would be a further policy decision.
+- (Resolved by V8c, 10.7.) D3: the hub's glow went with V8b, the tube's spiral with V8c; the ride still shows the tube.
+- V8c build vs step 18: ON +0.8-1.2 % in every round although the same-binary control shows the rule at -0.14 %
+  (10.7); INFERRED binary layout, not established.
 - Black Comet: V8b withholds the other two areas from every layout point (10.1); no live route covers it beyond the
   suite's three reached points, where nothing in view changed.
 - rec-madmatrix1 needs 4 jets to follow its recording (10.3); rec-west1 / rec-play1 leave theirs early in every build.

@@ -695,12 +695,9 @@ void WorldCache::worker_main() {
                 if (sources_.read && sources_.read(layout_file_path(job.path, kind), &layout))
                     read_warp_holes(layout.data, layout.size, kind, &holes);
             }
-            std::map<int, unsigned> per_link;
-            bool pair = false;
-            for (const WarpHole& h : holes)
-                pair = pair || ++per_link[h.link] >= 2u;
+            // Every block's _COLI: the walkable boxes (V8b's spaces and V8c's passage blocks need them on every stage).
             std::vector<std::uint8_t> walkable;
-            if (pair) {
+            {
                 std::vector<float> triangles;
                 std::vector<int> triangle_blocks;
                 for (const auto& [id, path] : job.archives) {
@@ -1165,7 +1162,7 @@ void WorldCache::integrate(Result& result) {
         spaces_job_ = false;
         spaces_ready_ = true;
         spaces_ = std::move(result.spaces);
-        if (spaces_ && (spaces_->active || !spaces_->notes.empty()))
+        if (spaces_ && (spaces_in_use(*spaces_) || !spaces_->notes.empty()))
             std::fprintf(stderr, "[far-world] V8 %s: %s (%.1f ms)\n", stage_.c_str(), describe_spaces(*spaces_).c_str(),
                          result.ms);
         break;

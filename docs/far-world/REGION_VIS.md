@@ -1,4 +1,4 @@
-# Far World region visibility (rules V1-V8b)
+# Far World region visibility (rules V1-V8c)
 
 Piece `region-vis` of the Far World redesign after round 3 (`distance-streaming-re\REDESIGN_BRIEF.md`; record
 `distance-streaming-re\r3-01-madmatrix-live\README.md` sections 2, 6, 8). Branch `rewrite/ds-region-vis` from
@@ -441,6 +441,46 @@ Stages with warp holes: stg0200, 0403, 0404, 0503, 0601, 0700. Separating pairs:
 (links 1, 2, 3: its three areas are separate even in the plain box graph and joined only by warps). Every other warp
 pair lies in one space. Westopolis, Final Haunt, Cosmic Fall, Glyphic Canyon and Sky Troops have no warp hole: V8b
 withholds nothing there (checked at every layout point).
+
+## 4g. Passage blocks (V8c), added 2026-12-02
+
+User decision (2026-12-02, after V8b): the pink tube spiral drawn at the red tower goal (rec-madmatrix1 frame 24,300) is
+rejected. Extended draw distance stays, but what the original's mask sequence never shows from where the player is must
+stay out of sight. Far World OFF shows no spiral there.
+
+**Why the original does not show the tube at the goal (VERIFIED):** BuildMask's point at the goal (0, 160, -19,070)
+lies in the boxes of 97 and 98 (and the whole-stage 89) only; the tube blocks' boxes (93: z -14,640..-13,460, x +-420;
+94-96: z -17,660..-13,660, x +-2,000) do not hold it, so 93-96 are not in the mask and LandDispManager does not draw them.
+Mad Matrix has no BlockChange (r4-01 section 1), and the stage load only makes the mask's blocks resident; nothing else
+draws land. The original shows the tube's land only while the point is inside the tube's boxes: during the circuit ride
+(ELEC_ENTRANCE ds1 #54, `path701/702_jn`) and briefly at its two mouths.
+
+**Why V7 and V8b still drew it:** V7 withholds a triangle only from points nearer than its d_own (distance to its own
+boxes); the spiral stands inside 95 / 96's own boxes (d_own 0), so V7 never withholds it. V8b gave the tube's boxes to
+no space (95, the portal) or to the interior (96, the mouth that meets 97's box), so from the interior it stayed far
+scenery.
+
+**The rule (V8c, universal):** a **passage block** is a block that has region boxes, every one of them free (no block's
+`_COLI` acts in it: 4f.2's walkability test), and no whole-stage box. The player's point is in its boxes only while
+something carries it through (a ride, a fall); there is no place in it from which the block's land is ever seen except
+its own boxes. So the host draws a passage block only while it is in the current mask (the guest's own draw, or the
+cache filling in while the guest loads it), never outside it. Only on a stage that has region collision (some walkable
+region box): where all collision acts through a whole-stage box (boss arenas, 2P stages: stg0616, 0801, 0902, 0905,
+8900), a free region box can still hold the player and says nothing.
+
+Census (`far_world_region_tests`, every stage): passage blocks stg0401 {40}, stg0403 {60, 94, 95, 96}, stg0906 {4},
+stg0911 {6}, stg9900 {2, 7-22}. Only Mad Matrix's have drawn geometry that the rule changes from a layout point
+(stg0401 40 and stg0911 6 have no display layer; stg0906 4 is glare-only, already V6; stg9900 has no layout points);
+the test asserts that no stage other than Mad Matrix and Black Comet loses anything at a layout point. Mad Matrix:
+60 is the entry corridor's circuit start, 94-96 the tube. From the goal (nrm #88) and the interior's warp hole (#324)
+95 / 96 are withheld; 97 / 98 are not. The V7 oracle stays at 0 rows.
+
+**The ride itself:** while the point is in the tube's boxes the tube blocks are in the mask and drawn exactly as the
+original draws them (the guest, or the cache while the guest loads); the spiral stays visible while riding. It appears
+and disappears at the original's own mask changes: no pop-in beyond the original's.
+
+**Switch:** part of V8 (`SHADOW_FAR_WORLD_V8=0` turns V8b and V8c off; the withheld draws are counted with V8b's). The
+space map (now built on every stage, from every block's `_COLI`) logs `passage blocks {...}`.
 
 ## 5. The eye when camera and player are in different regions
 
