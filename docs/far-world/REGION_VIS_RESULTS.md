@@ -1,4 +1,4 @@
-# Region visibility: results (2026-12-01; V7 in section 7, its draw speed in 8, FW-T1 / FW-T2 / V10a in 9)
+# Region visibility: results (2026-12-01; V7 in section 7, its draw speed in 8, FW-T1 / FW-T2 / V10a in 9, V8b in 10)
 
 Design: `REGION_VIS.md`. Exe `.build\rv1\ShadowTheHedgehog.exe`, md5 b67e9ebd194e35d560bfb20eb5fee06f (commit b51d34c;
 later commits change tests and docs only). Every run went through `.coord\coord.ps1 -Session ds-region-vis`. Scripts and
@@ -486,6 +486,128 @@ All inside the run-to-run spread.
   mean difference over 216 frames 1.40 -> 1.32; the remaining ON-OFF difference is D2 / D3 (the interior and the hub
   seeing each other; the spiral and the glow at the goal), which wait for V8 / V9.
 
+## 10. V8b, separate spaces (2026-12-02; commit 0d3076c)
+
+Design: `REGION_VIS.md` 4f. Branch `rewrite/ds-v8` from ds-integration 00254db (step 18 + presets). Exe
+`.build\v8\ShadowTheHedgehog.exe`, md5 d9b0b185acd3838071c853765d3c7d50. Every heavy job through
+`.coord\coord.ps1 -Session ds-v8`; scripts `.build\v8-scratch\` (`build.cmd`, `region.cmd`, `accept.ps1`, `recs.cmd`,
+`recs_mm.cmd`, `compare.ps1`, `pixdiff.ps1`), runs `.build\runs-v8\`, route suite `.build\suite-v8\`, pictures
+`.build\pics-v8\`. Effective settings read from each run's own output (`result.json` env, the errata line, `[far-world]
+on: world cache ... V7 on, V8 on|off`, `[far-world] V8 <stage>: ...`). MEASURED unless marked.
+
+### 10.1 Static (far_world_region_tests; ctest 34 / 34 of step 18's set)
+
+Unit cases: the Mad Matrix shape (hub, puzzle room, free tube, interior, a warp pad with a box at each hole), the mouth /
+portal assignment, the eye, block codes by nearest own box, a shortcut warp, no collision, the walkable test (own region
+box only, never through a whole-stage box), triangle-box overlap, the layout reader. Census over every stage (787
+archives, 26,567 layout points; rows of `FAR_WORLD_V8_CENSUS` in `.build\v8-scratch\v8_census_b2.tsv`):
+
+| Stage | WARP_HOLE links | Walkable boxes / spaces / free | Separating pairs | Layout points that withhold | Withheld per point |
+|---|---|---|---|---|---|
+| stg0200 Digital Circuit | 12, 20 | 96 / 1 / 0 | none (both pairs in one space) | 0 | - |
+| **stg0403 Mad Matrix** | 10, 12, 18 | 132 / 2 / 6 | **link 10** (#312 hub / #324 interior); 12, 18 in one space | 851 of 851 (816 hub-side points withhold 96-98, 35 interior points the hub's side) | 7,670-68,967 triangles (median 10,198) |
+| stg0404 | 254 | 15 / 1 / 0 | none | 0 | - |
+| stg0503 | 170, 255 | 52 / 1 / 0 | none | 0 | - |
+| **stg0601 Black Comet** | 1, 2, 3 | 27 / 3 / 0 | **links 1, 2, 3** (its three areas are separate even in the plain box graph) | 1,264 of 1,264 | 17,022-38,317 triangles |
+| stg0700 | 2 | 24 / 1 / 0 | none | 0 | - |
+| every other stage | no warp hole | - | - | 0 | - |
+
+Westopolis, Final Haunt, Cosmic Fall, Glyphic Canyon, Sky Troops: no warp hole; 0 triangles withheld at every layout
+point (asserted by the test). Mad Matrix pinned by the test: hub blocks and 69 / 90 / 91 on the hub's side, 97 / 98 on
+the interior's, 95 on none; #324 and terminal 4 (cmn #68) withhold the hub and none of 95-98; #312 and terminal 3 (cmn
+#67) withhold 97 / 98. The V7 oracle with V8 in the draw decision: 0 rows on every stage. The three
+`native_liveness_roots*` checks pass unchanged (host-only change; no regeneration needed).
+
+How the criterion was decided (`FAR_WORLD_V8_DIAG=stg0403` prints, per BDT record, the collision touching it): with a
+box counted walkable whenever any `_COLI` triangle touched it, Mad Matrix was one space (137 of 139 walkable); the only
+collision touching the tube boxes 94-96 was block 89's single plane at y = -1,500 under the whole stage, active through
+its whole-stage box. Counting a block's collision only where its own region box holds the point (03 section 6) gives
+the two spaces above. No number was tuned.
+
+### 10.2 Original compatibility and modern path
+
+- Original (`-Env @('SHADOW_RETAIL_SHOE_JETS=1','SHADOW_ERRATA_E7=0','SHADOW_ERRATA_E8=0')`, gate.ps1 in-process):
+  **12 / 12** (`.build\gate\v8-original`), every check equal to step 18's; every run's errata line E7 constructed 0, E8
+  off.
+- Modern (`SHADOW_RETAIL_SHOE_JETS=1`): 10 / 12, the two differing checks exactly the modern digests (Westopolis
+  3180204493e7, Final Haunt 4700079a19a9); every other check equal to the references; E7 6 / 8, E8 on.
+
+### 10.3 Far World ON = OFF (modern defaults)
+
+| Recording | ON vs OFF | Same checkpoint file as step 18 |
+|---|---|---|
+| Westopolis gate tape | 315 / 315 | ON and OFF yes |
+| Final Haunt gate tape | 119 / 119 | ON and OFF yes |
+| rec-west1, 3 jets / 4 jets | 239 / 239, 239 / 239 | equal |
+| rec-play1 (3 jets) | every group but mission (84 of 419 lines, the mission pointer words, as step 18) | equal |
+| rec-madmatrix1, 3 jets (step 18's acceptance setting) | 469 / 469 | equal |
+| rec-madmatrix1, 4 jets (the session's own setting) | 469 / 469: ON = OFF = ON with V8 off; **444 / 444 recorded checkpoints matched** in all three arms | - |
+
+Westopolis and Final Haunt Far World ON captures: **10 / 10 and 10 / 10 byte-identical to step 18's**. Every ON run
+printed `V8 on`; Westopolis and Final Haunt withheld 0 block-layer draws (no warp hole); rec-madmatrix1 538,902.
+
+Finding (pre-existing, not V8): with 3 jets (`SHADOW_RETAIL_SHOE_JETS=1`, step 18's acceptance setting for this tape)
+rec-madmatrix1 leaves the recording at checkpoint 11 (`[replay] checkpoints: 10 of 444 compared matched ... first
+divergence: rng`, the same line in step 18's own `s18runs\mm-on-j3`), so that ON = OFF result compares two runs off the
+user's route. With 4 jets (unset) it matches 444 / 444, as in V10a's runs. rec-west1 and rec-play1 leave their
+recordings early in every arm, in step 18 too (rng); ON = OFF holds regardless.
+
+### 10.4 Mad Matrix pictures, 1920x1080 (rec-madmatrix1, 4 jets; `.build\pics-v8\mm4\`)
+
+Three arms of the same exe: before (`SHADOW_FAR_WORLD_V8=0`), after (V8), Far World OFF; every 60 frames from 8,700
+(261 frames). Mean picture difference (96x54, 0-255) to OFF:
+
+| Frames | Before - OFF | After - OFF |
+|---|---|---|
+| lanes 8,700-11,340 (the interior's pillar field above the lanes) | mean 0.75, max 2.90 (10,500) | mean 0.27, max 2.14 (8,700: hub glare, same space); 10,500 **0.06**, 10,800 **0.00** |
+| entrance 11,400-13,020 (D1, V7) | max 0.12 (11,520) | **max 0.03**; 11,520 0.02 (V7's open frame) |
+| puzzle rooms / tube 13,080-17,640 | max 10.98 | max 0.29 |
+| interior 17,700-18,300 | mean 7.21, max 11.67 | mean 0.20, max 0.47 |
+| interior 18,360-21,840 | max 7.98 | max 0.00 |
+| interior 21,900-22,800 | mean 7.58, max 9.50 | mean 0.06, max 0.49 |
+| the goal, 24,300 (D3) | 7.26 | 1.40 |
+| whole series | mean 1.225 | **mean 0.068** |
+
+Full size (pixels more than 8 levels apart, after vs OFF): 18,000 24,714 px (x 1147..1332, y 0..252: the tube's spiral
+above the interior), 24,300 74,383 px (x 147..456, y 201..649: the spiral left of the goal), 10,800 436 px, 21,900 60
+px. Grids before / after / OFF: `g10500.png`, `g10800.png`, `g11520.png`, `g12660.png`, `g17700.png`, `g18000.png`,
+`g21900.png`, `g22800.png`, `g24300.png`: the hub's towers, the lane rigs and the hub's red glow are gone from the
+interior's sky and from behind the goal; the interior's pillar field is gone from the lanes' sky.
+
+D3 after V8b: the red glow (glare of 90-94, the hub's side) is gone; the pink spiral stays - it is the tube's own land
+(95 = the portal, 96 = the interior's mouth; results 7.6), which V8b keeps by its definition (a passage belongs to
+neither space, its mouth to the space it opens into). Whether the tube should also vanish from the interior is a
+policy question beyond V8b (open).
+
+### 10.5 Route suite (r4-01 `route_suite.py`; ON = V8, REF = step 18; `.build\suite-v8\`)
+
+- Mad Matrix, 48 points (`points_0403_suite_v2.tsv`, the 30 Dark bombs last): **48 of 48 reached, FAIL 0**, guest ON =
+  OFF for all 495 seconds; the Dark mission completes (the 30th bomb ends the stage). ON - REF (what V8 changes): 0 at
+  11 points, 0.04-2.88 at 36 (the interior 96-98 withheld from hub-side points: bombs, sections, the entrance's sides
+  1.29 / 1.55), **22.79 at the puzzle room** (979,536 px): step
+  18 draws the interior's orange pillar field and data lines below the player there, V8 the black void the original
+  shows (`v8_0403\sheet_on_ref-2.png`, frame 9,870); at the entrance's west side (1.55) the
+  same field, top right, is gone.
+  Terminal 3's room (cmn #67): ON - REF 0 - after V10a's black fog nothing of 97 / 98 is visible there on step 18 either
+  (its ON - OFF 25.47 is the placement artefact: ONSKIP - OFF 0.06).
+- Hero (`points_0403_hero.tsv`): HUD 0/4 -> 1/4 (capture 5,370) -> 2/4 (6,870) -> 3/4 (8,370), then the stage-end save
+  dialog (9,870) in ON and REF with the same pictures (ON - REF 0-0.55); guest ON = OFF 165 / 165. As in V7's run (8.8)
+  the fourth terminal counts between captures and the stage ends (INFERRED completed: the same sequence as 8.8); the
+  suite marks the later points NOT-REACHED after the fall restart at the Espio talk point (8.4).
+- Black Comet (`points_stg0601_snap.tsv`): 3 of 6 reached as on step 16 / V7; ON - REF 0 at every point (nothing V8
+  withholds is in those views); the SECRETKEY point's ON - OFF 4.14 is r4-01's known far-content FAIL (8.1), unchanged.
+
+### 10.6 Speed (exclusive interleaved A/B, ab_tape.ps1, A = step 18 83254e69, B = V8; game-thread CPU median [min .. max])
+
+| A/B | A | B | B vs A | B lower in |
+|---|---|---|---:|---:|
+| Westopolis x10, Far World OFF (`SHADOW_RETAIL_SHOE_JETS=1`) | 20.508 [20.266 .. 20.563] | 20.500 [20.109 .. 20.844] | -0.04 % (cycles +0.11 %) | 3 / 10 |
+| Westopolis x5, Far World ON | 22.344 [22.297 .. 22.656] | 22.453 [22.359 .. 22.547] | +0.49 % (cycles +0.33 %) | 1 / 5 |
+
+Both inside the run-to-run spread (B's range lies inside A's); state digests equal in every round (3180204493e7 OFF,
+c9f3c3058085 ON). Westopolis has no warp hole: V8b's draw-time work there is one ready-flag test per pass; on Mad Matrix
+the space map took 3.3 ms on a worker (logged), and the draw adds one box test per pass and one AND per block layer.
+
 ## Open
 
 - (First pass, resolved by V5 / V6 in section 6.) The arena's remaining cache picture: the hub's glow and underside
@@ -499,8 +621,12 @@ All inside the run-to-run spread.
 - V3 (BlockChange) is exercised by no tape; the hook and its fallback are covered by code reading only.
 - The symmetric case (corridor geometry seen from the hub) is handled by the same rule (97 / 98 inside the hub's lower
   boxes are withheld from hub eyes); not checked live (rec-play1 never stands in the hub).
-- V7 (section 7): rec-madmatrix1 frame 11,520 stays at 0.13 ON vs OFF (limit 0.1): the interior blocks 97 / 98 seen
-  through the entrance gaps from the hub band (bisect in 7.4; 0.02 with 97-98 skipped) - D2, awaiting V8.
-- V7 leaves D2 and D3 unchanged (7.4, 7.6): separate spaces (V8) and beyond-far glare (V9) await the user's decision.
+- (Resolved by V8b, section 10.) V7's frame 11,520 (0.13 ON vs OFF) and D2: the interior and the hub no longer see
+  each other; 11,520 is 0.02.
+- D3 after V8b (10.4): the hub's glow is gone; the tube's spiral (95 / 96) is still drawn from the interior, by V8b's own
+  definition (the passage). Hiding the passage from the spaces it joins would be a further policy decision.
+- Black Comet: V8b withholds the other two areas from every layout point (10.1); no live route covers it beyond the
+  suite's three reached points, where nothing in view changed.
+- rec-madmatrix1 needs 4 jets to follow its recording (10.3); rec-west1 / rec-play1 leave theirs early in every build.
 - V7 withholds a little more than the exact per-triangle rule (clusters; worst 2.28 x d_own); only Far World's own
   addition is affected, never the original's view.

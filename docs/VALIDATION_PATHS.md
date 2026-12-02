@@ -108,3 +108,17 @@ differing blocks are the same ones the gate runs show.
 
 Scripts and data: `.build/int-scratch/step16_accept.ps1`, `.build/s16runs/mem-*` (dumps in `stdout.log`, heap logs
 `*.heap.txt`).
+
+## V8b (rewrite/ds-v8 0d3076c, exe md5 d9b0b185; docs/far-world/REGION_VIS_RESULTS.md section 10)
+
+- Original compatibility (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, `SHADOW_ERRATA_E8=0`, gate.ps1 in-process):
+  **12 / 12**, every check equal to step 18's; errata lines E7 constructed 0, E8 off.
+- Modern: 10 / 12, the two differing checks exactly the modern digests (Westopolis 3180204493e7, Final Haunt
+  4700079a19a9).
+- Far World ON = OFF: Westopolis tape 315 / 315, Final Haunt 119 / 119 (both files equal to step 18's), rec-west1 239 /
+  239 with 3 and 4 jets, rec-play1 every group but mission (84 lines), rec-madmatrix1 469 / 469 (3 jets, as step 18; and
+  4 jets, where the replay matches the recording 444 / 444). Westopolis / Final Haunt Far World ON captures 10 / 10 and
+  10 / 10 byte-identical to step 18.
+- Note: with 3 jets rec-madmatrix1 leaves its recording at checkpoint 11 (also on step 18); use 4 jets (unset) to follow
+  the user's route.
+- Speed vs step 18 (exclusive): Westopolis x10 OFF -0.04 %, x5 ON +0.49 %, both inside the spread.
