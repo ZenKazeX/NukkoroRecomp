@@ -441,7 +441,7 @@ update 0x802645E4, proximity 0x80264478):
 Results (exe fc4, md5 ce4dbadf, merged with ds-integration 9b8c62b):
 - All 30 placements (nrm #58-#86, #162) get an entity at every layout load of Mad Matrix (`rec-madmatrix1`: 342 far
   builds across its restarts, 18 originals adopted at stage start); oracle: ELEC_BOMB 0 pop-in placements (before: 30
-  of 30, gap median about 13,000 units beyond its 6,000-unit range).
+  of 30, gap median 22,969 / max 27,083 units, an upper bound without occlusion).
 - Gates: original PASS 12 / 12 (E7 / E8 off, array env); modern 10 / 12 with the current digests 3180204493e7 /
   4700079a19a9. Far World ON = OFF: Westopolis 315 / 315, Final Haunt 119 / 119, `rec-west1` 239 / 239 (3 and 4
   jets), `rec-madmatrix1` 469 / 469 (stage, rng, player, mission, camera), `rec-play1` all but the 84 mission pointer

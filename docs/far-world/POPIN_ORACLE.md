@@ -36,13 +36,13 @@ listed although it shows nothing - INFERRED).
   22 in Mad Matrix; ELEC_FIREWALL 45 / ELEC_BIGBLOCK 36 in stg0200);
 - Mad Matrix holds its 14 ELEC_BARRIER placements; 44 stages read.
 
-Totals: 44 stages, 26,567 placements, 21,700 pop-in placements (none of a Land class).
+Totals: 44 stages, 26,567 placements, 21,670 pop-in placements (none of a Land class; 21,700 before ELEC_BOMB).
 
 ## 3. Verdicts (`popin_classes.tsv`)
 
 | Verdict | Classes | Meaning / evidence |
 |---|---|---|
-| far | 11 | a ClassLife (ACTIVATION.md sections 2 and 10); Land range: ELEC_BARRIER, ELEC_FIREWALL, ELEC_BIGBLOCK |
+| far | 12 | a ClassLife (ACTIVATION.md sections 2 and 10); Land range: ELEC_BARRIER, ELEC_FIREWALL, ELEC_BIGBLOCK, ELEC_BOMB |
 | original | 62 | enemy-coupled (ENEMY_SPLIT c), local volume (d), or a constructor that reaches the random generator (factories.tsv `rng_reach`: its construction draws numbers, so a far construction cannot equal the original's at `orig_seen` without replaying the draws) |
 | unproven | 124 | not re-checked: keeps the original rule (pop-in stays) until its constructor and update are proven entry-only and a ClassLife (state word, holder, update-made state, placement) is written |
 
@@ -132,7 +132,7 @@ stands: its constructor 0x801F9CA4 draws the random generator four times (0x8040
 | TURNOVER | 12 | 32 | 32 | 20101 / 35096 | original | unproven |
 | DEFENSE WALL | 1 | 31 | 31 | 31182 / 33939 | original | unproven |
 | SWITCH | 9 | 31 | 31 | 13171 / 33448 | original | unproven |
-| ELEC_BOMB | 1 | 30 | 30 | 22969 / 27083 | original | unproven |
+| ELEC_BOMB | 1 | 30 | 0 (was 30 before ELEC_BOMB became a Land class: 22969 / 27083) | - | land | far |
 | ELEC_SECURITY | 2 | 29 | 29 | 36417 / 42062 | original | unproven |
 | FAN STAGE | 2 | 29 | 29 | 11042 / 13786 | original | unproven |
 | BOMB | 6 | 28 | 28 | 17207 / 28590 | original | unproven |
