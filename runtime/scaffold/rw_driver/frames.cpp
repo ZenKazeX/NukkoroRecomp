@@ -487,6 +487,7 @@ void RwDriver::on_state_loaded() {
     textures_.clear();
     texture_index_dirty_ = true;
     meshes_.clear();
+    release_plain_meshes();
     movie_texels_.clear();
     imm_.reset();  // NE-RW2: the strip being collected belonged to the replaced timeline
     // The frame being described belonged to the replaced timeline.
@@ -637,6 +638,7 @@ void RwDriver::reconcile(Cpu& c) {
     };
     sweep(textures_, true);
     sweep(meshes_, false);
+    reconcile_plain_meshes(c);
 }
 
 }  // namespace gekko::scaffold

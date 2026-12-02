@@ -53,6 +53,10 @@ namespace far_world {
 class WorldCache;
 }  // namespace far_world
 
+namespace shadow::assets {
+struct MeshData;
+}  // namespace shadow::assets
+
 namespace gekko::scaffold {
 
 // The guest's layout (RW 3.7, GameCube build; r2/SITES_DEVICE.md 1.1, 4.5; r2/SITES_PIPELINES.md 2.9).
@@ -393,6 +397,8 @@ public:
     };
     const FarEdgeStats& far_edge_stats() const noexcept { return edge_; }
     std::string far_edge_report() const;
+    // The sectors the driver could not draw, by land block and layer (empty when every sector was drawn).
+    std::string undrawn_sector_report() const;
 
     // ---- render states (render_states.cpp) ----
     u32 render_state_set(Cpu& c, u32 state, u32 value);
@@ -536,6 +542,9 @@ public:
         u64 cameras = 0, clears = 0, clears_ignored = 0, raster_clears = 0, raster_clears_ignored = 0;
         u64 im2d_primitives = 0, im3d_primitives = 0, copies = 0;
         u64 atomics = 0, sectors = 0, sector_draws = 0, sector_meshes_built = 0, sectors_skipped = 0;
+        // Plain-format (RP2) sectors, drawn natively (plain_sector_mesh): meshes built, built again after their
+        // sector changed, released, and sectors whose arrays could not be read or imported.
+        u64 plain_meshes_built = 0, plain_meshes_rebuilt = 0, plain_meshes_released = 0, plain_failures = 0;
         u64 dissolving_draws = 0;  // atomics drawn mid fade-in
         u64 far_proxy_draws = 0;   // far-object proxy meshes drawn
         u64 model_draws = 0, models_built = 0, models_rebuilt = 0, model_failures = 0, extra_passes = 0;
@@ -767,7 +776,14 @@ private:
     // (movie pictures, rebuilt every frame).
     bool build_texture(Cpu& c, u32 raster, u32 ext, shadow::render::TextureHandle* out, bool mips = true,
                        u32 rw_texture = 0u, bool allow_pack = true);
-    shadow::render::MeshHandle sector_mesh(Cpu& c, u32 sector);
+    // `world`: the sector's own world (a plain-format sector's flags and UV sets are the world's).
+    shadow::render::MeshHandle sector_mesh(Cpu& c, u32 world, u32 sector);
+    shadow::render::MeshHandle plain_sector_mesh(Cpu& c, u32 world, u32 sector);
+    void finish_sector_mesh(Cpu& c, u32 sector, u32 mesh_header, u32 mesh_count, shadow::assets::MeshData& mesh);
+    // A sector the driver cannot draw: counted, and named once on stderr and in the report (no silent loss).
+    void note_undrawn_sector(Cpu& c, u32 world, u32 sector, const char* why);
+    void reconcile_plain_meshes(Cpu& c);
+    void release_plain_meshes();
     // `skin`: the geometry's RpSkin when a skin pipeline draws it (its weights go into the mesh), else 0.
     // `dmorph`: receives the geometry's delta-morph data (rpDMorphGeometryData) when the mesh carries its targets -
     // its draws then carry the weights (dmorph_weights) - else 0.
@@ -946,6 +962,24 @@ private:
     FlatWordMap texture_index_;
     bool texture_index_dirty_ = true;
     std::vector<Owned> meshes_;
+    // Plain-format (RP2) sectors' meshes (plain_sector_mesh). They have no resource entry and so no guest word to
+    // hold the handle: the host keeps the sector's address with what it was built from. `key` is compared at every
+    // draw (pointers, counts, mesh serial: a serial change rebuilds, as 0x80464FF4 re-instances); `digest` covers
+    // the bytes and is checked once per frame in reconcile (memory reused by another sector releases the mesh).
+    struct PlainKey {
+        u32 world = 0, flags = 0, uv_sets = 0, vertex_count = 0, positions = 0, prelit = 0, uv0 = 0, uv1 = 0;
+        u32 mesh_header = 0, serial = 0, mesh_count = 0;
+        bool operator==(const PlainKey&) const = default;
+    };
+    struct PlainMesh {
+        u32 sector = 0;
+        u32 handle = 0;
+        PlainKey key;
+        u64 digest = 0;
+    };
+    std::vector<PlainMesh> plain_meshes_;
+    std::vector<std::string> undrawn_sectors_;  // the named ones (first 32), in order of first sight
+    std::set<u32> undrawn_seen_;                // sector addresses already named
     std::vector<shadow::render::Particle> particle_records_;  // one batch's records, reused
     std::vector<shadow::render::ParticleTag> particle_tags_;  // ... and their identities
     std::vector<shadow::render::ImmediateVertex> immediate_vertices_;  // one Im3D render's geometry, reused

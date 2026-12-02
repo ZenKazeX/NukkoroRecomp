@@ -547,6 +547,7 @@ add_library(shadow_assets STATIC
     runtime/lift/assets/archive.cpp
     runtime/lift/assets/chunk_stream.cpp
     runtime/lift/assets/geometry_import.cpp
+    runtime/lift/assets/independent_land.cpp
     runtime/lift/assets/light_slots.cpp
     runtime/lift/assets/material_import.cpp
     runtime/lift/assets/texel_decode.cpp
@@ -4218,6 +4219,18 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME rw_world_stream_contract_tests COMMAND rw_world_stream_contract_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(rw_world_stream_contract_tests PROPERTIES TIMEOUT 900 LABELS "reference;native-rw-world")
+        # Plain-format land sectors (runtime/lift/assets/independent_land.h; distance-streaming-re r4-04 T1): the
+        # original instancer 0x8046E518 on stg0403 block 68 vs the native import, and the disc census of land formats.
+        add_executable(plain_land_reference_tests runtime/tests/plain_land_reference_tests.cpp)
+        target_link_libraries(plain_land_reference_tests PRIVATE shadow_assets shadow_lift shadow_runtime_reference)
+        if(MSVC)
+            target_compile_options(plain_land_reference_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET plain_land_reference_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME plain_land_reference_tests COMMAND plain_land_reference_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(plain_land_reference_tests PROPERTIES TIMEOUT 600 LABELS "reference;lift;assets")
+        add_test(NAME plain_land_census COMMAND plain_land_reference_tests "${SHADOW_RECOMP_DOL}" census)
+        set_tests_properties(plain_land_census PROPERTIES TIMEOUT 1200 LABELS "lift;assets")
         add_executable(rw_world_decode_tests runtime/tests/rw_world_decode_tests.cpp)
         target_link_libraries(rw_world_decode_tests PRIVATE shadow_lift shadow_runtime_reference)
         if(MSVC)
