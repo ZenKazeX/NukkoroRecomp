@@ -45,6 +45,9 @@ public:
 struct BlockManageErrata {
     // 03 5.4: a CURRENT-mask block whose request was refused (no slot) counts as "not ready".
     bool refused_block_not_ready = false;
+    // Debug only (stage switch B64 alt, docs/STAGE_LOADING_SWITCHES.md): a resident block outside both masks is not
+    // unloaded. Not an erratum: it changes guest memory and the slot pool fills.
+    bool keep_resident = false;
 };
 
 // The block list MakeBlockListAt 0x8003A17C hands out ({s32 count, s16 ids[24]} behind a shared_ptr in the guest).

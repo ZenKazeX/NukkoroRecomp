@@ -596,7 +596,9 @@ add_library(shadow_stageload STATIC
     runtime/src/stageload/setid.cpp
     runtime/src/stageload/stage_manifest.cpp
     runtime/src/stageload/prefetch_cache.cpp
-    runtime/src/stageload/far_preload.cpp)
+    runtime/src/stageload/far_preload.cpp
+    # Stage-loading debug switches: the registry (docs/STAGE_LOADING_SWITCHES.md).
+    runtime/src/stageload/stage_switches.cpp)
 target_include_directories(shadow_stageload PUBLIC runtime/src)
 target_compile_features(shadow_stageload PUBLIC cxx_std_20)
 if(MSVC)
@@ -1033,6 +1035,8 @@ add_library(shadow_runtime_common OBJECT
     runtime/src/gekko/native_landstream.cpp
     # Distance + streaming piece stageload: the stage-load flow's native owners (docs/distance-streaming/stageload).
     runtime/src/stageload/guest_owners.cpp
+    # Stage-loading debug switches: configuration and the entry hooks of the set switches (docs/STAGE_LOADING_SWITCHES.md).
+    runtime/src/gekko/native_stage_switches.cpp
     runtime/src/gekko/native_sound_banks.cpp
     runtime/src/gekko/native_stream_ring.cpp
     runtime/src/gekko/sound_arena.cpp
@@ -3083,6 +3087,15 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME stageload_native_tests COMMAND stageload_native_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(stageload_native_tests PROPERTIES TIMEOUT 600 LABELS "native-runtime")
+        # Stage-loading debug switches: every switch parses, defaults are the original's (docs/STAGE_LOADING_SWITCHES.md).
+        add_executable(stage_switches_tests runtime/tests/stage_switches_tests.cpp)
+        target_link_libraries(stage_switches_tests PRIVATE shadow_stageload)
+        if(MSVC)
+            target_compile_options(stage_switches_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET stage_switches_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME stage_switches_tests COMMAND stage_switches_tests)
+        set_tests_properties(stage_switches_tests PROPERTIES TIMEOUT 60 LABELS "native-runtime")
         add_executable(im2d_prims_tests runtime/tests/im2d_prims_tests.cpp runtime/scaffold/rw_driver/im2d_prims.cpp)
         target_include_directories(im2d_prims_tests PRIVATE runtime/scaffold)
         target_link_libraries(im2d_prims_tests PRIVATE shadow_lift shadow_runtime_reference shadow_rwim)

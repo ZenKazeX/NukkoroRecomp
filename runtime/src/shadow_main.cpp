@@ -3,6 +3,7 @@
 #include "gekko/cpu_diag.h"
 #include "gekko/thread_name.h"  // ES-T1
 #include "gekko/thread_sampler.h"
+#include "stageload/stage_switches.h"  // --sl / --sl-list
 #include "gekko/self_sampler.h"
 #include "gekko/display.h"
 #include "gekko/display_geometry.h"
@@ -1714,7 +1715,10 @@ void print_usage() {
                  "                            StageSequence::PlayStory as a new game\n"
                  "  --list-displays           Print the displays (desktop size, refresh, supported\n"
                  "                            modes) and the resolution presets as JSON, then exit\n"
-                 "  --list-stages             Print every stage in the guest stage table and\n"
+                 "  --sl <name>=<value>       Stage-loading debug switch (repeatable; also SHADOW_SL_<NAME>):\n"
+"                            orig | trace | off | alt | <int> per switch; --sl-list prints\n"
+"                            the registry and exits (docs/STAGE_LOADING_SWITCHES.md)\n"
+"  --list-stages             Print every stage in the guest stage table and\n"
                  "                            whether --boot-stage can open it, then exit\n"
                  "  --tv-format <pal|ntsc>    TV format the IPL leaves behind. Default pal:\n"
                  "                            what this PAL disc expects, and what brings up\n"
@@ -9971,6 +9975,16 @@ Options parse_options(int argc, char** argv) {
                 options.resource_lineage = argv[++index];
             }
             continue;
+        }
+        // Stage-loading debug switches (docs/STAGE_LOADING_SWITCHES.md): --sl <name>=<value> (repeatable), --sl-list.
+        if (argument == "--sl" && index + 1 < argc) {
+            stageload::sw::add_cli(argv[++index]);
+            continue;
+        }
+        if (argument == "--sl-list") {
+            for (const auto& error : stageload::sw::configure()) std::cerr << "[stage-switches] " << error << "\n";
+            stageload::sw::dump(stdout);
+            std::exit(0);
         }
         if (argument == "--list-stages") {
             options.list_stages = true;

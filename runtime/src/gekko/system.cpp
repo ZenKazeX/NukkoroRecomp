@@ -40,6 +40,7 @@
 #include "gekko/voice_trace.h"
 #include "gekko/native_message_voice_owner.h"
 #include "gekko/native_landstream.h"
+#include "gekko/native_stage_switches.h"
 #include "stageload/guest_owners.h"
 #include "gekko/profiling.h"
 #include "gekko/process_profile.h"
@@ -2100,6 +2101,9 @@ void System::start() {
     // The game never selects a rounding mode or enables an FP exception; an FPSCR write that does is refused, not
     // silently ignored (Cpu::fpscr_written, RC-fp-3).
     cpu_.set_fpscr_policy_guard(true);
+    // Stage-loading debug switches (docs/STAGE_LOADING_SWITCHES.md): read before any owner is installed, since the
+    // native owners read them; the effective settings are printed on every run.
+    stage_switches::configure();
 
     // Diagnostics (non-shipping): GEKKO_CALL_CENSUS=<file>, GEKKO_CALL_CENSUS_ADDRS=<hex>[,<hex>...]. Every call of a
     // listed guest function appends "address,game_ticks,r3,r4,lr,f1 bits" and is then DECLINED, so the guest body runs exactly
@@ -3141,6 +3145,8 @@ void System::start() {
     message_voice_owner::install(cpu_);
     // Dialogue voice / subtitle window trace: only with GEKKO_VOICE_TRACE=<file>; observers that never change a result.
     voice_trace::install(cpu_);
+    // Stage-loading debug switches: entry hooks only for switches that are set, chained in front of every owner above.
+    stage_switches::install(cpu_);
     // Every listed platform site goes to the subsystem whose table lists it.
     cpu_.set_platform_sites(
         [this](Cpu& cpu, u32 site, u32 effective) { return platform_read16(cpu, site, effective); },

@@ -6,6 +6,7 @@
 #include "gekko/native_guest_call.h"
 #include "landstream/block_manage.h"
 #include "landstream/layout.h"
+#include "stageload/stage_switches.h"
 
 #include <bit>
 #include <cstring>
@@ -17,6 +18,7 @@ namespace gekko::landstream_owner {
 namespace {
 namespace ls = ::landstream;
 namespace lg = ::landstream::guest;
+namespace sw = ::stageload::sw;  // stage-loading debug switches B63..B68 (docs/STAGE_LOADING_SWITCHES.md)
 
 // Guest functions the owners call (all through guest_call, at the original's call site).
 constexpr u32 kNew = 0x803A1380u, kDelete = 0x803A1334u;
@@ -134,13 +136,21 @@ public:
     ls::SlotIndex request(const ls::Bdt&, std::int32_t block) override {
         const u32 sp = stream_sp() - 0x20u;  // Request's frame
         g_.frame(sp, stream_sp(), 0x8003A774u);
-        if (g_.r8(kLand + lg::kLandFrozen) != 0) return ls::kNoSlot;
+        if (g_.r8(kLand + lg::kLandFrozen) != 0) {
+            if (sw::tracing(sw::B66)) sw::trace_line(sw::B66, "block %d refused: land frozen", block);
+            return ls::kNoSlot;
+        }
         ls::SlotIndex chosen = ls::kNoSlot;
         for (int s = 0; s < 32; ++s)
             if (static_cast<s32>(g_.r32(slot_address(s))) == 0) {
                 chosen = s;
                 break;
             }
+        if (sw::tracing(sw::B66)) {
+            if (chosen == ls::kNoSlot) sw::trace_line(sw::B66, "block %d refused: 32 slots in use", block);
+            else sw::trace_line(sw::B66, "block %d -> slot %d", block, chosen);
+        }
+        if (sw::tracing(sw::B64)) sw::trace_line(sw::B64, "request block %d", block);
         if (chosen == ls::kNoSlot) return ls::kNoSlot;
         const u32 slot = slot_address(chosen);
         for (u32 k = 0; k < lg::kLandSlotStride; k += 4) g_.w32(slot + k, 0);  // memset(slot, 0, 0xC0)
@@ -157,6 +167,7 @@ public:
     void unload(ls::SlotIndex s) override {
         const u32 slot = slot_address(s);
         if (static_cast<s32>(g_.r32(slot)) != 5) return;
+        if (sw::tracing(sw::B64)) sw::trace_line(sw::B64, "unload slot %d (block %d)", s, static_cast<s32>(g_.r32(slot + lg::kSlotBlock)));
         const u32 sp = stream_sp() - 0x20u;  // UnloadSlot's frame
         g_.frame(sp, stream_sp(), 0x8003A7C8u);
         for (u32 l = 0; l < 15u; ++l) {
@@ -202,7 +213,8 @@ private:
 
 // ---- the guest-layout adapter for TBlockManage --------------------------------------------------------------------
 struct Adapter {
-    ls::BlockManage tbm;
+    // B65 alt: the fixed readiness rule; B64 alt: resident blocks are kept (stage switches, read at install).
+    ls::BlockManage tbm{ls::BlockManageErrata{sw::is_alt(sw::B65), sw::is_alt(sw::B64)}};
     std::shared_ptr<ls::Bdt> bdt = std::make_shared<ls::Bdt>();
     ls::BlockManage::Fields fields;
     ls::Vec3 point{};
@@ -305,7 +317,14 @@ void tbm_exec(Run& g, Adapter& a, u32 t) {
         if (far_world_hook::mask_overrides != nullptr)
             far_world_hook::mask_overrides(a.tbm.overrides().data(), static_cast<u32>(ls::kBlocks));
         g.frame(build_sp, e - 0x10u, 0x8003AB00u);
-        a.tbm.build_mask(player0);
+        // B63 (SHADOW_SL_BUILD_MASK=off): no new mask is built or published; the overrides stay queued.
+        const s32 before = a.tbm.current();
+        if (!sw::is_off(sw::B63)) a.tbm.build_mask(player0);
+        if (sw::tracing(sw::B63) && a.tbm.current() != before) {
+            int n = 0;
+            for (const auto v : a.tbm.mask(a.tbm.current())) n += v != 0;
+            sw::trace_line(sw::B63, "mask published into buffer %d: %d blocks", a.tbm.current(), n);
+        }
         if (far_world_hook::mask_point != nullptr) {
             // V7 reads the point this build tested (BlockManage::tested_point: +0x3C's when set, else player 0's as
             // the build fetched it) - a copy of the build's own value, read after it.
@@ -317,7 +336,11 @@ void tbm_exec(Run& g, Adapter& a, u32 t) {
     g.frame(pool.stream_sp(), e - 0x10u, 0x8003AB08u);
     a.tbm.stream(pool);
     const s32 grace = a.tbm.grace();
-    if (grace != 0) a.tbm.set_grace(grace - 1);
+    if (grace != 0) {
+        if (sw::tracing(sw::B68)) sw::trace_line(sw::B68, "grace %d", grace);
+        // B68 alt: the grace counter is cleared at once (readiness waits only for the blocks).
+        a.tbm.set_grace(sw::is_alt(sw::B68) ? 0 : grace - 1);
+    }
     a.store(g, t);
     g.c.gpr[3] = static_cast<u32>(grace);  // the original's last r3: the grace word it loaded before the decrement
 }
@@ -533,7 +556,14 @@ void install(Cpu& cpu) {
         }, std::string("landstream: ") + name);
     };
     own(kTbmExec, "TBlockManage::Exec", [adapter](Run& g) { tbm_exec(g, *adapter, g.c.gpr[3]); });
-    own(kLoaderExec, "LandALoadMananger::Exec", [](Run& g) { loader_exec(g, g.c.gpr[3]); });
+    own(kLoaderExec, "LandALoadMananger::Exec", [](Run& g) {
+        const u32 l = g.c.gpr[3];
+        const u32 before = sw::tracing(sw::B67) ? g.r32(l + lg::kLoaderState) : 0u;
+        loader_exec(g, l);
+        if (sw::tracing(sw::B67) && g.r32(l + lg::kLoaderState) != before)
+            sw::trace_line(sw::B67, "loader 0x%08X block %d state %u -> %u", l, static_cast<s32>(g.r32(l + lg::kLoaderBlock)),
+                           before, g.r32(l + lg::kLoaderState));
+    });
     own(kLayerLoaded, "LayerLoaded", [](Run& g) { layer_loaded(g, g.c.gpr[3], g.c.gpr[4]); });
     own(kColiLoaded, "ColiLoaded", [](Run& g) { coli_loaded(g, g.c.gpr[3], g.c.gpr[4]); });
     own(kTexDictLoaded, "TexDictLoaded", [](Run& g) { tex_dict_loaded(g, g.c.gpr[3], g.c.gpr[4]); });

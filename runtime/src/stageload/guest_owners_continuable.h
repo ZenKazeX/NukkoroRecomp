@@ -295,6 +295,8 @@ bool serve_build(Cpu& c, u32 at) {
         r[3] = r[30];
         r[4] = 1u;
         STAGELOAD_CALL(0x801787E4u, kDatRequest)  // dat.one, async
+        if (sw::tracing(sw::B17))
+            sw::trace_line(sw::B17, "build end: stage %d timer mode 0x8057E8AA = %u", current_id(c), c.mem_read8(0x8057E8AAu));
         if (StageLoadSink* sink = g_sink.load(std::memory_order_acquire); sink != nullptr) {
             sink->on_build_end(current_id(c), static_cast<int>(c.mem_read32(kStageRecord + 4u)));
             if (low_byte(r[3])) sink->on_dat_requested(current_id(c));
@@ -411,7 +413,11 @@ bool serve_resource_update(Cpu& c, u32 at) {
             r[3] = c.mem_read32(c.mem_read32(r[1] + 0x10u) + 0x10u);
             r[12] = c.mem_read32(c.mem_read32(r[3]) + 0x14u);
             STAGELOAD_CALL(0x80012A7Cu, r[12])  // state
-            if (r[3] != 3u) {
+            // B44 (SHADOW_SL_FAILED_RETRY=off): a resource left in state 4 (failed) is not loaded again.
+            if (r[3] != 3u && !(r[3] == 4u && sw::is_off(sw::B44))) {
+                if (sw::tracing(sw::B43) || (r[3] == 4u && sw::tracing(sw::B44)))
+                    sw::trace_line(r[3] == 4u && sw::tracing(sw::B44) ? sw::B44 : sw::B43, "node=0x%08X resource=0x%08X state=%u",
+                                   c.mem_read32(r[1] + 0x10u), c.mem_read32(c.mem_read32(r[1] + 0x10u) + 0x10u), r[3]);
                 r[3] = c.mem_read32(c.mem_read32(r[1] + 0x10u) + 0x10u);
                 r[12] = c.mem_read32(c.mem_read32(r[3]) + 0xCu);
                 STAGELOAD_CALL(0x80012A9Cu, r[12])  // load (synchronous at stage start)
