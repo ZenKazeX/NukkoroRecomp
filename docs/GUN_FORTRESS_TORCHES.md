@@ -149,7 +149,12 @@ The dark frame (frame 29) before and after:
   element, its record and the stack bytes after the draw equal the original draw's. Air Fleet's copy (archive
   `stg0501_fx`), `energywall`, another name and another id: drawn exactly as the original (no scale, no hold).
   `SHADOW_ERRATA_E8=0` installs no hook. Passed.
-- Gate on both paths and the speed A/B: see `docs/VALIDATION_PATHS.md` (E8 section).
+- Gate on both paths and the speed A/B (`docs/VALIDATION_PATHS.md`, E8 section): original path 12/12 with
+  `SHADOW_ERRATA_E7=0 SHADOW_ERRATA_E8=0`; modern path 10/12 with exactly step 16's modern digests; E8 off vs on in
+  the same exe, Westopolis x10: no cost (median -0.5 %).
+- CTest (step 16's set, 31 tests): 30 pass, including `game_errata_tests` and the three `native_liveness_roots*`;
+  `native_wait_points_retired_reach` cannot run in this fresh tests tree (it reads
+  `.build/tests/generated/recomp_pruned.csv`, which this tree has not generated); not related to E8.
 
 ## 6. Open
 
