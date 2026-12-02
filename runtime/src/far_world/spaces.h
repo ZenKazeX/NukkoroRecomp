@@ -87,7 +87,16 @@ struct SpaceMap {
     std::array<std::vector<std::uint32_t>, kRegionBlocks> own_code;  // per block, its boxes in file order (= RegionMap::own)
     // The records with a non-zero code (the eye test's list).
     std::vector<std::uint32_t> coded;
+    // Passage blocks (V8c, REGION_VIS.md 4g): blocks with at least one region box whose region boxes are all free (no
+    // active collision can hold the point in any of them) and that have no whole-stage box. The player is in such a
+    // block's boxes only while something carries him through; the original shows its land only from those boxes (its
+    // mask), so the host never draws it outside the current mask. Only on a stage with region collision (some walkable
+    // region box): where all collision acts through a whole-stage box, a free region box can still hold the player.
+    BlockSet passage;
 };
+
+// Whether the map has anything for the draw: a separating pair (V8b) or a passage block (V8c).
+inline bool spaces_in_use(const SpaceMap& map) noexcept { return map.active || map.passage.any(); }
 
 // The stage's spaces: `records` the BDT, `walkable[i]` whether record i touches collision (see box_walkable), `holes`
 // every WARP_HOLE of the stage's layout files.

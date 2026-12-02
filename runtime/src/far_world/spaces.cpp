@@ -259,6 +259,27 @@ SpaceMap build_space_map(const std::vector<std::pair<int, Box>>& records, const 
             }
     }
     m.active = !m.pairs.empty();
+    // V8c: passage blocks (every region box free, no whole-stage box). Only with collision data (walkable known).
+    if (!walkable.empty()) {
+        BlockSet has_region, has_walkable, has_whole;
+        for (std::size_t i = 0; i < n; ++i) {
+            const int id = records[i].first;
+            if (id < 0 || id >= kRegionBlocks)
+                continue;
+            const auto b = static_cast<std::size_t>(id);
+            if (m.whole_stage[i] != 0u) {
+                has_whole.set(b);
+                continue;
+            }
+            has_region.set(b);
+            if (m.walkable[i] != 0u)
+                has_walkable.set(b);
+        }
+        // A stage whose collision acts only through whole-stage boxes (boss arenas, 2P stages) holds the player
+        // everywhere by that collision: "free" says nothing there, so only a stage with region collision has passages.
+        if (has_walkable.any())
+            m.passage = has_region & ~has_walkable & ~has_whole;
+    }
     if (!m.active)
         return m;
     // Codes: the walkable boxes by their space; a free box by the separated spaces whose walkable boxes it meets (one
@@ -369,6 +390,11 @@ std::string describe_spaces(const SpaceMap& map) {
     std::snprintf(head, sizeof head, "%zu boxes: %zu walkable in %d space(s), %zu free; %zu separating pair(s)",
                   map.records.size(), walkable, map.spaces, free_boxes, map.pairs.size());
     std::string out = head;
+    std::string passage;
+    for (int b = 0; b < kRegionBlocks; ++b)
+        if (map.passage.test(static_cast<std::size_t>(b)))
+            passage += (passage.empty() ? "" : ",") + std::to_string(b);
+    out += "; passage blocks {" + passage + "}";
     for (const std::string& n : map.notes)
         out += "; " + n;
     return out;

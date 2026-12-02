@@ -306,6 +306,7 @@ void unit_cases() {
         check(sm.code[3] == a && sm.code[4] == 0u && sm.code[5] == b,
               "V8: the tube's mouth on the hub's side, its middle the portal, its end on the interior's side");
         check(sm.code[10] == 0u, "V8: the whole-stage box has no side");
+        check(sm.passage == set_of({4, 5, 6}), "V8c: the blocks whose region boxes are all free are the passage");
         const float hub_eye[3] = {-3000, 100, 2000}, interior_eye[3] = {0, 100, -20000}, tube_eye[3] = {0, 500, -14000};
         const float pad_hub[3] = {0, 145, -11400};
         check(far_world::eye_withholds(sm, hub_eye) == b && far_world::eye_withholds(sm, interior_eye) == a,
@@ -587,6 +588,8 @@ int main(int argc, char** argv) {
     std::map<int, std::uint32_t> mm_code;
     std::size_t mm_pairs = 0;
     std::map<std::string, std::set<int>> mm_v8;
+    std::map<std::string, std::string> passage_stages;  // V8c
+    BlockSet mm_passage;
     if (oracle_out != nullptr)
         std::fprintf(oracle_out, "stage\tfile\tindex\tpoint\tmask\tblock\tlayer\ttris\tnearest\td_own_at_nearest\n");
     for (const fs::path& dir : stage_dirs) {
@@ -889,7 +892,7 @@ int main(int argc, char** argv) {
         std::map<int, std::uint32_t> space_code;
         for (const auto& [b, used] : own_used)
             space_code[b] = far_world::block_space_code(spaces, b, used);
-        if (!holes.empty() || spaces.active)
+        if (!holes.empty() || far_world::spaces_in_use(spaces))
             std::printf("  %s: V8 %s\n", stage.c_str(), far_world::describe_spaces(spaces).c_str());
         if (spaces.active) {
             ++v8_stages;
@@ -911,6 +914,10 @@ int main(int argc, char** argv) {
                 mm_pairs = spaces.pairs.size();
             }
         }
+        if (spaces.passage.any())
+            passage_stages[stage] = set_text(spaces.passage);
+        if (stage == "stg0403")
+            mm_passage = spaces.passage;
         std::uint64_t v8_points_stage = 0, v8_tris_stage = 0;
         std::set<int> v8_blocks_stage;
 
@@ -960,9 +967,11 @@ int main(int argc, char** argv) {
                 if (o.cls == far_world::LayerClass::Backdrop || colocated.test(id))
                     continue;  // backdrop layers only with their block current; V5
                 const bool glare_layer = o.layer == far_world::kLayerG || o.layer == far_world::kLayerG + 1;
-                if (space_eye != 0u) {
+                {
                     const auto code = space_code.find(o.block);
-                    if (code != space_code.end() && far_world::space_hides(code->second, space_eye)) {
+                    const bool v8b = space_eye != 0u && code != space_code.end() &&
+                                     far_world::space_hides(code->second, space_eye);
+                    if (v8b || spaces.passage.test(id)) {
                         v8_here.insert(o.block);
                         v8_tris_here += o.d_own.size();
                         continue;  // V8b: the whole layer
@@ -1188,13 +1197,33 @@ int main(int argc, char** argv) {
         };
         const std::set<int> at324 = withheld("cmn#324"), at68 = withheld("cmn#68"), at312 = withheld("cmn#312"),
                             at67 = withheld("cmn#67");
+        // (Changed deliberately by V8c: the tube 95 / 96 is a passage and is withheld from the interior too.)
         check(at324.count(55) == 1u && at324.count(57) == 1u && at324.count(97) == 0u && at324.count(98) == 0u &&
-                  at324.count(96) == 0u && at324.count(95) == 0u,
-              "V8: from the interior's warp hole the hub is withheld, the interior and the tube's end are not");
+                  at324.count(96) == 1u && at324.count(95) == 1u,
+              "V8: from the interior's warp hole the hub and the tube (V8c) are withheld, the interior is not");
         check(at68.count(55) == 1u && at68.count(97) == 0u, "V8: from terminal 4 (interior) the hub is withheld");
         check(at312.count(97) == 1u && at312.count(98) == 1u && at312.count(55) == 0u,
               "V8: from the red tower entrance the interior is withheld, the hub is not");
         check(at67.count(97) == 1u && at67.count(98) == 1u, "V8: from terminal 3's room the interior is withheld");
+        // V8c: the tube 94-96 is a passage (no active collision in any of its boxes); from the goal it is not drawn,
+        // from its own boxes it is the guest's (in the mask).
+        check(mm_passage.test(94) && mm_passage.test(95) && mm_passage.test(96) && !mm_passage.test(97) &&
+                  !mm_passage.test(93),
+              "V8c: Mad Matrix's tube blocks 94-96 are passage blocks");
+        const std::set<int> at88 = withheld("nrm#88");
+        check(at88.count(95) == 1u && at88.count(96) == 1u && at88.count(97) == 0u,
+              "V8c: from the goal (nrm #88) the tube 95 / 96 is withheld, the interior is not");
+    }
+    {
+        std::string list;
+        for (const auto& [st, blocks] : passage_stages)
+            list += " " + st + ":{" + blocks + "}";
+        std::printf("V8c: passage blocks:%s\n", list.c_str());
+        // Only Mad Matrix (and Black Comet's V8b) withhold anything at a layout point; every other stage keeps its view.
+        for (const auto& [st, tris] : v8_tris)
+            if (tris != 0u && st != "stg0403" && st != "stg0601")
+                std::printf("FAIL: V8 / V8c withhold %llu triangle-points on %s\n", static_cast<unsigned long long>(tris),
+                            st.c_str()), ++g_failures;
     }
     std::printf("%s (%d failure(s))\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
     return g_failures == 0 ? 0 : 1;

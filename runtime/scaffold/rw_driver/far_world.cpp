@@ -312,8 +312,10 @@ void RwDriver::far_world_read_guest(Cpu& c) {
     // V8b (far_world/spaces.h): the stage's space map (waited for once, at the stage's first pass), the space bits the
     // mask point withholds, and each loaded block's space code (from its geometry's nearest own boxes).
     fw_.space_withhold = 0u;
+    fw_.passage.reset();
     if (world_cache_ && world_cache_->has_stage() && g_space_rule && g_region_mode != RegionMode::Off) {
         const ::far_world::SpaceMap* spaces = world_cache_->spaces(world_cache_->stage());
+        fw_.passage = spaces != nullptr ? spaces->passage : std::bitset<168>{};
         if (spaces != nullptr && spaces->active) {
             if (fw_.has_mask_point)
                 fw_.space_withhold = ::far_world::eye_withholds(*spaces, fw_.mask_point);
@@ -693,8 +695,11 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         }
         // V8b (far_world/spaces.h): a block of a space separated from the eye's does not exist from here (the whole
         // layer is withheld), as the original never has the two spaces in one mask.
-        const bool spaced = region_applies && fw_.space_withhold != 0u &&
-                            ::far_world::space_hides(b.space_code, fw_.space_withhold);
+        // V8c: a passage block (every region box free of active collision: a ride's tube) only from its own boxes, i.e.
+        // while it is in the current mask - the original shows it from nowhere else.
+        const bool spaced = region_applies && ((fw_.space_withhold != 0u &&
+                                                ::far_world::space_hides(b.space_code, fw_.space_withhold)) ||
+                                               fw_.passage.test(static_cast<std::size_t>(b.id)));
         if (spaced) {
             ++fw_.space_hidden;
             if (g_region_mode != RegionMode::Show)
