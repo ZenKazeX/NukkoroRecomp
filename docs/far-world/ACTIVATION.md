@@ -410,3 +410,43 @@ references) and DE0000FIREWALL3.ADB (16) are not in the archive TXD (resolved el
   231.5 MB; inside far runs 0 effects, 0 random draws.
 - Pattern phase: the barrier's circuit pattern runs from its construction (stage start), not from `orig_seen`, so its
   phase differs from step 18's (pixels of the door only; INFERRED presentation, checkpoints equal).
+
+### 10.5 ELEC_BOMB (the Dark mission's 30 bombs; user request 2026-12-02)
+
+Review gate (VERIFIED in the decompiles: create 0x802642A8 (0x60), ctor 0x8026484C, vtable 0x8054D108: dtor 0x80264794,
+update 0x802645E4, proximity 0x80264478):
+- **Constructor:** entry position / rotation reads (0x80264430); the model holder from ELECBOMB.BIN (+0x38); the
+  entry's aux record ElecBombData made when the entry has none (8 bytes, 0x80264ADC) and set with SetAux 0x800C9D18 - a
+  layout-state write, held in the far run and made at the activation like the other classes' writes; with an aux the
+  defused flag is read from it; part visibility callbacks (0x8015FE5C with 0x8026432C); a particle / material object
+  (0x80166ED8, 0x8016A0E4); a **mission marker** (0x802B4660 -> 0x802B50C4: a marker clump and a task 0x8004E65C
+  under the HUD's task, range 1,200, enabled), placed by 0x80264388. **No** random draw, no link switch, no mission
+  counter, no target list, no nearest-character check, no sound in the constructor.
+- **Update (only while active, i.e. as in the original):** within 150 units of the nearest character (0x80264478,
+  score 0x35) state 0 -> 1 (SE 0x7248); state 1 -> 2: the mission counter (0x80074060 -> vcall +0x24), marker off,
+  aux defused = 2, entry killed (0x800C9C44), camera shake, HUD flash. A defused bomb is destroyed for good (state > 0
+  is not intact; the entry is killed, so it gets no new entity).
+- **Gate result:** passes, with one addition: the marker's task is made under a live parent, so in the far run it is
+  made parentless (as every far-run task). Before this change such a task stayed parentless after the activation, so
+  it would never run (no marker within 1,200 units in Far World ON). **Generic fix (all classes):** the Task::Task hook
+  keeps the parent it took away; the activation links each such task under its parent after the object (the
+  constructor's order), the deactivation unlinks it again (the original's destructor destroys it with the marker),
+  the task counter follows; an inactive entity's end destroys such a task only while its arena block is still live
+  (a member's task is already destroyed by its owner). Before ELEC_BOMB the same happened for 6 tasks of the ELEC
+  classes in Mad Matrix (the trace's "orphan" lines, return addresses 0x800504CC / 0x8004F4B8); the first eight classes
+  make none (Westopolis, Final Haunt: 0).
+- **ClassLife:** {create 0x802642A8, dtor 0x80264794, 0x60, state +0x40 <= 0, holder +0x38, Land, no switch, no
+  re-placement (pose fixed)}.
+
+Results (exe fc4, md5 ce4dbadf, merged with ds-integration 9b8c62b):
+- All 30 placements (nrm #58-#86, #162) get an entity at every layout load of Mad Matrix (`rec-madmatrix1`: 342 far
+  builds across its restarts, 18 originals adopted at stage start); oracle: ELEC_BOMB 0 pop-in placements (before: 30
+  of 30, gap median about 13,000 units beyond its 6,000-unit range).
+- Gates: original PASS 12 / 12 (E7 / E8 off, array env); modern 10 / 12 with the current digests 3180204493e7 /
+  4700079a19a9. Far World ON = OFF: Westopolis 315 / 315, Final Haunt 119 / 119, `rec-west1` 239 / 239 (3 and 4
+  jets), `rec-madmatrix1` 469 / 469 (stage, rng, player, mission, camera), `rec-play1` all but the 84 mission pointer
+  lines (as before), `rec-dev1` 199 / 199 and 139 / 139 recorded. Hand-over: ELEC_BOMB 30 activations, 12 seen: 0
+  missing frames, 0 parts lost, 0 alpha dips, 0 pose jumps. Constructor tasks linked at activations: 19.
+- Speed vs step 19 (md5 3a0a3303), exclusive Westopolis: OFF x10 cycles 60.93 [60.88..61.45] -> 60.97 [60.80..61.53] G;
+  ON x5 67.11 [66.99..67.27] -> 66.86 [66.62..67.19] G: inside the spread. Mad Matrix arena peak 439,904 bytes (step 19:
+  178,720).
