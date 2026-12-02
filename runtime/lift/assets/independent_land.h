@@ -75,10 +75,6 @@ struct IndependentSector {
 // beyond the vertices, a missing array the flags announce, no triangles).
 bool build_independent_sector(const IndependentSector& sector, WorldSector* out, std::string* error);
 
-// A stable digest of everything build_independent_sector reads (64-bit FNV-1a over the flags, counts and bytes): the
-// driver keeps it to notice a sector whose memory now holds another sector.
-std::uint64_t independent_sector_digest(const IndependentSector& sector);
-
 // Reads the sector's views from guest memory. `R` provides u16 r16(u32), u32 r32(u32) and ByteView view(u32 address,
 // std::size_t bytes) (empty when the range is not guest memory). False with `error` when the objects are not readable.
 template <class R>

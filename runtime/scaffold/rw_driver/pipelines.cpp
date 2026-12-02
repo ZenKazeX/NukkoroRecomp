@@ -1924,31 +1924,38 @@ struct PlainReader {
 
 }  // namespace
 
+// The words a plain sector's mesh is built from and keyed by: the world's flags and UV-set count, the sector's array
+// pointers and vertex count, its mesh header (pointer, serial, count) and first mesh list. A destroyed world's memory
+// that keeps every one of them can only hold the same member again: the disc's plain worlds (plain_land_census: the
+// three of stg0403 block 68) differ in their counts.
+RwDriver::PlainKey RwDriver::plain_key(Cpu& c, u32 world, u32 sector) const {
+    namespace L = assets::independent_layout;
+    PlainKey key;
+    key.world = world;
+    key.flags = world != 0u ? c.mem_read32(world + L::kWorldFlags) : 0u;
+    key.uv_sets = (key.flags & (L::kFlagTextured | L::kFlagTextured2)) != 0u ? c.mem_read32(world + L::kWorldUvSets) : 0u;
+    key.vertex_count = c.mem_read16(sector + L::kSectorVertexCount);
+    key.positions = c.mem_read32(sector + L::kSectorPositions);
+    key.prelit = (key.flags & L::kFlagPrelit) != 0u ? c.mem_read32(sector + L::kSectorPrelit) : 0u;
+    key.uv0 = key.uv_sets >= 1u ? c.mem_read32(sector + L::kSectorUvSets) : 0u;
+    key.uv1 = key.uv_sets >= 2u ? c.mem_read32(sector + L::kSectorUvSets + 4u) : 0u;
+    key.mesh_header = c.mem_read32(sector + L::kSectorMesh);
+    if (key.mesh_header != 0u) {
+        key.serial = c.mem_read16(key.mesh_header + L::kMeshHeaderSerial);
+        key.mesh_count = c.mem_read16(key.mesh_header + L::kMeshHeaderCount);
+        if (key.mesh_count != 0u) {
+            key.first_indices = c.mem_read32(key.mesh_header + L::kMeshFirst + L::kMeshIndices);
+            key.first_count = c.mem_read32(key.mesh_header + L::kMeshFirst + L::kMeshIndexCount);
+        }
+    }
+    return key;
+}
+
 // A plain-format (RP2) sector: no prepared data on the disc, so no resource entry until the original's instancer
 // 0x8046E518 builds one at the sector's first draw (assets/independent_land.h). The native mesh is made from the
 // sector's own arrays once per sector lifetime and drawn like a prepared sector's (pipeline_sector's per-mesh loop).
 render::MeshHandle RwDriver::plain_sector_mesh(Cpu& c, u32 world, u32 sector) {
-    namespace L = assets::independent_layout;
-    PlainReader reader{c};
-    assets::IndependentSector arrays;
-    std::string error;
-    if (!assets::read_independent_sector(reader, world, sector, &arrays, &error)) {
-        ++stats_.plain_failures;
-        return {};
-    }
-    const u32 mesh_header = c.mem_read32(sector + L::kSectorMesh);
-    PlainKey key;
-    key.world = world;
-    key.flags = arrays.world_flags;
-    key.uv_sets = arrays.uv_sets;
-    key.vertex_count = arrays.vertex_count;
-    key.positions = c.mem_read32(sector + L::kSectorPositions);
-    key.prelit = arrays.prelit.size != 0u ? c.mem_read32(sector + L::kSectorPrelit) : 0u;
-    key.uv0 = arrays.uv[0].size != 0u ? c.mem_read32(sector + L::kSectorUvSets) : 0u;
-    key.uv1 = arrays.uv[1].size != 0u ? c.mem_read32(sector + L::kSectorUvSets + 4u) : 0u;
-    key.mesh_header = mesh_header;
-    key.serial = c.mem_read16(mesh_header + L::kMeshHeaderSerial);
-    key.mesh_count = static_cast<u32>(arrays.meshes.size());
+    const PlainKey key = plain_key(c, world, sector);
     bool rebuilt = false;
     for (std::size_t i = 0; i < plain_meshes_.size(); ++i) {
         PlainMesh& p = plain_meshes_[i];
@@ -1962,34 +1969,34 @@ render::MeshHandle RwDriver::plain_sector_mesh(Cpu& c, u32 world, u32 sector) {
         rebuilt = true;
         break;
     }
+    PlainReader reader{c};
+    assets::IndependentSector arrays;
     assets::WorldSector imported;
-    if (!assets::build_independent_sector(arrays, &imported, &error)) {
+    std::string error;
+    if (!assets::read_independent_sector(reader, world, sector, &arrays, &error) ||
+        !assets::build_independent_sector(arrays, &imported, &error)) {
         ++stats_.plain_failures;
         return {};
     }
-    finish_sector_mesh(c, sector, mesh_header, key.mesh_count, imported.mesh);
-    const u64 digest = assets::independent_sector_digest(arrays);
+    finish_sector_mesh(c, sector, key.mesh_header, key.mesh_count, imported.mesh);
     const render::MeshHandle handle = renderer_.request_mesh(render::Scope::Session, std::move(imported.mesh), &error);
     if (!handle) {
         ++stats_.plain_failures;
         return {};
     }
-    plain_meshes_.push_back(PlainMesh{sector, handle.value, key, digest});
+    plain_meshes_.push_back(PlainMesh{sector, handle.value, key});
     ++stats_.plain_meshes_built;
     if (rebuilt)
         ++stats_.plain_meshes_rebuilt;
     return handle;
 }
 
-// Once per frame (reconcile): a plain mesh whose sector no longer holds the bytes it was built from lost its owner
+// Once per frame (reconcile): a plain mesh whose sector no longer holds the words it was built from lost its owner
 // (the world was destroyed and the memory may hold something else): released.
 void RwDriver::reconcile_plain_meshes(Cpu& c) {
-    PlainReader reader{c};
     std::size_t kept = 0;
     for (PlainMesh& p : plain_meshes_) {
-        assets::IndependentSector arrays;
-        if (assets::read_independent_sector(reader, p.key.world, p.sector, &arrays, nullptr) &&
-            assets::independent_sector_digest(arrays) == p.digest) {
+        if (plain_key(c, p.key.world, p.sector) == p.key) {
             plain_meshes_[kept++] = p;
             continue;
         }

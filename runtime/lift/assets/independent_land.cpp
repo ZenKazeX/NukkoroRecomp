@@ -84,30 +84,4 @@ bool build_independent_sector(const IndependentSector& sector, WorldSector* out,
     return true;
 }
 
-std::uint64_t independent_sector_digest(const IndependentSector& sector) {
-    std::uint64_t h = 0xCBF29CE484222325ull;
-    const auto word = [&h](std::uint32_t w) {
-        for (int k = 0; k < 4; ++k)
-            h = (h ^ ((w >> (8 * k)) & 0xFFu)) * 0x100000001B3ull;
-    };
-    const auto bytes = [&h, &word](const ByteView& v) {
-        word(static_cast<std::uint32_t>(v.size));
-        for (std::size_t i = 0; i < v.size; ++i)
-            h = (h ^ v.data[i]) * 0x100000001B3ull;
-    };
-    word(sector.world_flags);
-    word(sector.uv_sets);
-    word(sector.vertex_count);
-    bytes(sector.positions);
-    bytes(sector.prelit);
-    bytes(sector.uv[0]);
-    bytes(sector.uv[1]);
-    word(static_cast<std::uint32_t>(sector.meshes.size()));
-    for (const IndependentSector::Mesh& m : sector.meshes) {
-        word(m.count);
-        bytes(m.indices);
-    }
-    return h;
-}
-
 }  // namespace shadow::assets

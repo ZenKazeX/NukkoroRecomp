@@ -963,20 +963,20 @@ private:
     bool texture_index_dirty_ = true;
     std::vector<Owned> meshes_;
     // Plain-format (RP2) sectors' meshes (plain_sector_mesh). They have no resource entry and so no guest word to
-    // hold the handle: the host keeps the sector's address with what it was built from. `key` is compared at every
-    // draw (pointers, counts, mesh serial: a serial change rebuilds, as 0x80464FF4 re-instances); `digest` covers
-    // the bytes and is checked once per frame in reconcile (memory reused by another sector releases the mesh).
+    // hold the handle: the host keeps the sector's address with the words it was built from. `key` is compared at
+    // every draw (a mesh serial change rebuilds, as 0x80464FF4 re-instances) and once per frame in reconcile (a
+    // destroyed world's sector releases its mesh).
     struct PlainKey {
         u32 world = 0, flags = 0, uv_sets = 0, vertex_count = 0, positions = 0, prelit = 0, uv0 = 0, uv1 = 0;
-        u32 mesh_header = 0, serial = 0, mesh_count = 0;
+        u32 mesh_header = 0, serial = 0, mesh_count = 0, first_indices = 0, first_count = 0;
         bool operator==(const PlainKey&) const = default;
     };
     struct PlainMesh {
         u32 sector = 0;
         u32 handle = 0;
         PlainKey key;
-        u64 digest = 0;
     };
+    PlainKey plain_key(Cpu& c, u32 world, u32 sector) const;
     std::vector<PlainMesh> plain_meshes_;
     std::vector<std::string> undrawn_sectors_;  // the named ones (first 32), in order of first sight
     std::set<u32> undrawn_seen_;                // sector addresses already named
