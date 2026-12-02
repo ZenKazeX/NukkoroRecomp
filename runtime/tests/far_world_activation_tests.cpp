@@ -383,7 +383,7 @@ int main() {
         // (I) ELEC_BARRIER (switch-aware, far range = the land's): entry 7 at x = 20000, link 6; the eye at 400. It got no
         // entity in (D)-(H): no host view, so its range was 8x the authored one.
         require(gekko::far_world::far_class("ELEC_BARRIER") && gekko::far_world::far_class("ELEC_FIREWALL") &&
-                    gekko::far_world::far_class("ELEC_BIGBLOCK"),
+                    gekko::far_world::far_class("ELEC_BIGBLOCK") && gekko::far_world::far_class("ELEC_BOMB"),
                 "(I) an ELEC far class is not far");
         const u64 spawns_before = gekko::far_world::stats().far_spawns;
         on.pass(400.0f);

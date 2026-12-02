@@ -118,7 +118,7 @@ class_id	name	draws	verdict	evidence
 0x07E1	ELEC_WALLSWITCH	yes	unproven	drawn assumed (no model builder found in the ctor); not re-checked (ENEMY_SPLIT (o), couplings LINKSW_SET NEAREST_CHAR)
 0x07D8	ELEC_BARRIER	yes	far	ctor 0x8026401C builds a model; ClassLife in entity_range.cpp (ACTIVATION.md)
 0x07DB	ELEC_CORE	yes	unproven	ctor 0x801F5DA0 builds a model; not re-checked (ENEMY_SPLIT (o), couplings MISSION_LOCK SLOT_REMOVE TARGETLIST)
-0x07DC	ELEC_BOMB	yes	unproven	ctor 0x8026484C builds a model; not re-checked (ENEMY_SPLIT (o), couplings MISSION_LOCK NEAREST_CHAR SCORE_CMD SLOT_FLAGS_WRITE SLOT_KILL)
+0x07DC	ELEC_BOMB	yes	far	ctor 0x8026484C builds a model; ClassLife in entity_range.cpp (ACTIVATION.md)
 0x07DD	ELEC_ACCESS	yes	unproven	ctor 0x802495A4 builds a model; not re-checked (ENEMY_SPLIT (o), couplings LINKSW_SET MISSION_LOCK NEAREST_CHAR RES_STATE RNG SLOT_FLAGS_WRITE SLOT_KILL)
 0x07DA	ELEC_FAN	yes	unproven	drawn assumed (no model builder found in the ctor); not re-checked (ENEMY_SPLIT (o), couplings NEAREST_CHAR RNG)
 0x07DE	ELEC_SPRING	yes	unproven	ctor 0x80159FB4 builds a model; not re-checked (ENEMY_SPLIT (o), couplings TARGETLIST)

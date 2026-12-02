@@ -16,7 +16,7 @@ param(
     [string]$Workspace = 'H:\ShadowTheHedgehogDiskGC_Extract',
     [string]$Repo = (Resolve-Path "$PSScriptRoot\..\..").Path,
     [string[]]$FarClasses = @('ART WORK', 'ART WORK ZONE', 'ART GADGET', 'ART GADGET ZONE', 'STICK', 'JUMP_BOARD',
-                              'DASHPANEL', 'SAVEPOINT', 'ELEC_BARRIER', 'ELEC_FIREWALL', 'ELEC_BIGBLOCK')
+                              'DASHPANEL', 'SAVEPOINT', 'ELEC_BARRIER', 'ELEC_FIREWALL', 'ELEC_BIGBLOCK', 'ELEC_BOMB')
 )
 $ErrorActionPreference = 'Stop'
 $factories = Import-Csv -Delimiter "`t" "$Workspace\distance-streaming-re\01-set-objects-ranges\factories.tsv"

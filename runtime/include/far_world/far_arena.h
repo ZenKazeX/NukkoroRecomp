@@ -46,6 +46,8 @@ public:
     u32 alloc(u32 size);   // 0 when the arena is full
     void free(u32 data);   // a pointer alloc returned; anything else is counted and ignored
     bool owns(u32 address) const noexcept { return address - kBase < kSize; }
+    // Whether `data` is a block alloc handed out and nobody freed yet.
+    bool live(u32 data) const noexcept { return used_.count(data) != 0u; }
 
     struct Stats {
         u64 allocs = 0, frees = 0, failed = 0, foreign_frees = 0;

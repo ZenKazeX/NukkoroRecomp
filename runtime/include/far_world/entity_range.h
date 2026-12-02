@@ -105,6 +105,10 @@ struct Stats {
     u64 switch_ends = 0;
     u64 region_ends = 0;
     u64 replaced_poses = 0;
+    // Tasks a constructor made under a live parent (made parentless in the far run): linked under it at each
+    // activation, unlinked at each deactivation (ACTIVATION.md section 10.5).
+    u64 orphans_linked = 0;
+    u64 orphans_unlinked = 0;
 };
 const Stats& stats() noexcept;
 

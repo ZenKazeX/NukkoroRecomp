@@ -154,6 +154,11 @@ constexpr u32 kHolderPtrDtor = 0x800CDB44u;   // (shared_ptr<GadgetModelInfo>*, 
 //                the next update writes again.
 //  ELEC_BIGBLOCK create 0x80158A10 (0x70) ctor 0x8015922C, vtable 0x8052BE24: dtor 0x8015918C, update 0x80158F58;
 //                state +0x5C (0 wait, 1 move, 2 settle, 3 rest), holder +0x54; pose 0x80158A94 (from +0x60).
+//  ELEC_BOMB     create 0x802642A8 (0x60) ctor 0x8026484C, vtable 0x8054D108: dtor 0x80264794, update 0x802645E4;
+//                state +0x40 (0 armed; 1 defusing, 2 defused -> mission counter, entry killed), holder +0x38; its
+//                constructor makes the entry's aux ElecBombData (SetAux 0x800C9D18: held, made at the activation) and a
+//                mission marker (0x802B4660 -> 0x802B50C4) whose task 0x8004E65C goes under the HUD's task (an orphan:
+//                linked at the activation, unlinked at the deactivation). Its pose never changes (0x80264388).
 constexpr ClassLife kClassLives[] = {
     {"ART GADGET", 0x800E4360u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
     {"ART GADGET ZONE", 0x800E42D0u, 0x800E56ACu, 0x88u, 0x58, 1u, {{0x64u, kEmitterReset}, {0x40u, kParticlesReset}}, false},
@@ -168,6 +173,7 @@ constexpr ClassLife kClassLives[] = {
      {0x801F6B00u, 0x801F6DD4u, 0u}},
     {"ELEC_BIGBLOCK", 0x80158A10u, 0x8015918Cu, 0x70u, 0x5C, 3u, {{}, {}}, false, 0x54u, FarRange::Land, false,
      {0x80158A94u, 0u, 0u}},
+    {"ELEC_BOMB", 0x802642A8u, 0x80264794u, 0x60u, 0x40, 0u, {{}, {}}, false, 0x38u, FarRange::Land, false, {}},
 };
 // The link-switch table (0x800CBA84 -> the static 0x805EF79C, cached at 0x805EF7A0; 0x80169430: word [table + 8 x link]
 // for a link in [0, 0x100)), read only.
@@ -199,6 +205,7 @@ constexpr ClassRow kClasses[] = {
     {"ELEC_BARRIER", Category::Gadget},
     {"ELEC_FIREWALL", Category::Gadget},
     {"ELEC_BIGBLOCK", Category::Gadget},
+    {"ELEC_BOMB", Category::Gadget},
     // (c) enemies: the 14 core-based classes (core ctor 0x8018F80C) and the larva nest.
     {"GUN_SOLDIER", Category::EnemyCoupled},
     {"GUN_BEETLE", Category::EnemyCoupled},
@@ -688,8 +695,12 @@ public:
         // Inside a far construction, a task made under a live parent joins no part of the task tree either.
         hook(kTaskCtor, [this](Cpu& c) {
             if (far_life_hook::active && c.gpr[4] != 0u && !far_life_hook::in_arena(c.gpr[4])) {
+                // The parent is kept: the entity's activation links the task under it as Task::Task would have, its
+                // deactivation takes it out again (ACTIVATION.md section 10.5).
+                orphans_.push_back({c.gpr[3], c.gpr[4]});
+                trace("{\"e\":\"orphan\",\"f\":%u,\"task\":%u,\"parent\":%u,\"lr\":%u,\"slot\":%u}", frame(c), c.gpr[3],
+                      c.gpr[4], c.lr, far_life_hook::constructing_slot);
                 c.gpr[4] = 0u;
-                orphans_.push_back(c.gpr[3]);
                 ++g_stats.orphan_tasks;
             }
             return false;
@@ -780,10 +791,13 @@ public:
                      static_cast<unsigned long long>(g_stats.far_frames_synced),
                      static_cast<unsigned long long>(g_stats.orphan_tasks));
         std::fprintf(stderr,
-                     "far world ELEC classes: ended by their switch %llu, by their land region %llu; poses placed again %llu\n",
+                     "far world ELEC classes: ended by their switch %llu, by their land region %llu; poses placed again %llu; "
+                     "constructor tasks linked at activations %llu, unlinked at deactivations %llu\n",
                      static_cast<unsigned long long>(g_stats.switch_ends),
                      static_cast<unsigned long long>(g_stats.region_ends),
-                     static_cast<unsigned long long>(g_stats.replaced_poses));
+                     static_cast<unsigned long long>(g_stats.replaced_poses),
+                     static_cast<unsigned long long>(g_stats.orphans_linked),
+                     static_cast<unsigned long long>(g_stats.orphans_unlinked));
         std::fprintf(stderr,
                      "far world arena: %llu allocations, %llu frees, %llu failed, %llu foreign frees; live %u blocks / %u "
                      "bytes, peak %u bytes\n",
@@ -845,7 +859,7 @@ private:
         std::array<u32, 5> holder_fresh{};    // holder +0x38..+0x48 (timers, bits, fade) likewise
         std::array<u8, 16> timers_fresh{};    // DASHPANEL / JUMP_BOARD cool-down timers likewise
         bool child_task = false;              // SAVEPOINT: its constructor's child task (0x801198A4)
-        std::vector<u32> orphans; // tasks it made under a live parent (made parentless)
+        std::vector<std::pair<u32, u32>> orphans; // tasks it made under a live parent {task, parent} (made parentless)
     };
 
     static u32 frame(Cpu& c) { return c.mem_read32(kFrameCounter); }
@@ -1178,21 +1192,16 @@ private:
     void activate(Cpu& c, u32 index, u32 slot) {
         Life& l = lives_[index];
         const u32 o = l.object;
-        if (l.parent != 0u) {
-            const u32 first = c.mem_read32(l.parent + kTaskFirstChild);
-            if (first == 0u) {
-                c.mem_write32(o + kTaskPrev, o);
-                c.mem_write32(l.parent + kTaskFirstChild, o);
-            } else {
-                const u32 last = c.mem_read32(first + kTaskPrev);
-                c.mem_write32(o + kTaskPrev, last);
-                c.mem_write32(last + kTaskNext, o);
-                c.mem_write32(first + kTaskPrev, o);
-            }
-            c.mem_write32(o + kTaskNext, 0u);
-            c.mem_write32(o + kTaskParent, l.parent);
-        }
+        if (l.parent != 0u) link_task(c, o, l.parent);
         c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) + 1u);
+        // Tasks the constructor made under a live parent (ELEC_BOMB's mission marker under the HUD's task): linked now,
+        // after the object, in the constructor's order - where Task::Task put them at the original's construction.
+        for (const auto& [task, parent] : l.orphans) {
+            if (!object_pointer(task) || c.mem_read32(task + kTaskParent) != 0u) continue;
+            link_task(c, task, parent);
+            c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) + 1u);
+            ++g_stats.orphans_linked;
+        }
         c.mem_write32(o + kObjectSlot, slot);
         call_game(c, kSlotBind, kTrySpawnCreateLink, {slot, o});
         for (const Event& e : l.events) {
@@ -1261,26 +1270,19 @@ private:
         call_game(c, kSlotRelease, kSchedulerDtorLink, {slot});
         c.mem_write32(object + kObjectSlot, slot);  // an inactive entity still reads its entry through +0x28
         // Out of the task tree (Task::~Task's unlink), the parent kept for the next activation.
-        const u32 parent = c.mem_read32(object + kTaskParent);
-        if (parent != 0u) {
-            const u32 prev = c.mem_read32(object + kTaskPrev), next = c.mem_read32(object + kTaskNext);
-            if (prev == object) {
-                c.mem_write32(parent + kTaskFirstChild, 0u);
-            } else if (c.mem_read32(parent + kTaskFirstChild) == object) {
-                c.mem_write32(parent + kTaskFirstChild, next);
-                c.mem_write32(prev + kTaskNext, 0u);
-                if (next != 0u) c.mem_write32(next + kTaskPrev, prev);
-            } else {
-                c.mem_write32(prev + kTaskNext, next);
-                if (next == 0u) c.mem_write32(c.mem_read32(parent + kTaskFirstChild) + kTaskPrev, prev);
-                else c.mem_write32(next + kTaskPrev, prev);
-            }
-            l.parent = parent;
-        }
-        c.mem_write32(object + kTaskParent, 0u);
-        c.mem_write32(object + kTaskPrev, object);
-        c.mem_write32(object + kTaskNext, 0u);
+        const u32 parent = unlink_task(c, object);
+        if (parent != 0u) l.parent = parent;
         c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) - 1u);
+        // The constructor's tasks under live parents: out again (the original's destructor destroys them with the
+        // object's members), their parents kept in the record.
+        for (auto& [task, task_parent] : l.orphans) {
+            if (!object_pointer(task)) continue;
+            const u32 p = unlink_task(c, task);
+            if (p == 0u) continue;
+            task_parent = p;
+            c.mem_write32(kTaskCount, c.mem_read32(kTaskCount) - 1u);
+            ++g_stats.orphans_unlinked;
+        }
         // SAVEPOINT's constructor made a child task (0x801198A4 under the object); the scheduler destroyed it with the
         // object's other children: made again as the constructor makes it.
         if (l.child_task && c.mem_read32(object + kTaskFirstChild) == 0u) {
@@ -1350,8 +1352,10 @@ private:
         const u32 object = l.object;
         l.object = 0u;
         destroy_task(c, object, 0, class_names_[index]);
-        for (const u32 orphan : l.orphans)
-            if (object_pointer(orphan)) destroy_task(c, orphan, 0, class_names_[index]);
+        for (const auto& orphan : l.orphans)
+            // (an orphan its owner's destructor destroyed already - a member's task - is gone: its block was freed)
+            if (arena().live(orphan.first) && c.mem_read32(orphan.first + kTaskParent) == 0u)
+                destroy_task(c, orphan.first, 0, class_names_[index]);
         free_events(l.events);
         const bool refused = l.refused;
         l = Life{};
@@ -1370,6 +1374,46 @@ private:
     }
 
     static bool object_pointer(u32 p) { return guest_pointer(p) || (far_life_hook::in_arena(p) && (p & 3u) == 0u); }
+
+    // Task::Task's link: `task` becomes `parent`'s last child (+8 previous sibling, the first child's is the last;
+    // +0xC next; +0x10 parent; +0x14 first child).
+    static void link_task(Cpu& c, u32 task, u32 parent) {
+        const u32 first = c.mem_read32(parent + kTaskFirstChild);
+        if (first == 0u) {
+            c.mem_write32(task + kTaskPrev, task);
+            c.mem_write32(parent + kTaskFirstChild, task);
+        } else {
+            const u32 last = c.mem_read32(first + kTaskPrev);
+            c.mem_write32(task + kTaskPrev, last);
+            c.mem_write32(last + kTaskNext, task);
+            c.mem_write32(first + kTaskPrev, task);
+        }
+        c.mem_write32(task + kTaskNext, 0u);
+        c.mem_write32(task + kTaskParent, parent);
+    }
+
+    // Task::~Task's unlink; returns the parent it had (0: none, nothing done).
+    static u32 unlink_task(Cpu& c, u32 task) {
+        const u32 parent = c.mem_read32(task + kTaskParent);
+        if (parent != 0u) {
+            const u32 prev = c.mem_read32(task + kTaskPrev), next = c.mem_read32(task + kTaskNext);
+            if (prev == task) {
+                c.mem_write32(parent + kTaskFirstChild, 0u);
+            } else if (c.mem_read32(parent + kTaskFirstChild) == task) {
+                c.mem_write32(parent + kTaskFirstChild, next);
+                c.mem_write32(prev + kTaskNext, 0u);
+                if (next != 0u) c.mem_write32(next + kTaskPrev, prev);
+            } else {
+                c.mem_write32(prev + kTaskNext, next);
+                if (next == 0u) c.mem_write32(c.mem_read32(parent + kTaskFirstChild) + kTaskPrev, prev);
+                else c.mem_write32(next + kTaskPrev, prev);
+            }
+        }
+        c.mem_write32(task + kTaskParent, 0u);
+        c.mem_write32(task + kTaskPrev, task);
+        c.mem_write32(task + kTaskNext, 0u);
+        return parent;
+    }
 
     // Every part of a holder's list (node: next +4, clump +8), in list order: f(part, clump).
     template <class F>
@@ -1530,7 +1574,7 @@ private:
     bool disabled_ = false;        // a hook clash: no entity is ever begun
     bool hooks_checked_ = false;
     std::vector<u32> hooks_;
-    std::vector<u32> orphans_;
+    std::vector<std::pair<u32, u32>> orphans_;
     std::vector<Event> construction_;  // the far construction running now: what it held
     u32 activating_slot_ = 0, activating_index_ = 0;  // TrySpawn's create is about to run for this slot
     int recording_index_ = -1;     // the original construction being recorded
