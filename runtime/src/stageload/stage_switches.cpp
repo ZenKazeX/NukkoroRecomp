@@ -97,7 +97,12 @@ constexpr u32 kTbgRequest[] = {
     0x8004506Cu,  // liveness-roots: value-only
     0};
 constexpr u32 kSetBdt[] = {
-    0x8003AB98u,  // liveness-roots: value-only
+    0x8003AB90u,  // liveness-roots: value-only
+    0};
+// Layout loads: LoadFile (cmn) and LoadLayer (nrm / hrd, ds1), guest code in the game (native_set_manager.cpp).
+constexpr u32 kLayouts[] = {
+    0x800CB1A4u,  // liveness-roots: value-only
+    0x800CB0ECu,  // liveness-roots: value-only
     0};
 constexpr u32 kMissionPath[] = {
     0x8007420Cu,  // liveness-roots: value-only
@@ -117,7 +122,7 @@ const Def kDefs[kCount] = {
  "trace: one line when the boot function runs"},
 {"B02", "manager_ctor",         "P1",   0x80178C2Cu, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "StageManager ctor: state 0, holders, NowLoading open, TBlockManage globals reset, fade reset",
- "trace: stage id and mode of each StageManager built"},
+ "trace: each StageManager built (r4 stage id, r5 mode)"},
 {"B03", "read_pause",           "P1",   0x80045320u, H, T|O,   0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "read pause byte 0x805EF1DC: ON at the ctor, OFF in the 30th init update",  // liveness-roots: value-only
  "off: a request to turn the pause ON is ignored (background reads run during the build); trace: every set with its value and caller"},
@@ -170,13 +175,13 @@ const Def kDefs[kCount] = {
  "audio event mode (mode 1 / 0x8057E886 / EndAction)", "trace: each mode set with its caller"},  // liveness-roots: value-only
 {"B22", "stage_font",           "P2",   0x8004ABF8u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "stage font (fnt, txd, met pages) sync", "trace"},
-{"B23", "setid_read",           "P2",   0x800CB044u, N, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
- "setid.bin read (no read-result check)", "trace: the setid buffer and record count"},
-{"B24", "used_type_marks",      "P2",   0x800CA7F0u, N, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
- "used-type marks by stage index, first descriptor per id", "trace: stage index and result"},
-{"B25", "layouts",              "P2",   0x800CB1A4u, N, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
- "layouts: cmn, then nrm or hrd (Expert), then ds1, with layer flag stamps", "trace: each layout file and its result"},
-{"B26", "preload",              "P2",   0x800CA780u, N, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
+{"B23", "setid_read",           "P2",   0x800CB044u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
+ "setid.bin read (no read-result check)", "trace: each SetId_Load call (manager, name)"},
+{"B24", "used_type_marks",      "P2",   0x800CA7F0u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
+ "used-type marks by stage index, first descriptor per id", "trace: each call (manager, table, stage index)"},
+{"B25", "layouts",              "P2",   0x800CB1A4u, H, T,     0, 0, kLayouts, 0, 0,  // liveness-roots: value-only
+ "layouts: cmn, then nrm or hrd (Expert), then ds1, with layer flag stamps", "trace: each LoadFile / LoadLayer call (manager, path)"},
+{"B26", "preload",              "P2",   0x800CA780u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "preload: stageLoad of every marked type in table order", "trace"},
 {"B27", "request_batch_reset",  "P2",   0x8006B6C8u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "request-list 0x80576FA4 batch reset at each batch Start marker (R1)", "trace"},  // liveness-roots: value-only
@@ -190,13 +195,13 @@ const Def kDefs[kCount] = {
  "whole-archive enemy resources: EnemyPath key 6, enemy keys 7..0x15, bosses key 0x16", "trace"},
 {"B32", "char_slots",           "P2/P7", 0x8027B1B4u, H, T,    0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "character archive slots acquired (partners 0..7, players, hooks) under dynamic keys", "trace"},
-{"B33", "factory_index",        "P2",   0x800CA6B4u, N, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
+{"B33", "factory_index",        "P2",   0x800CA6B4u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "factory index per layout entry (ignores the used bit)", "trace"},
 {"B34", "cameras",              "P2",   0x801CEC6Cu, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "StageCameraManager: 1 or 2 cameras, cam.dat records (exists check)", "trace"},
 {"B35", "light",                "P2",   0x80177798u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "light: 17 default groups, light.bin copy, group 4 applied", "trace"},
-{"B36", "player_setup",         "P2",   0x801782ECu, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
+{"B36", "player_setup",         "P2",   0x801782ECu, H, T,     0, 0, nullptr, kBuildLo, kBuildHi,  // liveness-roots: value-only
  "per-player setup (1 or 2)", "trace"},
 {"B37", "stage_action_holder",  "P2",   0x801747A0u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "stage-action holder / event-action container task (group 3)", "trace"},
@@ -234,7 +239,7 @@ const Def kDefs[kCount] = {
 {"B51", "dat_complete",         "P5",   0x80177964u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "dat.one completion: PATH.PTP path data, BDT, texCM, ADB", "trace"},
 {"B52", "bdt_set",              "P5",   0x80177964u, H, T,     0, 0, kSetBdt, 0, 0,  // liveness-roots: value-only
- "BDT -> TBlockManage (group 10) + SetBDT 0x8003AB98 (swap, clamp 168)", "trace: the BDT handed to SetBDT"},  // liveness-roots: value-only
+ "BDT -> TBlockManage (group 10) + SetBDT 0x8003AB90 (swap, clamp 168)", "trace: the BDT handed to SetBDT"},  // liveness-roots: value-only
 {"B53", "texcm",                "P5",   0x80046BB4u, H, T,     0, 0, nullptr, 0, 0,  // liveness-roots: value-only
  "texCM sync load inside the completion", "trace"},
 {"B54", "adb",                  "P5",   0x8004FEE0u, H, T|O,   0, 0, nullptr, 0, 0,  // liveness-roots: value-only

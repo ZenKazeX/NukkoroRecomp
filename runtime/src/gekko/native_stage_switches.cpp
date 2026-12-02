@@ -43,7 +43,16 @@ void log_call(Cpu& c, sw::Id id, u32 address, u64& last) {
     }
 }
 
+// A function the generator inlined into its callers cannot be hooked (its direct calls never reach a hook; the CPU
+// refuses the install). The switch then acts only where a native check covers it; the line says so.
+bool hookable(Cpu& cpu, u32 address, const char* what) {
+    if (!cpu.is_inlined_leaf(address)) return true;
+    std::printf("[stage-switches] %s: 0x%08X not hooked, the image inlines it into its callers\n", what, address);
+    return false;
+}
+
 void chain(Cpu& cpu, u32 address, sw::Id id) {
+    if (!hookable(cpu, address, sw::defs()[id].name)) return;
     Cpu::HleHandler previous;
     std::string previous_name;
     for (const auto& entry : cpu.hle_entries()) {
@@ -75,6 +84,7 @@ void chain(Cpu& cpu, u32 address, sw::Id id) {
 
 // The gimmick channel: one line per Create of a listed class (trace channel gimmick.<class>).
 void chain_gimmick(Cpu& cpu, u32 address, const char* cls) {
+    if (!hookable(cpu, address, cls)) return;
     Cpu::HleHandler previous;
     for (const auto& entry : cpu.hle_entries())
         if (entry.address == address) previous = entry.handler;

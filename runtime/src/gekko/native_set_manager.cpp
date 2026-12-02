@@ -25,7 +25,7 @@ namespace gekko {
 
 namespace {
 
-namespace sw = ::stageload::sw;  // stage-loading debug switches B23..B26, B33, B62, B93 (docs/STAGE_LOADING_SWITCHES.md)
+namespace sw = ::stageload::sw;  // stage-loading debug switches B62, B93 (docs/STAGE_LOADING_SWITCHES.md)
 
 using setobj::flag::kAlwaysInRange;
 using setobj::flag::kDataError;
@@ -1197,22 +1197,13 @@ void holder_load(X& x, u32 holder, s32 stage, s32 stage_index) {
     global_leave(x, 2);
     x.link(kLink800CBC84);
     setid_load(x, x.r32(holder), kSetIdName);
-    if (sw::tracing(sw::B23)) sw::trace_line(sw::B23, "stage %d: setid.bin read, manager 0x%08X", stage, x.r32(holder));
-    {
-        const u32 marked = factories_mark_used(x, x.r32(holder), kFactoryTable, stage_index);
-        if (sw::tracing(sw::B24)) sw::trace_line(sw::B24, "stage index %d: marks result %u", stage_index, marked);
-    }
+    factories_mark_used(x, x.r32(holder), kFactoryTable, stage_index);
     const u32 sp = f.sp();
     const u32 ds1 = sp + 0x08u, nrm = sp + 0x28u, hrd = sp + 0x48u, cmn = sp + 0x68u;
     x.link(kLink800CBCA8);
     write_path(x, cmn, setobj::LayerKind::Cmn, stage, kLink800CB6DC);
     x.link(kLink800CBCB4);
-    {
-        const u32 result = load_file(x, x.r32(holder), cmn);
-        if (sw::tracing(sw::B25)) sw::trace_line(sw::B25, "cmn layout of stage %d: result %u", stage, result);
-    }
-    if (sw::tracing(sw::B25))
-        sw::trace_line(sw::B25, "stage %d: %s layer, then ds1", stage, x.r8(kStageStruct + kStageHard) != 0u ? "hrd" : "nrm");
+    load_file(x, x.r32(holder), cmn);
     if (x.r8(kStageStruct + kStageHard) != 0u) {
         x.link(kLink800CBCD8);
         write_path(x, hrd, setobj::LayerKind::Hrd, stage, kLink800CB67C);
@@ -1229,11 +1220,9 @@ void holder_load(X& x, u32 holder, s32 stage, s32 stage_index) {
     x.link(kLink800CBD44);
     load_layer(x, x.r32(holder), ds1, 0x8000u, 0x7000u);
     x.link(kLink800CBD54);
-    if (sw::tracing(sw::B26)) sw::trace_line(sw::B26, "preload of the marked types (table 0x%08X)", kFactoryTable);
     factories_call(x, x.r32(holder), kFactoryTable, true);
     x.w32(x.r32(holder) + kMgrTable, kFactoryTable);
     assign_factory_indices(x, x.r32(holder));
-    if (sw::tracing(sw::B33)) sw::trace_line(sw::B33, "factory indices assigned (manager 0x%08X)", x.r32(holder));
     x.w8(holder + 4u, 1u);
 }
 
