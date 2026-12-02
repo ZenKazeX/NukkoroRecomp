@@ -48,6 +48,48 @@ original path is `SHADOW_ERRATA_E8=0`; the errata line counts `E8 on|off, plasma
   then reads `A=1,B=2` as one variable `A` with value `1,B=2`: a two-value `-Env` loses the second variable. Seen live
   (an "E8 off" arm ran with E8 on); caught from the errata line.
 
+## Step 18 (ds-integration bdb2665 = step 17 e0760f4 + fix/gf-torch be1f4ab, exe md5 83254e69)
+
+Merge: no textual conflicts; the three `extract/liveness-roots*.txt` hold both 0x80426680 (E8) and 0x80571C00
+(step 17), LF kept. Build + CTest (step 17's set, 34 tests): 34 pass, including `game_errata_tests` (with the E8 block)
+and the three `native_liveness_roots*`. Script and logs: `.build/int-scratch/step18_accept.ps1`, `step18_accept.log`,
+`step18_compare.ps1`, `step18_extra.ps1`.
+
+Original compatibility (`SHADOW_RETAIL_SHOE_JETS=1`, `SHADOW_ERRATA_E7=0`, `SHADOW_ERRATA_E8=0`; result.json env shows
+all three): gate **12/12** (`.build/gate/int18-original`); every run's errata line `E7 BK_SOLDIER constructed 0`,
+`E8 off, plasma-lamp draws 0`.
+
+Modern PC (`SHADOW_RETAIL_SHOE_JETS=1`, E7 and E8 on; every run's line `E8 on`):
+- Gate 10/12; the two differing checks are step 17's modern digests (Westopolis 3180204493e7, Final Haunt
+  4700079a19a9); every other check equals the original references. E7 6 / 8 soldiers; E8 0 lamp draws (no torch in
+  the gate stages).
+- Determinism: a second run gives the same digests (3180204493e7, 4700079a19a9), equal to step 17's.
+- Far World ON = OFF: Westopolis tape 315/315, Final Haunt tape 119/119, rec-west1 239/239 with 3 and with 4 jets,
+  rec-madmatrix1 469/469, rec-play1 every group but mission (84 of 419 lines, as in step 17). Every checkpoint file
+  and every recording's state.json is byte-equal to step 17's.
+- Far World ON screenshots: Westopolis 10/10 equal to step 17's. Final Haunt: f-1800 differs from step 17's stored
+  capture in one pixel by one level (125, 6); a repeat of step 17's own exe now gives the same file as step 18
+  (`png-fh-int18-r2-s17` = `png-fh-int18-r2-s18` = `png-fh-int18`), so it is run-to-run capture variation, not the
+  merge (the same kind as `docs/far-world/WA_NOTES.md`'s one-pixel case).
+- Torches: the user's GUN Fortress savestate loads in step 18. 80 consecutive 1080p frames from frame 20, E8 off vs on
+  (lines `E8 off, plasma-lamp draws 0` / `E8 on, plasma-lamp draws 2700, dark frames held 540`): 41,060 changed
+  pixels, all in the glow box x 1088..1284, y 88..328; glow mean luma 37.43 off / 37.48 on, per frame 25.41-41.51 off,
+  36.95-38.15 on. All 160 captures are byte-equal to the gf-torch gf1 captures.
+
+Speed (exclusive, `ab_tape.ps1`, game-thread CPU medians; all inside the run-to-run spread):
+
+| A/B | A | B | B vs A | B lower in |
+|---|---|---|---:|---:|
+| step 17 vs 18, Westopolis x10, FW OFF, gate settings | 20.453 [20.250 .. 20.703] | 20.477 [20.375 .. 20.938] | +0.11 % | 1/10 |
+| step 17 vs 18, Final Haunt x5, FW OFF, gate settings | 7.641 [7.594 .. 7.672] | 7.625 [7.453 .. 7.750] | -0.20 % | 2/5 |
+| step 17 vs 18, Westopolis x5, FW ON | 22.500 [22.438 .. 23.031] | 22.906 [22.344 .. 23.234] | +1.81 % | 2/5 |
+| the same, repeated | 22.875 [22.375 .. 22.953] | 22.781 [22.562 .. 22.828] | -0.41 % | 3/5 |
+| step 18 E8 off vs on, Westopolis x10 (one `-Env` per arm, 4 jets) | 20.734 [20.516 .. 20.953] | 20.688 [20.641 .. 20.938] | -0.23 % | 4/10 |
+
+The gf-torch tree's 1.0-1.6 % against step 16 does not reappear: step 18 vs step 17 is inside the spread, and E8 off
+vs on in one binary is -0.23 % (every arm's E8 state read from its own errata line). So that gap was between two
+builds (INFERRED: layout / noise), not the hook.
+
 ## E7's memory differences (MEASURED, step 16)
 
 Method: the same exe, tape and settings with E7 on and off (`SHADOW_ERRATA_E7=1/0`), the differing 64 KiB blocks
