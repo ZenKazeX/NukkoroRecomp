@@ -39,6 +39,15 @@
       }
     },
     {
+      "name": "dev",
+      "displayName": "Lifted renderer with the development paths (same picture as release: correct widescreen camera, plus hotkeys, snapshots, dev link, traces)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/.build/${presetName}",
+      "cacheVariables": {
+        "SHADOW_SHIPPING": "OFF"
+      }
+    },
+    {
       "name": "shipping-tests",
       "displayName": "Regression tests against the Shipping configuration",
       "inherits": "release",
