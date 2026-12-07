@@ -313,7 +313,8 @@ std::uint32_t depth_bits_sample() {
         const char* v = std::getenv("SHADOW_R2_DEPTH_BITS");
         return v != nullptr && v[0] >= '1' && v[0] <= '4' ? static_cast<std::uint32_t>(v[0] - '0') : 0u;
     }();
-    return n;
+    const int forced = depth_bits_forced().load(std::memory_order_relaxed);
+    return forced >= 1 && forced <= 4 ? static_cast<std::uint32_t>(forced) : n;
 #endif
 }
 // The direct resolve: the frame's one full-output view resolves straight into the 8-bit output and the compose is
@@ -1921,7 +1922,9 @@ bool D3D12Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, 
                 Screen::Resolve, into_format != DXGI_FORMAT_UNKNOWN ? into_format : from_desc.format, into_samples,
                 nullptr);
             const std::uint32_t samples = from_desc.samples;
-            const std::uint32_t low_byte = std::strcmp(name, "resolve") == 0 ? resolve_low_byte() : 0u;
+            const std::uint32_t low_byte = std::strcmp(name, "resolve") == 0         ? resolve_low_byte()
+                                           : std::strcmp(name, "glare resolve") == 0 ? glare_source_sample_low_byte()
+                                                                                     : 0u;
             graph.add_pass(
                 name,
                 [&](PassBuilder& p) {
@@ -2799,6 +2802,7 @@ bool D3D12Renderer::record(ID3D12GraphicsCommandList* list, std::uint32_t slot, 
                     root[3] = h;
                     root[4] = c.srv(from);    // root1: PSResolve
                     root[5] = samples;
+                    root[12] = glare_source_sample_low_byte();  // root3.x: diagnostics only
                     cl->SetGraphicsRoot32BitConstants(kRootConstants, 16, root, 0);
                     cl->DrawInstanced(6, tile_columns * tile_rows, 0, 0);
                 });

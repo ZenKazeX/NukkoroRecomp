@@ -23,6 +23,11 @@
 //       many are flat (four equal samples) on one API only; then by growing prefix which draw first makes each of
 //       those pixels differ, listed by draw with its recipe, and the worst draws again alone. Also writes
 //       <out>/c<i>-s<n>-<api>.rgba (n = 0..3). --attr-brief: the counts and the dumps only (no prefixes).
+//       --context c:d,...: (with --attr c) the draws [j, d] alone for j going back from d - the context draw d needs.
+//       --attr-depth: the same of the stored depth samples (low 24 bits of each float; set_depth_bits_override).
+//       --attr-sources: the same of the multisampled 8-bit glare-sources target instead of the scene (the renderers
+//       are made with debug_glare_only and debug_glare_parts 1: every picture is the glare sources alone, and the
+//       sources' resolve returns one stored sample - set_glare_source_sample_override).
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
@@ -213,7 +218,8 @@ int main(int argc, char** argv) {
     std::set<int> isolate, attribute;
     std::vector<std::pair<int, std::string>> dumps;  // capture, "all" | "sN" | "pN"
     std::vector<std::pair<int, int>> timings;         // capture, renders
-    bool png = false, variants = false, prefix = false, repeat = false, attr_brief = false;
+    std::vector<std::pair<int, int>> contexts;        // capture, draw
+    bool png = false, variants = false, prefix = false, repeat = false, attr_brief = false, attr_sources = false, attr_depth = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc)
@@ -230,6 +236,10 @@ int main(int argc, char** argv) {
             repeat = true;
         else if (std::strcmp(argv[i], "--attr-brief") == 0)
             attr_brief = true;
+        else if (std::strcmp(argv[i], "--attr-sources") == 0)
+            attr_sources = true;
+        else if (std::strcmp(argv[i], "--attr-depth") == 0)
+            attr_depth = true;
         else if (std::strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
@@ -237,6 +247,14 @@ int main(int argc, char** argv) {
                 const std::size_t colon = item.find(':');
                 if (colon != std::string::npos)
                     timings.emplace_back(std::atoi(item.substr(0, colon).c_str()), std::atoi(item.substr(colon + 1).c_str()));
+            }
+        } else if (std::strcmp(argv[i], "--context") == 0 && i + 1 < argc) {
+            std::stringstream list(argv[++i]);
+            std::string item;
+            while (std::getline(list, item, ',')) {
+                const std::size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                    contexts.emplace_back(std::atoi(item.substr(0, colon).c_str()), std::atoi(item.substr(colon + 1).c_str()));
             }
         } else if (std::strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
@@ -267,6 +285,10 @@ int main(int argc, char** argv) {
         render::RendererOptions options;
         options.api = b == 0 ? render::GraphicsApi::D3D12 : render::GraphicsApi::D3D11;
         options.msaa_samples = samples;
+        if (attr_sources) {  // the picture is the glare sources alone (the composite replaces the scene)
+            options.debug_glare_only = true;
+            options.debug_glare_parts = 1;
+        }
         if (!backends[b].renderer.create(options, &error)) {
             std::fprintf(stderr, "%s create: %s\n", backends[b].name, error.c_str());
             return 2;
@@ -437,10 +459,17 @@ int main(int argc, char** argv) {
             const auto render4 = [&](int b, const render::FramePacket& p, Quad* out) {
                 bool ok = true;
                 for (int n = 0; n < 4 && ok; ++n) {
-                    render::set_resolve_low_byte_override(2 + n);
+                    if (attr_depth)
+                        render::set_depth_bits_override(1 + n);
+                    else if (attr_sources)
+                        render::set_glare_source_sample_override(1 + n);
+                    else
+                        render::set_resolve_low_byte_override(2 + n);
                     ok = backends[b].renderer.render_to_image(p, r.width, r.height, &(*out)[n], &error, false);
                 }
                 render::set_resolve_low_byte_override(-1);
+                render::set_glare_source_sample_override(0);
+                render::set_depth_bits_override(0);
                 if (!ok)
                     std::fprintf(stderr, "%s attr: %s\n", backends[b].name, error.c_str());
                 return ok;
@@ -532,6 +561,72 @@ int main(int argc, char** argv) {
                 const Classes c12 = classify(full[0], again[0]), c11 = classify(full[1], again[1]);
                 std::printf("  attr capture %d rendered again: d3d12 against itself %zu, d3d11 against itself %zu\n", captures,
                             c12.differing, c11.differing);
+            }
+            // --context c:d: which earlier draws draw d needs for its differences - the draws [j, d] only, j going back
+            // from d; then d with single earlier draws of the window that first differs.
+            for (const auto& [capture, target] : contexts) {
+                if (capture != captures || target < 0 || static_cast<std::size_t>(target) >= r.packet.draws.size())
+                    continue;
+                const std::uint32_t d = static_cast<std::uint32_t>(target);
+                const auto window = [](render::FramePacket p, std::uint32_t from, std::uint32_t to, std::uint32_t also) {
+                    // draws [from, to] and draw `also` (none: ~0u)
+                    std::vector<render::PassRecord> passes;
+                    for (const render::PassRecord& pass : p.passes) {
+                        const std::uint32_t begin = pass.first_draw, end = pass.first_draw + pass.draw_count;
+                        render::PassRecord q = pass;
+                        if (also >= begin && also < end && !(also >= from && also <= to)) {
+                            q.first_draw = also;
+                            q.draw_count = 1;
+                            passes.push_back(q);
+                            q = pass;
+                        }
+                        const std::uint32_t a = std::max(begin, from), b = std::min(end, to + 1u);
+                        q.first_draw = a < b ? a : begin;
+                        q.draw_count = a < b ? b - a : 0u;
+                        passes.push_back(q);
+                    }
+                    p.passes = passes;
+                    return p;
+                };
+                const auto measure = [&](std::uint32_t from, std::uint32_t also, Classes* out) {
+                    Quad s[2];
+                    if (!render4(0, window(packets[0], from, d, also), &s[0]) ||
+                        !render4(1, window(packets[1], from, d, also), &s[1]))
+                        return false;
+                    *out = classify(s[0], s[1]);
+                    return true;
+                };
+                std::printf("  context capture %d draw %u | %s\n", captures, d, signature(r.packet, d, kind_of(d)).c_str());
+                // How far back: every step to 24 draws, then growing by a quarter, the whole prefix last.
+                std::vector<std::uint32_t> backs;
+                for (std::uint32_t back = 0; back < d; back = back < 24u ? back + 1u : back + back / 4u)
+                    backs.push_back(back);
+                backs.push_back(d);
+                std::uint32_t first_from = d;
+                bool found = false;
+                for (const std::uint32_t back : backs) {
+                    Classes c;
+                    if (!measure(d - back, ~0u, &c))
+                        return 3;
+                    if (back < 24u || back == d || c.differing != 0u)
+                        std::printf("    draws [%u, %u]: differing %zu (flat d3d12 only %zu, d3d11 only %zu) | first: %s\n", d - back,
+                                    d, c.differing, c.flat12, c.flat11,
+                                    signature(r.packet, d - back, kind_of(d - back)).c_str());
+                    if (c.differing != 0u && !found) {
+                        found = true;
+                        first_from = d - back;
+                    }
+                }
+                if (found && first_from < d) {
+                    for (std::uint32_t k = first_from; k < d && k < first_from + 48u; ++k) {
+                        Classes c;
+                        if (!measure(d, k, &c))
+                            return 3;
+                        if (c.differing != 0u)
+                            std::printf("    draw %u with draw %u only: differing %zu (flat d3d12 only %zu, d3d11 only %zu) | %s\n", d,
+                                        k, c.differing, c.flat12, c.flat11, signature(r.packet, k, kind_of(k)).c_str());
+                    }
+                }
             }
             if (attr_brief)
                 break;

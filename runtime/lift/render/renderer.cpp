@@ -22,6 +22,24 @@ std::atomic<int>& resolve_low_byte_forced() noexcept {
     return forced;
 }
 
+std::atomic<int>& depth_bits_forced() noexcept {
+    static std::atomic<int> forced{0};
+    return forced;
+}
+
+void set_depth_bits_override(int sample) {
+    depth_bits_forced().store(sample, std::memory_order_relaxed);
+}
+
+std::atomic<int>& glare_source_sample_forced() noexcept {
+    static std::atomic<int> forced{0};
+    return forced;
+}
+
+void set_glare_source_sample_override(int sample) {
+    glare_source_sample_forced().store(sample, std::memory_order_relaxed);
+}
+
 void set_resolve_low_byte_override(int forced) {
     resolve_low_byte_forced().store(forced, std::memory_order_relaxed);
 }

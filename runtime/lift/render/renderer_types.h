@@ -72,6 +72,20 @@ std::atomic<int>& fold_under_forced() noexcept;
 // set_resolve_low_byte_override's value (render/renderer.h), read by both backends in non-shipping builds: -1 follows
 // SHADOW_R2_RESOLVE_LOW_BYTE.
 std::atomic<int>& resolve_low_byte_forced() noexcept;
+// set_depth_bits_override's value (render/renderer.h): 0 follows SHADOW_R2_DEPTH_BITS (Direct3D 12) / off, 1..4 the
+// view shows the bits of stored depth sample 0..3 (non-shipping builds).
+std::atomic<int>& depth_bits_forced() noexcept;
+// set_glare_source_sample_override's value (render/renderer.h): 0 off, 1..4 the glare sources' resolve returns stored
+// sample 0..3 alone instead of the mean (non-shipping builds).
+std::atomic<int>& glare_source_sample_forced() noexcept;
+inline std::uint32_t glare_source_sample_low_byte() noexcept {
+#if defined(GEKKO_SHIPPING)
+    return 0u;
+#else
+    const int forced = glare_source_sample_forced().load(std::memory_order_relaxed);
+    return forced >= 1 && forced <= 4 ? static_cast<std::uint32_t>(forced + 1) : 0u;  // PSResolve root3.x: 2..5
+#endif
+}
 
 struct RendererStats {
     std::uint64_t frames = 0;

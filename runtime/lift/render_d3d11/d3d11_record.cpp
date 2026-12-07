@@ -628,7 +628,9 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 return;
             }
             const std::uint32_t samples = from_desc.samples;
-            const std::uint32_t low_byte = std::strcmp(name, "resolve") == 0 ? resolve_low_byte() : 0u;
+            const std::uint32_t low_byte = std::strcmp(name, "resolve") == 0         ? resolve_low_byte()
+                                           : std::strcmp(name, "glare resolve") == 0 ? glare_source_sample_low_byte()
+                                                                                     : 0u;
             graph.add_pass(
                 name,
                 [&](d3d11::PassBuilder& p) {
@@ -1527,6 +1529,34 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
         } else {
             add_resolve("resolve", t.colour, colour, resolve_into);
         }
+#if !defined(GEKKO_SHIPPING)
+        // Diagnostics (set_depth_bits_override; Direct3D 12: SHADOW_R2_DEPTH_BITS): the view shows the bits of stored
+        // depth sample n - 1 instead of its picture.
+        if (const int depth_sample = depth_bits_forced().load(std::memory_order_relaxed);
+            depth_sample >= 1 && depth_sample <= 4 && colour.samples > 1u && !fold) {
+            const ResourceId depth_id = t.depth, into = t.resolved;
+            graph.add_pass(
+                "depth bits",
+                [&](d3d11::PassBuilder& p) {
+                    p.read(depth_id, Access::ShaderRead);
+                    p.write(into, Access::RenderTarget, Load::Keep);
+                },
+                [this, depth_id, into, depth_sample](d3d11::PassContext& c) {
+                    ID3D11DeviceContext1* cl = c.context();
+                    ID3D11RenderTargetView* rtv = c.rtv(into);
+                    cl->OMSetRenderTargets(1, &rtv, nullptr);
+                    c.full_viewport(into);
+                    bind_screen(Screen::DepthBits, false);
+                    std::uint32_t root[16] = {};
+                    root[4] = kBound;
+                    root[5] = static_cast<std::uint32_t>(depth_sample - 1);
+                    set_root(root, false);
+                    ID3D11ShaderResourceView* srv = c.srv(depth_id);
+                    cl->PSSetShaderResources(5, 1, &srv);  // g_depth_ms (utility.hlsl)
+                    cl->Draw(3, 0);
+                });
+        }
+#endif
     }
 
     graph.add_pass(

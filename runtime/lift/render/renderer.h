@@ -117,5 +117,13 @@ void set_fold_under_override(int forced);
 // Diagnostics (shadow_d3d_replay --attr; non-shipping builds): 0..5 set what SHADOW_R2_RESOLVE_LOW_BYTE would for the
 // renders that follow (0 the picture, 1 the 16-bit mean's low byte, 2..5 sample 0..3's); -1 follows the variable again.
 void set_resolve_low_byte_override(int forced);
+// Diagnostics (shadow_d3d_replay --attr-sources; non-shipping builds): 1..4 make the glare sources' resolve return
+// stored sample 0..3 of the multisampled 8-bit sources target (exactly: an 8-bit value's low 16-bit byte is itself)
+// instead of their mean; 0 the mean again. With RendererOptions::debug_glare_only and debug_glare_parts 1 the picture
+// is then that sample.
+void set_glare_source_sample_override(int sample);
+// Diagnostics (shadow_d3d_replay --attr-depth; non-shipping builds): 1..4 make every view show the low 24 bits of
+// stored depth sample 0..3 (PSDepthBits) instead of its picture, on both backends; 0 off.
+void set_depth_bits_override(int sample);
 
 }  // namespace shadow::render
