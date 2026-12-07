@@ -76,5 +76,18 @@ void CSOp(uint3 id : SV_DispatchThreadID)
             r = dot(mul(m, float4(v.xyz, 1.0)), float4(1.0, 0.0, 0.0, 0.0));  // matrix x vector (positions)
         }
     }
+    else if (op == 17u)
+        r = float(asuint(a) & 0xFFu) / 255.0;     // fog colour bytes
+    else if (op == 18u)
+        r = a / 255.0;                            // division by a literal
+    else if (op == 19u)
+    {
+        precise const float s = saturate(abs(b) / (abs(b) + 1.0));
+        r = lerp(a, b, s);                         // the fog blend
+    }
+    else if (op == 20u)
+        r = saturate(a * b);                       // mul_sat
+    else if (op == 21u)
+        r = saturate((a - b) / max(abs(a) + abs(b) - b, 1e-6));  // div_sat (fog factor shape)
     g_out.Store(i * 4u, asuint(r));
 }

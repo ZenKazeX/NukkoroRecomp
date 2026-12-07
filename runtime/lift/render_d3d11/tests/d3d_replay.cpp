@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
     const std::string stream = argv[1];
     std::string out_dir = ".";
     std::set<int> isolate;
-    bool png = false;
+    bool png = false, variants = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc)
@@ -140,6 +140,8 @@ int main(int argc, char** argv) {
             samples = static_cast<std::uint32_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--png") == 0)
             png = true;
+        else if (std::strcmp(argv[i], "--variants") == 0)
+            variants = true;
         else if (std::strcmp(argv[i], "--isolate") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
@@ -247,27 +249,57 @@ int main(int argc, char** argv) {
         if (!isolate.count(captures))
             continue;
         // Draw by draw: the packet with only draw `k` (its pass keeps it, every other pass is empty).
-        std::size_t differing = 0;
-        for (std::uint32_t k = 0; k < r.packet.draws.size(); ++k) {
-            render::PassKind kind = render::PassKind::Scene;
-            std::vector<std::uint8_t> solo[2];
+        std::size_t differing = 0, varied = 0;
+        bool failed = false;
+        // Draw `k` alone on both APIs, after `edit` changed it (a variant), compared; `at`: the largest pixel.
+        auto solo = [&](std::uint32_t k, render::PassKind* kind_out, auto&& edit, int* at) {
+            std::vector<std::uint8_t> pictures[2];
             for (int b = 0; b < 2; ++b) {
                 render::FramePacket p = packets[b];
                 for (render::PassRecord& pass : p.passes) {
                     if (k >= pass.first_draw && k < pass.first_draw + pass.draw_count) {
-                        kind = pass.kind;
+                        if (kind_out)
+                            *kind_out = pass.kind;
                         pass.first_draw = k;
                         pass.draw_count = 1;
                     } else {
                         pass.draw_count = 0;
                     }
                 }
-                if (!backends[b].renderer.render_to_image(p, r.width, r.height, &solo[b], &error, false)) {
+                edit(p, p.draws[k]);
+                if (!backends[b].renderer.render_to_image(p, r.width, r.height, &pictures[b], &error, false)) {
                     std::fprintf(stderr, "%s isolated draw %u: %s\n", backends[b].name, k, error.c_str());
-                    return 3;
+                    failed = true;
+                    return Diff{};
                 }
             }
-            const Diff s = compare(solo[0], solo[1], nullptr);
+            const Diff d = compare(pictures[0], pictures[1], nullptr);
+            if (at) {  // the largest difference: its place and both colours
+                int best = -1;
+                std::size_t where = 0;
+                for (std::size_t q = 0; q + 3 < pictures[0].size(); q += 4) {
+                    int m = 0;
+                    for (int c = 0; c < 3; ++c)
+                        m = std::max(m, std::abs((int)pictures[0][q + c] - (int)pictures[1][q + c]));
+                    if (m > best) {
+                        best = m;
+                        where = q;
+                    }
+                }
+                *at = static_cast<int>(where / 4);
+                std::printf("      largest at (%d, %d): d3d12 %d,%d,%d,%d d3d11 %d,%d,%d,%d\n", *at % (int)r.width,
+                            *at / (int)r.width, pictures[0][where], pictures[0][where + 1], pictures[0][where + 2],
+                            pictures[0][where + 3], pictures[1][where], pictures[1][where + 1],
+                            pictures[1][where + 2], pictures[1][where + 3]);
+            }
+            return d;
+        };
+        const auto none = [](render::FramePacket&, render::DrawRecord&) {};
+        for (std::uint32_t k = 0; k < r.packet.draws.size(); ++k) {
+            render::PassKind kind = render::PassKind::Scene;
+            const Diff s = solo(k, &kind, none, nullptr);
+            if (failed)
+                return 3;
             if (s.any == 0)
                 continue;
             ++differing;
@@ -280,7 +312,49 @@ int main(int argc, char** argv) {
             entry.second.largest = std::max(entry.second.largest, s.largest);
             std::printf("  draw %u: differing %zu, >1 %zu, >8 %zu, largest %d | %s\n", k, s.any, s.over1, s.over8,
                         s.largest, sig.c_str());
+            if (!variants || varied >= 16)
+                continue;
+            // Which term of the draw makes the difference: the same draw with one feature taken out at a time.
+            ++varied;
+            int at = 0;
+            solo(k, nullptr, none, &at);
+            using Edit = void (*)(render::FramePacket&, render::DrawRecord&);
+            const std::pair<const char*, Edit> edits[] = {
+                {"no fog", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.fog = false; }},
+                {"no texture", [](render::FramePacket& p, render::DrawRecord& d) {
+                     d.material.texture.value = 0;
+                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+                         p.particle_batches[d.particles].texture.value = 0;
+                 }},
+                {"no modulate", [](render::FramePacket&, render::DrawRecord& d) { d.material.modulate = false; }},
+                {"no vertex colours", [](render::FramePacket&, render::DrawRecord& d) { d.material.vertex_colours = false; }},
+                {"no blend", [](render::FramePacket&, render::DrawRecord& d) {
+                     d.recipe.src = render::Blend::One;
+                     d.recipe.dst = render::Blend::Zero;
+                 }},
+                {"no depth", [](render::FramePacket&, render::DrawRecord& d) {
+                     d.recipe.depth_test = false;
+                     d.recipe.depth_write = false;
+                 }},
+                {"no cutoff", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.alpha_cutoff = 0.0f; }},
+                {"point filter", [](render::FramePacket& p, render::DrawRecord& d) {
+                     d.material.sampler.filter = render::Filter::Point;
+                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+                         p.particle_batches[d.particles].sampler.filter = render::Filter::Point;
+                 }},
+                {"linear filter", [](render::FramePacket& p, render::DrawRecord& d) {
+                     d.material.sampler.filter = render::Filter::Linear;
+                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+                         p.particle_batches[d.particles].sampler.filter = render::Filter::Linear;
+                 }},
+            };
+            for (const auto& [name, edit] : edits) {
+                const Diff v = solo(k, nullptr, edit, nullptr);
+                std::printf("      %-18s differing %zu, >1 %zu, largest %d\n", name, v.any, v.over1, v.largest);
+            }
         }
+        if (failed)
+            return 3;
         std::printf("  capture %d: %zu of %zu draws differ alone\n", captures, differing, r.packet.draws.size());
     }
     if (!error.empty()) {

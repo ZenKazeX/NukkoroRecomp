@@ -53,9 +53,9 @@ struct Rng {
     }
 };
 
-constexpr std::uint32_t kOps = 17;
+constexpr std::uint32_t kOps = 22;
 const char* kNames[kOps] = {"a / b", "sqrt(|a|)", "sin(a)", "cos(a)", "length(a, b, a/2)", "fog factor", "a * b + b",
-                            "dot 4 (precise)", "dot 3 (precise)", "dot 2 (precise)", "length (native)", "SLENGTH", "mul(float4x4, v)", "dot 4 native", "dot 3 native", "dot 2 native", "a.b written out, not precise"};
+                            "dot 4 (precise)", "dot 3 (precise)", "dot 2 (precise)", "length (native)", "SLENGTH", "mul(float4x4, v)", "dot 4 native", "dot 3 native", "dot 2 native", "a.b written out, not precise", "byte / 255", "a / 255", "lerp", "saturate(a * b)", "saturate(div)"};
 
 std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
     Rng r;
@@ -69,6 +69,9 @@ std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
         case 2: case 3: a = (i & 1u) ? r.uniform(-8.0f, 8.0f) : r.uniform(-1000.0f, 1000.0f); break;
         case 4: a = r.uniform(-1000.0f, 1000.0f); b = r.uniform(-1000.0f, 1000.0f); break;
         case 5: a = r.uniform(0.0f, 30000.0f); b = r.uniform(0.0f, 30000.0f); break;
+        case 17: a = from_bits(r.next()); b = 0; break;
+        case 18: case 20: case 21: a = r.uniform(-2.0f, 2.0f); b = r.uniform(-2.0f, 2.0f); break;
+        case 19: a = r.uniform(0.0f, 1.0f); b = r.uniform(0.0f, 1.0f); break;
         default: a = r.wide(); b = r.wide(); break;
         }
         v[2 * i] = a;
@@ -228,7 +231,7 @@ bool run12(const std::vector<char>& cso, std::uint32_t op, const std::vector<flo
 }
 
 // sample_pattern.hlsl on D3D11: one pixel of a 4x target of the given quality; the pixel shader writes the positions.
-bool pattern11(const std::vector<char>& vs, const std::vector<char>& ps, UINT quality, float out[9]) {
+bool draw11(const std::vector<char>& vs, const std::vector<char>& ps, UINT size, UINT samples, UINT quality, UINT bytes, void* out) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (vs.empty() || ps.empty() ||
@@ -241,17 +244,17 @@ bool pattern11(const std::vector<char>& vs, const std::vector<char>& ps, UINT qu
         FAILED(device->CreatePixelShader(ps.data(), ps.size(), nullptr, &p)))
         return false;
     D3D11_TEXTURE2D_DESC td{};
-    td.Width = td.Height = 1;
+    td.Width = td.Height = size;
     td.MipLevels = td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    td.SampleDesc = {4, quality};
+    td.SampleDesc = {samples, quality};
     td.BindFlags = D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> target;
     ComPtr<ID3D11RenderTargetView> rtv;
     if (FAILED(device->CreateTexture2D(&td, nullptr, &target)) || FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv)))
         return false;
     D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = 64;
+    bd.ByteWidth = bytes;
     bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
     ComPtr<ID3D11Buffer> buffer, staging;
@@ -259,17 +262,26 @@ bool pattern11(const std::vector<char>& vs, const std::vector<char>& ps, UINT qu
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
     ud.Format = DXGI_FORMAT_R32_TYPELESS;
     ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-    ud.Buffer.NumElements = 16;
+    ud.Buffer.NumElements = bytes / 4;
     ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-    D3D11_BUFFER_DESC sd{64, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    D3D11_BUFFER_DESC sd{bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
     if (FAILED(device->CreateBuffer(&bd, nullptr, &buffer)) || FAILED(device->CreateUnorderedAccessView(buffer.Get(), &ud, &uav)) ||
         FAILED(device->CreateBuffer(&sd, nullptr, &staging)))
         return false;
     ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
     ID3D11UnorderedAccessView* uavs[1] = {uav.Get()};
     context->OMSetRenderTargetsAndUnorderedAccessViews(1, rtvs, nullptr, 1, 1, uavs, nullptr);
-    const D3D11_VIEWPORT viewport{0, 0, 1, 1, 0, 1};
+    const D3D11_VIEWPORT viewport{0, 0, (float)size, (float)size, 0, 1};
     context->RSSetViewports(1, &viewport);
+    D3D11_RASTERIZER_DESC rd{};  // as the D3D12 pipeline: no culling, depth clip, multisampling when sampled
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    rd.MultisampleEnable = samples > 1 ? TRUE : FALSE;
+    ComPtr<ID3D11RasterizerState> raster;
+    if (FAILED(device->CreateRasterizerState(&rd, &raster)))
+        return false;
+    context->RSSetState(raster.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(v.Get(), nullptr, 0);
     context->PSSetShader(p.Get(), nullptr, 0);
@@ -278,13 +290,13 @@ bool pattern11(const std::vector<char>& vs, const std::vector<char>& ps, UINT qu
     D3D11_MAPPED_SUBRESOURCE m{};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m)))
         return false;
-    std::memcpy(out, m.pData, 36);
+    std::memcpy(out, m.pData, bytes);
     context->Unmap(staging.Get(), 0);
     return true;
 }
 
 // The same on D3D12 (quality 0, as the D3D12 renderer creates its scene targets).
-bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float out[9]) {
+bool draw12(const std::vector<char>& vs, const std::vector<char>& ps, UINT size, UINT samples, UINT bytes, void* out) {
     ComPtr<ID3D12Device> device;
     if (vs.empty() || ps.empty() || FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
         return false;
@@ -304,21 +316,21 @@ bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float o
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 1;
     pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-    pd.SampleDesc = {4, 0};
+    pd.SampleDesc = {samples, 0};
     ComPtr<ID3D12PipelineState> pso;
     if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
         return false;
     D3D12_HEAP_PROPERTIES def{D3D12_HEAP_TYPE_DEFAULT}, rb{D3D12_HEAP_TYPE_READBACK};
     D3D12_RESOURCE_DESC td{};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    td.Width = td.Height = 1;
+    td.Width = td.Height = size;
     td.DepthOrArraySize = td.MipLevels = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    td.SampleDesc = {4, 0};
+    td.SampleDesc = {samples, 0};
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     D3D12_RESOURCE_DESC bd{};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    bd.Width = 64;
+    bd.Width = bytes;
     bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
     bd.SampleDesc.Count = 1;
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -346,8 +358,8 @@ bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float o
     list->SetGraphicsRootSignature(root.Get());
     list->SetGraphicsRootUnorderedAccessView(0, buffer->GetGPUVirtualAddress());
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    const D3D12_VIEWPORT viewport{0, 0, 1, 1, 0, 1};
-    const D3D12_RECT scissor{0, 0, 1, 1};
+    const D3D12_VIEWPORT viewport{0, 0, (float)size, (float)size, 0, 1};
+    const D3D12_RECT scissor{0, 0, (LONG)size, (LONG)size};
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -358,7 +370,7 @@ bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float o
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
     list->ResourceBarrier(1, &b);
-    list->CopyBufferRegion(readback.Get(), 0, buffer.Get(), 0, 64);
+    list->CopyBufferRegion(readback.Get(), 0, buffer.Get(), 0, bytes);
     if (FAILED(list->Close()))
         return false;
     ID3D12CommandList* lists[1] = {list.Get()};
@@ -373,7 +385,7 @@ bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float o
     void* p = nullptr;
     if (fence->GetCompletedValue() != 1 || FAILED(readback->Map(0, nullptr, &p)))
         return false;
-    std::memcpy(out, p, 36);
+    std::memcpy(out, p, bytes);
     readback->Unmap(0, nullptr);
     return true;
 }
@@ -430,9 +442,9 @@ int main(int argc, char** argv) {
     // The 4x sample pattern of a quality-0 target on each API (and D3D11's standard pattern for comparison).
     const std::vector<char> vs11 = read_file(dir + "/pattern_vs_11.cso"), ps11 = read_file(dir + "/pattern_ps_11.cso");
     const std::vector<char> vs12 = read_file(dir + "/pattern_vs_12.cso"), ps12 = read_file(dir + "/pattern_ps_12.cso");
-    float p11[9] = {}, p11s[9] = {}, p12[9] = {};
-    const bool a = pattern11(vs11, ps11, 0u, p11), b = pattern11(vs11, ps11, D3D11_STANDARD_MULTISAMPLE_PATTERN, p11s),
-               c = pattern12(vs12, ps12, p12);
+    float p11[16] = {}, p11s[16] = {}, p12[16] = {};
+    const bool a = draw11(vs11, ps11, 1, 4, 0u, 64, p11), b = draw11(vs11, ps11, 1, 4, D3D11_STANDARD_MULTISAMPLE_PATTERN, 64, p11s),
+               c = draw12(vs12, ps12, 1, 4, 64, p12);
     auto show = [](const char* name, bool ok, const float* p) {
         if (!ok) {
             std::printf("pattern\t%s\tFAILED to run\n", name);
@@ -450,5 +462,43 @@ int main(int argc, char** argv) {
         std::printf("pattern\tD3D11 quality 0 %s D3D12 quality 0\n", std::memcmp(p11, p12, 32) == 0 ? "==" : "!=");
     if (!a || !b || !c)
         status = 1;
+    // Attribute interpolation: the same perspective triangle on both APIs, every pixel's attributes as bits.
+    {
+        const std::vector<char> vi11 = read_file(dir + "/interp_vs_11.cso"), pi11 = read_file(dir + "/interp_ps_11.cso");
+        const std::vector<char> vi12 = read_file(dir + "/interp_vs_12.cso"), pi12 = read_file(dir + "/interp_ps_12.cso");
+        const UINT bytes = 64u * 64u * 32u;
+        std::vector<std::uint32_t> i11(bytes / 4), i12(bytes / 4);
+        const bool x = draw11(vi11, pi11, 64, 1, 0u, bytes, i11.data()), y = draw12(vi12, pi12, 64, 1, bytes, i12.data());
+        if (!x || !y) {
+            std::printf("interp\tFAILED to run\n");
+            status = 1;
+        } else {
+            const char* names[8] = {"uv.x", "uv.y", "SV_Position.z", "SV_Position.w", "colour.r", "colour.g", "colour.b", "colour.a"};
+            std::uint64_t covered = 0, differ[8] = {};
+            for (UINT p = 0; p < 64u * 64u; ++p) {
+                bool any = false;
+                for (int k = 0; k < 8; ++k)
+                    any = any || i12[p * 8 + k] != 0 || i11[p * 8 + k] != 0;
+                covered += any;
+                for (int k = 0; k < 8; ++k)
+                    differ[k] += i11[p * 8 + k] != i12[p * 8 + k];
+            }
+            for (UINT p = 0; p < 64u * 64u; ++p)
+                if (i12[p * 8 + 3] != 0 || i11[p * 8 + 3] != 0) {  // the first covered pixel, both APIs
+                    std::printf("interp\tfirst pixel %u: dx11", p);
+                    for (int k = 0; k < 8; ++k)
+                        std::printf(" %.9g", from_bits(i11[p * 8 + k]));
+                    std::printf(" | dx12");
+                    for (int k = 0; k < 8; ++k)
+                        std::printf(" %.9g", from_bits(i12[p * 8 + k]));
+                    std::printf("\n");
+                    break;
+                }
+            std::printf("interp\tpixels covered %llu", (unsigned long long)covered);
+            for (int k = 0; k < 8; ++k)
+                std::printf("\t%s differ %llu", names[k], (unsigned long long)differ[k]);
+            std::printf("\n");
+        }
+    }
     return status;
 }
