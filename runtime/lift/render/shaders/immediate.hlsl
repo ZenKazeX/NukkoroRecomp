@@ -52,7 +52,7 @@ ImmediatePixel VSImmediate(ImmediateVertex v)
 {
     ImmediatePixel o;
     // precise: no fused multiply-add the driver could choose differently in another compilation (mesh.hlsl).
-    precise const float4 position = mul(world_view_projection, float4(v.position, 1.0));
+    precise const float4 position = SMUL_POINT(world_view_projection, v.position);
     precise const float2 uv = float2(dot(uv_row[0].xyz, float3(v.uv, 1.0)), dot(uv_row[1].xyz, float3(v.uv, 1.0)));
     o.position = position;
     o.colour = v.colour;

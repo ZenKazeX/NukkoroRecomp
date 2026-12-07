@@ -127,7 +127,7 @@ float3 diffuse(float3 position, float3 normal)
 MeshPixel VSMesh(MeshVertex v)
 {
     MeshPixel o;
-    precise const float4 position = mul(world_view_projection, float4(v.position, 1.0));
+    precise const float4 position = SMUL_POINT(world_view_projection, v.position);
     o.position = position;
     precise const float3 world_position = float3(dot(world_row[0], float4(v.position, 1.0)),
                                                  dot(world_row[1], float4(v.position, 1.0)),

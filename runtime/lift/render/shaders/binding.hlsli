@@ -41,4 +41,26 @@ float shadow_length(float3 v)
 #else
 #define SLENGTH(v) length(v)
 #endif
+// A column-major float4x4 times a point (w = 1): clip positions (pc-engine/dx11-parity PROBLEM_MAP.md 7, measured by
+// tools/render_op_parity ops 22-27). DXC writes mul(m, float4(p, 1)) per component as a chain of FMad operations,
+//   FMad(m[i][3], 1, FMad(m[i][2], p.z, FMad(m[i][1], p.y, p.x * m[i][0]))),
+// and the driver evaluates a precise FMad fused (one rounding: 1,048,576 of 1,048,576 results equal fma()). FXC writes
+// the same source as separate mul and add instructions, which a precise shader must round separately: 213,605 of
+// 1,048,576 chain results differ in the last bit, so every vertex position, and the depth, coverage and interpolants
+// behind it, differed between the two APIs. On Direct3D 11 the chain is written with mad(), which FXC emits as the
+// mad instruction and the driver fuses exactly like FMad (1,048,576 of 1,048,576 equal); on Direct3D 12 it is mul()
+// itself, so the DXIL is unchanged.
+//   SMUL_POINT(m, p)   mul(m, float4(p, 1.0)) of a float4x4 m and a float3 p
+#if defined(SHADOW_D3D11)
+float4 shadow_mul_point(float4x4 m, float3 p)
+{
+    precise float4 r;
+    [unroll] for (uint i = 0; i < 4; ++i)
+        r[i] = mad(m[i][3], 1.0, mad(m[i][2], p.z, mad(m[i][1], p.y, p.x * m[i][0])));
+    return r;
+}
+#define SMUL_POINT(m, p) shadow_mul_point(m, p)
+#else
+#define SMUL_POINT(m, p) mul(m, float4(p, 1.0))
+#endif
 #endif

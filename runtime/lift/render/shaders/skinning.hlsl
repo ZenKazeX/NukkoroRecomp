@@ -69,23 +69,24 @@ float morph_weight(uint t)
 #endif
 }
 
-// A bone matrix times a position (w = 1) / a normal. Direct3D 12: mul(), which DXC writes out per row as separately rounded
-// multiplies and adds, ((x m.x + y m.y) + z m.z) + m.w. FXC would emit dp4 / dp3 instead, which the driver rounds
-// differently (binding.hlsli SLENGTH, docs/visibility-layer/W5_NOTES.md 6); so on Direct3D 11 the rows are written out
-// in DXC's order (precise: neither fused nor reordered) and the skinned vertices are the same bits on both APIs.
+// A bone matrix times a position (w = 1) / a normal. Direct3D 12: mul(), which DXC writes out per row as a chain of
+// FMad operations, FMad(m.w, 1, FMad(m.z, p.z, FMad(m.y, p.y, p.x * m.x))) (three terms for a normal), each fused by
+// the driver (binding.hlsli SMUL_POINT; tools/render_op_parity ops 22-27). FXC would emit separate mul and add
+// instructions (rounded separately) for a written-out sum; so on Direct3D 11 the rows are written with mad() in DXC's
+// order and the skinned vertices are the same bits on both APIs.
 #if defined(SHADOW_D3D11)
 float3 skin_mul(float3x4 m, float3 p)
 {
     precise float3 r;
     [unroll] for (uint row = 0; row < 3; ++row)
-        r[row] = ((p.x * m[row].x + p.y * m[row].y) + p.z * m[row].z) + m[row].w;
+        r[row] = mad(m[row].w, 1.0, mad(m[row].z, p.z, mad(m[row].y, p.y, p.x * m[row].x)));
     return r;
 }
 float3 skin_mul3(float3x4 m, float3 n)
 {
     precise float3 r;
     [unroll] for (uint row = 0; row < 3; ++row)
-        r[row] = (n.x * m[row].x + n.y * m[row].y) + n.z * m[row].z;
+        r[row] = mad(m[row].z, n.z, mad(m[row].y, n.y, n.x * m[row].x));
     return r;
 }
 #define SKIN_MUL(m, p) skin_mul(m, p)

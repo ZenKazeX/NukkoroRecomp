@@ -75,7 +75,7 @@ ParticlePixel VSParticle(ParticleInstance p, uint vertex : SV_VertexID)
     const float sign_w = corner == 1 || corner == 2 ? 1.0 : -1.0;
     const float sign_h = corner >= 2 ? 1.0 : -1.0;
     ParticlePixel o;
-    precise const float4 position = mul(view_projection, float4(p.position + sign_w * w + sign_h * h, 1.0));
+    precise const float4 position = SMUL_POINT(view_projection, p.position + sign_w * w + sign_h * h);
     o.position = position;
     o.colour = (flags & kParticleColours) != 0 ? p.colour : colour;
     o.uv = float2(corner == 0 || corner == 3 ? p.uv1.x : p.uv0.x, corner <= 1 ? p.uv0.y : p.uv1.y);
