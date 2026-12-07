@@ -87,5 +87,31 @@ the region backdrops withheld, passage blocks aside; eye in a block's box: that 
 
 ## 4. Results
 
-Pending: job `r15-redesign\jobs\W1-all.ps1` (build + ctest, probe, original gate, ON tapes, recordings, stage exit,
-Lethal Highway restarts, 1080p boot captures vs 05f9082, ABBA). Filled in from `W1-all.summary.txt`.
+Job `r15-redesign\jobs\W1-all.ps1` (exe md5 6b006202fbf2, commit 4d12e2c); summary `jobs\W1-all.summary2.txt`
+(the first summary had a `$r` / `$R` name clash). Base = 05f9082 exe fcw3b (md5 03d09b463c46). All VERIFIED from logs.
+
+| Check | Result |
+|---|---|
+| ctest | 36 / 36 (far_world_scene_tests passed) |
+| Original gate (FW OFF, E7/E8 off) | PASS 12 / 12 (`.build\gate\w1-original\result.json`) |
+| Westopolis tape ON | state 8b4bfa465dcd = base ON; checkpoints 315 / 315 = base ON = base OFF |
+| Final Haunt tape ON | state a8e7e3d88d33 = base ON; 119 / 119 = base ON = base OFF |
+| rec-west1 ON, 3 / 4 jets | 239 / 239 = base ON = base OFF; state.json c025c690accc / 2d72a4199d16 = base ON |
+| rec-play1 ON (Sky Troops -> Mad Matrix: a stage switch) | 419 / 419 = base ON; vs OFF only the 84 mission lines; state 4ee184b4f6e5 = base ON |
+| rec-madmatrix1 ON | first 419 lines = base ON = base OFF; run cut at 420 s (base 470 s): rerun `jobs\W1-mm.ps1` |
+| Stage-exit replay ON | exit 0, full 420 s, no fault; state 1d36778ebdea = base ON |
+| Lethal Highway tape (two restarts), ON | 66 s, 65 / 65 replay checkpoints; state f8cb718cc84c = base ON; ONE scene built for the whole run (kept over the restarts); capture differs from base only in the HUD text line (12,047 px, box y 39-60) |
+| 1080p boot captures (stg0100, 0201, 0600, 0403, 0603; 14 frames 360-1920) | 70 / 70 pictures identical to base (no pixel > 24) |
+| Land not ready (in-view block-frames not built, not guest-drawn) | 0 on every W1 run; base: Westopolis 5, Glyphic boot 69, Cosmic Fall boot 77, Mad Matrix boot 806, rec-play1 659, rec-madmatrix1 624 |
+| far entities built (ON runs) | equal to base on every run (e.g. Westopolis 1219, rec-play1 4749, LH 2142) |
+| ABBA Westopolis ON, 5 rounds | cycles 73.36 G (A) vs 75.64 G (B), +3.1 %, B lower in 3/5: inside the run-to-run spread (rounds 3-5 slower in both arms, audio mixer too); peak private 210.3 vs 210.8 MiB |
+
+Memory per stage (probe, disc data, cold build): 62 stages with a BDT (denominator), every block built, 0 failed; max
+9.83 MiB (stg0504 Lost Impact), mean 3.73 MiB; textures are the larger part (e.g. Westopolis 7.36 = 1.77 geometry +
+5.37 textures + 0.21 collision). In game the scene adds about 0.5 MiB peak private on Westopolis (ABBA).
+
+Load time: cold build wall 1-142 ms per stage (slowest stg0403 Mad Matrix 142 ms, 4 workers; warm 139 ms). In game
+the game-thread wait inside the loading screen is 0 ms on most stages (the build finished during the guest's own
+loading frames), 4-5 ms on Westopolis / Lethal Highway boots, 15.6 ms Sky Troops, 66-69 ms Mad Matrix. A restart
+or checkpoint continue costs 0 (the scene is kept). Game timing: unchanged (all state hashes and checkpoints equal;
+the wait is wall-clock only).
