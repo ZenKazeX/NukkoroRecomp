@@ -2321,6 +2321,15 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME render_core_tests COMMAND render_core_tests)
         set_tests_properties(render_core_tests PROPERTIES TIMEOUT 180 LABELS "lift;render")
+        # W5 (docs/visibility-layer/W5_NOTES.md 6): a recorded packet stream through both Direct3D backends, compared
+        # per pixel, optionally draw by draw. A tool, not a test (it needs a recorded stream).
+        add_executable(shadow_d3d_replay runtime/lift/render_d3d11/tests/d3d_replay.cpp)
+        target_link_libraries(shadow_d3d_replay PRIVATE shadow_render)
+        target_include_directories(shadow_d3d_replay PRIVATE thirdparty/stb)
+        if(MSVC)
+            target_compile_options(shadow_d3d_replay PRIVATE /W4 /permissive-)
+            set_property(TARGET shadow_d3d_replay PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
         # NE-RW2: the native immediate modes (no device: frame packets only).
         add_executable(rwim_tests runtime/tests/rwim_tests.cpp)
         target_link_libraries(rwim_tests PRIVATE shadow_rwim)

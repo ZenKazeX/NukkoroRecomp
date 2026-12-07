@@ -1,0 +1,303 @@
+// Replays a recorded packet stream (render/packet_stream.h, recorded from the D3D12 renderer of a non-shipping game
+// with GEKKO_PACKET_RECORD=<file>) through BOTH Direct3D backends of the render facade at once, in the recorded order
+// (the history-only frames too), and compares every capture pixel by pixel (docs/visibility-layer/W5_NOTES.md 6).
+// With --isolate, chosen captures are also rendered draw by draw: for every draw of the packet, the packet with only
+// that draw (every other pass empty, histories not committed) on both APIs - the draws whose solo pictures differ are
+// listed with their recipe and material, then summed by that signature. Headless (no window).
+//
+//   shadow_d3d_replay <stream> --out <dir> [--samples N] [--isolate i,j,...] [--png]
+//     --isolate: 1-based capture numbers to take apart draw by draw.  --png: write both captures and a diff picture.
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "assets/texture_import.h"
+#include "render/packet_stream.h"
+#include "render/renderer.h"
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+using namespace shadow;
+
+namespace {
+
+using HandleMap = std::map<std::uint32_t, std::uint32_t>;
+
+std::uint32_t mapped(const HandleMap& map, std::uint32_t recorded) {
+    if (recorded == 0)
+        return 0;
+    const auto found = map.find(recorded);
+    return found != map.end() ? found->second : 0u;
+}
+
+void remap(render::FramePacket& packet, const HandleMap& textures, const HandleMap& meshes) {
+    for (render::DrawRecord& draw : packet.draws) {
+        draw.mesh.value = mapped(meshes, draw.mesh.value);
+        draw.material.texture.value = mapped(textures, draw.material.texture.value);
+        draw.material.extra.texture.value = mapped(textures, draw.material.extra.texture.value);
+    }
+    for (render::ParticleBatch& batch : packet.particle_batches)
+        batch.texture.value = mapped(textures, batch.texture.value);
+    for (render::ImmediateDraw& im : packet.immediates)
+        im.texture.value = mapped(textures, im.texture.value);
+}
+
+struct Backend {
+    const char* name;
+    render::Renderer renderer;
+    HandleMap textures, meshes;
+};
+
+struct Diff {
+    std::size_t any = 0, over1 = 0, over8 = 0;
+    int largest = 0;
+};
+
+Diff compare(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, std::vector<std::uint8_t>* picture) {
+    Diff d;
+    if (picture)
+        picture->assign(a.size(), 255);
+    for (std::size_t p = 0; p + 3 < a.size() && p + 3 < b.size(); p += 4) {
+        int m = 0;
+        for (int k = 0; k < 3; ++k) {
+            const int e = std::abs(static_cast<int>(a[p + k]) - static_cast<int>(b[p + k]));
+            m = std::max(m, e);
+            if (picture)
+                (*picture)[p + k] = static_cast<std::uint8_t>(std::min(255, e * 32));
+        }
+        d.any += m > 0;
+        d.over1 += m > 1;
+        d.over8 += m > 8;
+        d.largest = std::max(d.largest, m);
+    }
+    return d;
+}
+
+const char* pass_kind(render::PassKind k) {
+    switch (k) {
+    case render::PassKind::Scene: return "scene";
+    case render::PassKind::GlareSources: return "glare-sources";
+    case render::PassKind::Glare: return "glare";
+    case render::PassKind::Snapshot: return "snapshot";
+    case render::PassKind::SaveHistory: return "history";
+    }
+    return "?";
+}
+
+// The properties that choose a draw's shader path and fixed function: what the isolated draws are grouped by.
+std::string signature(const render::FramePacket& p, std::uint32_t d, render::PassKind kind) {
+    const render::DrawRecord& r = p.draws[d];
+    std::ostringstream s;
+    const bool particles = r.particles != render::kNoParticles, immediate = r.immediate != render::kNoImmediate;
+    s << pass_kind(kind) << ' ' << (particles ? "particles" : immediate ? "immediate" : r.bones.count ? "skinned" : "static");
+    s << " blend " << static_cast<int>(r.recipe.src) << '/' << static_cast<int>(r.recipe.dst) << " depth "
+      << r.recipe.depth_test << r.recipe.depth_write << " cull " << static_cast<int>(r.recipe.cull) << " fog "
+      << r.recipe.fog << ':' << static_cast<int>(r.recipe.fog_mode) << " cutoff " << (r.recipe.alpha_cutoff > 0.0f);
+    if (!particles && !immediate) {
+        const render::Material& m = r.material;
+        s << " tex " << (m.texture.value != 0) << " filter " << static_cast<int>(m.sampler.filter) << " addr "
+          << static_cast<int>(m.sampler.u) << static_cast<int>(m.sampler.v) << " P" << m.vertex_colours << " M"
+          << m.modulate << " L" << m.lit << " X" << m.ambient << " combine " << static_cast<int>(m.combine) << " extra "
+          << static_cast<int>(m.extra.kind) << " lights " << (r.lights != render::kNoLights) << " dissolve "
+          << (m.dissolve > 0.0f) << " uvxf "
+          << !(m.uv_transform[0][0] == 1 && m.uv_transform[0][1] == 0 && m.uv_transform[0][2] == 0 &&
+               m.uv_transform[1][0] == 0 && m.uv_transform[1][1] == 1 && m.uv_transform[1][2] == 0);
+    }
+    return s.str();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: shadow_d3d_replay <stream> --out <dir> [--samples N] [--isolate i,j] [--png]\n");
+        return 2;
+    }
+    const std::string stream = argv[1];
+    std::string out_dir = ".";
+    std::set<int> isolate;
+    bool png = false;
+    std::uint32_t samples = 4;
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc)
+            out_dir = argv[++i];
+        else if (std::strcmp(argv[i], "--samples") == 0 && i + 1 < argc)
+            samples = static_cast<std::uint32_t>(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--png") == 0)
+            png = true;
+        else if (std::strcmp(argv[i], "--isolate") == 0 && i + 1 < argc) {
+            std::stringstream list(argv[++i]);
+            std::string item;
+            while (std::getline(list, item, ','))
+                isolate.insert(std::atoi(item.c_str()));
+        }
+    }
+    std::filesystem::create_directories(out_dir);
+    Backend backends[2] = {{"d3d12"}, {"d3d11"}};
+    std::string error;
+    for (int b = 0; b < 2; ++b) {
+        render::RendererOptions options;
+        options.api = b == 0 ? render::GraphicsApi::D3D12 : render::GraphicsApi::D3D11;
+        options.msaa_samples = samples;
+        if (!backends[b].renderer.create(options, &error)) {
+            std::fprintf(stderr, "%s create: %s\n", backends[b].name, error.c_str());
+            return 2;
+        }
+    }
+    render::PacketReader reader;
+    if (!reader.open(stream, &error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 2;
+    }
+    std::uint64_t events = 0, frames = 0, failures = 0;
+    int captures = 0;
+    Diff all;
+    std::map<std::string, std::pair<std::size_t, Diff>> by_signature;  // isolated draws: count, summed differences
+    render::StreamRecord r;
+    while (reader.next(&r, &error)) {
+        ++events;
+        for (Backend& be : backends) {
+            render::Renderer& R = be.renderer;
+            switch (r.event) {
+            case render::StreamEvent::TextureSource: {
+                assets::TextureImage image;
+                std::string why;
+                render::TextureHandle made;
+                if (assets::import_texture(r.record, r.options, &image, &why))
+                    made = R.create_texture(r.scope, image, &why);
+                failures += !made;
+                be.textures[r.handle] = made.value;
+                break;
+            }
+            case render::StreamEvent::TextureImage: {
+                std::string why;
+                const render::TextureHandle made = R.create_texture(r.scope, r.image, &why);
+                failures += !made;
+                be.textures[r.handle] = made.value;
+                break;
+            }
+            case render::StreamEvent::Mesh: {
+                std::string why;
+                const render::MeshHandle made = R.create_mesh(r.scope, r.mesh, &why);
+                failures += !made;
+                be.meshes[r.handle] = made.value;
+                break;
+            }
+            case render::StreamEvent::Release:
+                if (r.texture)
+                    R.release(render::TextureHandle{mapped(be.textures, r.handle)}, r.tick);
+                else
+                    R.release(render::MeshHandle{mapped(be.meshes, r.handle)}, r.tick);
+                break;
+            case render::StreamEvent::FinishPackets: R.finish_packets(r.tick); break;
+            case render::StreamEvent::ReleaseScope: R.release_scope(r.scope); break;
+            case render::StreamEvent::InvalidateHistories: R.invalidate_histories(); break;
+            case render::StreamEvent::Frame: break;
+            }
+        }
+        if (r.event != render::StreamEvent::Frame || r.width == 0 || r.height == 0)
+            continue;
+        ++frames;
+        std::vector<std::uint8_t> rgba[2];
+        render::FramePacket packets[2] = {r.packet, r.packet};
+        for (int b = 0; b < 2; ++b) {
+            remap(packets[b], backends[b].textures, backends[b].meshes);
+            if (!backends[b].renderer.render_to_image(packets[b], r.width, r.height, r.read_back ? &rgba[b] : nullptr,
+                                                      &error, r.commit_history)) {
+                std::fprintf(stderr, "%s frame %llu: %s\n", backends[b].name, (unsigned long long)r.packet.tick,
+                             error.c_str());
+                return 3;
+            }
+        }
+        if (!r.read_back)
+            continue;
+        ++captures;
+        std::vector<std::uint8_t> picture;
+        const Diff d = compare(rgba[0], rgba[1], png ? &picture : nullptr);
+        all.any += d.any;
+        all.over1 += d.over1;
+        all.over8 += d.over8;
+        all.largest = std::max(all.largest, d.largest);
+        std::printf("capture %d frame %llu %ux%u: %zu draws; d3d12 vs d3d11 differing %zu, >1 %zu, >8 %zu, largest %d\n",
+                    captures, (unsigned long long)r.packet.tick, r.width, r.height, r.packet.draws.size(), d.any,
+                    d.over1, d.over8, d.largest);
+        if (png) {
+            for (int b = 0; b < 2; ++b) {
+                const std::string path = out_dir + "/" + backends[b].name + "-" + std::to_string(captures) + ".png";
+                stbi_write_png(path.c_str(), (int)r.width, (int)r.height, 4, rgba[b].data(), (int)r.width * 4);
+            }
+            const std::string path = out_dir + "/diff-" + std::to_string(captures) + ".png";
+            stbi_write_png(path.c_str(), (int)r.width, (int)r.height, 4, picture.data(), (int)r.width * 4);
+        }
+        if (!isolate.count(captures))
+            continue;
+        // Draw by draw: the packet with only draw `k` (its pass keeps it, every other pass is empty).
+        std::size_t differing = 0;
+        for (std::uint32_t k = 0; k < r.packet.draws.size(); ++k) {
+            render::PassKind kind = render::PassKind::Scene;
+            std::vector<std::uint8_t> solo[2];
+            for (int b = 0; b < 2; ++b) {
+                render::FramePacket p = packets[b];
+                for (render::PassRecord& pass : p.passes) {
+                    if (k >= pass.first_draw && k < pass.first_draw + pass.draw_count) {
+                        kind = pass.kind;
+                        pass.first_draw = k;
+                        pass.draw_count = 1;
+                    } else {
+                        pass.draw_count = 0;
+                    }
+                }
+                if (!backends[b].renderer.render_to_image(p, r.width, r.height, &solo[b], &error, false)) {
+                    std::fprintf(stderr, "%s isolated draw %u: %s\n", backends[b].name, k, error.c_str());
+                    return 3;
+                }
+            }
+            const Diff s = compare(solo[0], solo[1], nullptr);
+            if (s.any == 0)
+                continue;
+            ++differing;
+            const std::string sig = signature(r.packet, k, kind);
+            auto& entry = by_signature[sig];
+            ++entry.first;
+            entry.second.any += s.any;
+            entry.second.over1 += s.over1;
+            entry.second.over8 += s.over8;
+            entry.second.largest = std::max(entry.second.largest, s.largest);
+            std::printf("  draw %u: differing %zu, >1 %zu, >8 %zu, largest %d | %s\n", k, s.any, s.over1, s.over8,
+                        s.largest, sig.c_str());
+        }
+        std::printf("  capture %d: %zu of %zu draws differ alone\n", captures, differing, r.packet.draws.size());
+    }
+    if (!error.empty()) {
+        std::fprintf(stderr, "stream: %s\n", error.c_str());
+        return 3;
+    }
+    std::printf("replayed %llu events, %llu frames, %d captures, %llu resources not made; all captures: differing %zu, "
+                ">1 %zu, >8 %zu, largest %d\n",
+                (unsigned long long)events, (unsigned long long)frames, captures, (unsigned long long)failures, all.any,
+                all.over1, all.over8, all.largest);
+    if (!by_signature.empty()) {
+        std::vector<std::pair<std::string, std::pair<std::size_t, Diff>>> rows(by_signature.begin(), by_signature.end());
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.second.any > b.second.second.any; });
+        std::printf("isolated draws that differ, by signature (draws, differing pixels, >1, >8, largest):\n");
+        for (const auto& [sig, v] : rows)
+            std::printf("  %4zu  %8zu %6zu %6zu %3d  %s\n", v.first, v.second.any, v.second.over1, v.second.over8,
+                        v.second.largest, sig.c_str());
+    }
+    return 0;
+}
