@@ -21,7 +21,7 @@
 // (take_changes):
 //   * kDisplayWindowChange  - the UI thread: the window mode, the window size and the exclusive mode.
 //   * kDisplayPresentChange - the UI thread: V-Sync, the render clock's rate, frame blending, MSAA, filtering.
-//   * kDisplayOverlayChange - the UI thread: the FPS counter.
+//   * kDisplayOverlayChange - the UI thread: the FPS counter and the performance HUD's switch.
 //   * kDisplayGameChange    - the game thread, at the next host service: the screen ratio, the resolution scale,
 //                             the draw distance and the gameplay aspect.
 // The graphics API is in no group: the renderer is created with it at start, so a change takes effect at the next
@@ -67,6 +67,8 @@ struct DisplaySettings {
     bool frame_interpolation = false;
     float draw_distance = 1.0f;  // 1 = the original game (the default) .. 8 (docs/DRAW_DISTANCE.md)
     bool fps_counter = false;
+    // The performance HUD's switch (display.cfg perf_hud; docs/re/independent-frame/PERFORMANCE_HUD.md).
+    bool perf_hud = false;
     // The graphics API the renderer is created with at start (display.cfg graphics_api, SHADOW_GRAPHICS_API,
     // --graphics-api): Auto = Direct3D 12, falling back to Direct3D 11. Start-up only: in no pickup group.
     GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;

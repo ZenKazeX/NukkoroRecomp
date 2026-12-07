@@ -155,6 +155,15 @@ bool Renderer::render_to_image(const FramePacket& packet, std::uint32_t width, s
 void Renderer::invalidate_histories() {
     SHADOW_BACKEND(invalidate_histories());
 }
+void Renderer::set_frame_costs(bool on) {
+    SHADOW_BACKEND(set_frame_costs(on));
+}
+const FrameCost& Renderer::frame_cost() const noexcept {
+    return SHADOW_BACKEND(frame_cost());
+}
+bool Renderer::video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const {
+    return SHADOW_BACKEND(video_memory(usage_bytes, budget_bytes));
+}
 Renderer::Stats Renderer::stats() const {
     return SHADOW_BACKEND(stats());
 }

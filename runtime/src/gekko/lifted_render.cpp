@@ -46,6 +46,7 @@
 #include "render/effect_layers.h"
 #include "render/frame_interp.h"
 #include "render/frame_timeline.h"
+#include "render/perf_probe.h"
 #include "src/gekko/effect_layer_overlay.h"
 #include "render/packet_queue.h"
 #include "render/present_trace.h"
@@ -137,6 +138,44 @@ struct LiftedRender::Impl {
         return n;
     }
     std::uint64_t render_failures = 0;
+    // ---- the performance HUD's feeds (src/gekko/perf_hud.cpp; UI thread, headless the game thread). Nothing of it
+    // runs while the HUD is off but the one branch on its mode per picture (headless: not even that - start_headless
+    // installs the observer without the feeds). Neither feed reads guest memory or changes what the game does.
+    // Before a picture is built: the probes follow the HUD's mode, and the drawing thread's cycle count is taken.
+    std::uint64_t perf_begin() {
+        if (!effect_overlay.perf_sampling()) {
+            if (perf_costs_on) {
+                renderer.set_frame_costs(false);
+                perf_costs_on = false;
+            }
+            return 0u;
+        }
+        if (effect_overlay.perf_probing() != perf_costs_on) {
+            perf_costs_on = effect_overlay.perf_probing();
+            renderer.set_frame_costs(perf_costs_on);
+        }
+        return perf_costs_on ? render::thread_cycles_now() : 0u;
+    }
+    void perf_tick(const render::FramePacket& packet, double pair_ms, std::int64_t seen_ns = 0) {
+        if (!effect_overlay.perf_sampling())
+            return;
+        // Headless the observer sees the packet before the queue stamps it: its own time is given (seen_ns).
+        const std::int64_t at = seen_ns != 0 ? seen_ns : packet.pushed_ns;
+        if (at == 0)
+            return;
+        PerfTick tick;
+        tick.pushed_ns = at;
+        tick.frame = packet.tick;
+        tick.game_ticks = packet.game_ticks;
+        tick.game_cpu_cycles = packet.game_cpu_cycles;
+        tick.pair_ms = pair_ms;
+        effect_overlay.perf_tick(tick);
+    }
+    void perf_picture(std::uint64_t cycles_begin, std::chrono::steady_clock::time_point presented_at, double alpha,
+                      double age_ms, double build_ms, PerfPicture::Kind kind);
+    bool perf_costs_on = false;
+    PerfHudMode perf_switch_mode = PerfHudMode::Detailed;  // what the display.cfg switch turns on (load_perf_hud)
+    bool perf_switch_on = false;                           // the display.cfg switch as last applied
     // Independent frame (LiftedRender::set_independent; UI thread, the counters under telemetry_mutex).
     struct Independent {
         bool on = false;
@@ -318,11 +357,12 @@ struct LiftedRender::Impl {
             std::cerr << '\n';
         }
 #endif
-        // Far World's telemetry line in captures (only with Far World on and the FPS counter on).
+        // Far World's telemetry line in captures (only with Far World on and the performance HUD on), and the HUD
+        // itself with SHADOW_PERF_HUD_CAPTURES=1 (its headless look check): EffectLayerOverlay::overlay_in_captures.
         render::FramePacket with_side_text;
-        if (effect_overlay.side_text_in_captures()) {
+        if (effect_overlay.overlay_in_captures()) {
             with_side_text = *rendering;
-            effect_overlay.append(with_side_text, renderer, capture.width, capture.height);
+            effect_overlay.append(with_side_text, renderer, capture.width, capture.height, true);
             rendering = &with_side_text;
         }
         // Windowed, this frame is presented right after: render it without committing the views' histories.
@@ -600,6 +640,42 @@ std::string LiftedRender::effect_layer_names() {
 }
 
 void LiftedRender::set_fps_counter(bool on) { impl_->effect_overlay.set_fps_counter(on); }
+
+bool LiftedRender::load_perf_hud(const std::string& path, const std::string& mode, bool display_switch,
+                                 std::string* error) {
+    PerfHudConfig config;
+    if (!load_perf_hud_config(path, &config, error))
+        return false;
+    // The display.cfg switch's mode: the file's when it names one that is not off, else detailed.
+    const PerfHudMode switch_mode =
+        config.mode_set && config.mode != PerfHudMode::Off ? config.mode : PerfHudMode::Detailed;
+    if (!mode.empty()) {
+        if (!parse_perf_hud_mode(mode, &config.mode)) {
+            if (error != nullptr)
+                *error = "the performance HUD's mode is off, basic, detailed or engine, not '" + mode + "'";
+            return false;
+        }
+    } else if (display_switch && config.mode == PerfHudMode::Off) {
+        config.mode = switch_mode;
+    }
+    impl_->perf_switch_mode = switch_mode;
+    impl_->perf_switch_on = display_switch;
+    impl_->effect_overlay.set_perf_config(config);
+    return true;
+}
+
+void LiftedRender::set_perf_hud_switch(bool on) {
+    // Only a change of the switch acts: the overlay group is also picked up for the FPS counter's key, and a HUD the
+    // command line or Num * set stays as it is then.
+    if (on == impl_->perf_switch_on)
+        return;
+    impl_->perf_switch_on = on;
+    EffectLayerOverlay& overlay = impl_->effect_overlay;
+    if (!on)
+        overlay.set_perf_mode(PerfHudMode::Off);
+    else if (overlay.perf_mode() == PerfHudMode::Off)
+        overlay.set_perf_mode(impl_->perf_switch_mode);
+}
 
 void LiftedRender::set_vsync(bool on) noexcept {
     const bool changed = impl_->options.vsync != on;
@@ -958,6 +1034,24 @@ void LiftedRender::start_headless() {
         return;
     impl_->headless = true;
     impl_->driver->set_recycle_dropped(true);
+    if (impl_->effect_overlay.perf_sampling()) {
+        // The performance HUD headless (asked for at start: --perf-hud, perf_hud.cfg, display.cfg): each game frame is
+        // a "picture"; its render CPU and GPU time are those of the frames rendered here (captures, history frames).
+        // The HUD shows in the captures only with SHADOW_PERF_HUD_CAPTURES=1.
+        impl_->driver->set_frame_observer([impl = impl_.get()](const render::FramePacket& packet) {
+            ++impl->headless_taken;
+            const std::uint64_t perf_cycles = impl->perf_begin();
+            impl->perf_tick(packet, -1.0,
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count());
+            impl->maybe_capture(packet);
+            impl->perf_picture(perf_cycles, std::chrono::steady_clock::now(), 1.0, 0.0, -1.0,
+                               PerfPicture::Kind::Frame);
+            impl->renderer.finish_packets(packet.tick);
+        });
+        return;
+    }
     impl_->driver->set_frame_observer([impl = impl_.get()](const render::FramePacket& packet) {
         ++impl->headless_taken;
         impl->maybe_capture(packet);
@@ -1140,6 +1234,8 @@ bool LiftedRender::present_newest(std::chrono::milliseconds wait, std::string* e
     // The effect layer switches (render/effect_layers.h): what the player asked to see, for the picture and its captures.
     render::apply_effect_layers(packet, render::effect_layer_switches().state());
     impl_->capture_filtered(packet);
+    const std::uint64_t perf_cycles = impl_->perf_begin();  // the performance HUD (nothing while it is off)
+    impl_->perf_tick(packet, -1.0);
     impl_->effect_overlay.append(packet, impl_->renderer, impl_->width, impl_->height);
     const auto render_begin = timed ? Clock::now() : Clock::time_point{};
     const std::int64_t pushed_ns = packet.pushed_ns, anchor_shift_ns = packet.anchor_shift_ns;
@@ -1148,6 +1244,8 @@ bool LiftedRender::present_newest(std::chrono::milliseconds wait, std::string* e
         packet, impl_->options.vsync ? render::PresentMode::VSync : render::PresentMode::Immediate, error,
         eager ? &credit_ns : nullptr);
     const auto render_end = Clock::now();  // also the existing presentation histogram observation
+    if (ok)
+        impl_->perf_picture(perf_cycles, render_end, 1.0, 0.0, -1.0, PerfPicture::Kind::Frame);
     // Eager start: the phase lock's hold is still push -> the credit (the same reference as with the credit first),
     // less the burst lead the packet came early by (renderer.hold_bias_ns); a frame right after a mode switch is left out.
     if (eager && credit_ns != 0)
@@ -1206,6 +1304,60 @@ bool LiftedRender::present_newest(std::chrono::milliseconds wait, std::string* e
     ++impl_->presented;
     impl_->note_present(render_end);
     return true;
+}
+
+// ---- the performance HUD (docs/re/independent-frame/PERFORMANCE_HUD.md) ------------------------------------------
+
+void LiftedRender::Impl::perf_picture(std::uint64_t cycles_begin, std::chrono::steady_clock::time_point presented_at,
+                                      double alpha, double age_ms, double build_ms, PerfPicture::Kind kind) {
+    if (!effect_overlay.perf_sampling())
+        return;
+    PerfPicture picture;
+    picture.now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(presented_at.time_since_epoch()).count();
+    if (perf_costs_on) {
+        const std::uint64_t cycles = render::thread_cycles_now();
+        if (cycles_begin != 0u && cycles > cycles_begin)
+            picture.render_cpu_cycles = cycles - cycles_begin;
+        // The same figures from either backend (render/renderer_types.h FrameCost).
+        const render::FrameCost& cost = renderer.frame_cost();
+        picture.slot_wait_ms = cost.slot_wait_ms;
+        picture.credit_wait_ms = cost.credit_wait_ms;
+        picture.present_ms = cost.present_ms;
+        picture.gpu_ms = cost.gpu_ms;
+        picture.gpu_completed = cost.gpu_completed;
+        picture.gpu_rejected = cost.gpu_rejected;
+        picture.gpu_timed = cost.gpu_timed;
+        picture.render_width = cost.render_width;
+        picture.render_height = cost.render_height;
+        picture.output_width = cost.output_width;
+        picture.output_height = cost.output_height;
+    }
+    picture.alpha = alpha;
+    picture.age_ms = age_ms;
+    picture.build_ms = build_ms;
+    picture.kind = kind;
+    effect_overlay.perf_picture(picture);
+    if (effect_overlay.perf_wants_status(picture.now_ns)) {
+        PerfStatus status;
+        status.independent = independent.on;
+        status.vsync = options.vsync;
+        status.headless = headless;
+        status.api = renderer.api() == render::GraphicsApi::D3D11 ? "DX11" : "DX12";
+        status.cap_hz = independent.on ? independent.rate_hz : 0.0;
+        const render::PacketQueue::Stats q = frames.stats();
+        status.queue_pushed = q.pushed;
+        status.queue_dropped = q.dropped;
+        status.queue_pending = q.pending;
+        {
+            std::lock_guard<std::mutex> lock(telemetry_mutex);
+            status.cuts = independent.stats.cuts;
+            status.breaks = independent.stats.breaks;
+            status.game_frames_skipped = independent.stats.game_frames_skipped;
+        }
+        if (perf_costs_on)
+            status.vram_known = renderer.video_memory(&status.vram_usage, &status.vram_budget);
+        effect_overlay.perf_status(status);
+    }
 }
 
 // ---- independent frame (docs/re/independent-frame/) -------------------------------------------------------------
@@ -1383,6 +1535,7 @@ bool LiftedRender::present_independent(std::chrono::milliseconds wait, std::stri
         const bool continuous = f.have_prev && f.timeline.continuous() && !f.repeat;
         f.interpolator.pair(continuous ? &f.prev : nullptr, &f.cur);
         delta.pair_sum_ms = std::chrono::duration<double, std::milli>(Clock::now() - pair_begin).count();
+        s.perf_tick(f.cur, delta.pair_sum_ms);
         const render::InterpStats& p = f.interpolator.stats();
         if (f.have_prev && !f.repeat) {
             if (!continuous)
@@ -1473,6 +1626,7 @@ bool LiftedRender::present_independent(std::chrono::milliseconds wait, std::stri
         return true;
     }
     GEKKO_PROFILE_ZONE("present/independent");
+    const std::uint64_t perf_cycles = s.perf_begin();  // the performance HUD (nothing while it is off)
     const auto build_begin = Clock::now();
     f.interpolator.build(alpha, &f.built);
     s.effect_overlay.append(f.built, s.renderer, s.width, s.height);
@@ -1516,6 +1670,9 @@ bool LiftedRender::present_independent(std::chrono::milliseconds wait, std::stri
         publish();
         return false;
     }
+    s.perf_picture(perf_cycles, render_end, static_cast<double>(alpha), age_ms, delta.build_sum_ms,
+                   alpha >= 1.0f ? (f.cur_shown ? PerfPicture::Kind::Repeat : PerfPicture::Kind::Frame)
+                                 : alpha > 0.0f ? PerfPicture::Kind::Between : PerfPicture::Kind::Frame);
     delta.pictures = 1u;
     if (commit)
         delta.history_commits = 1u;
@@ -1643,6 +1800,21 @@ std::string LiftedRender::report_text() const {
         << r.textures << " meshes " << r.meshes << " (skinned " << r.skinned_meshes << ", delta-morphed "
         << r.morphed_meshes << "); releases waiting for queued packets " << r.deferred_releases << " (still waiting "
         << r.pending_releases << ")\n";
+    if (const EffectLayerOverlay::PerfCost c = impl_->effect_overlay.perf_cost(); c.feeds != 0u || c.pictures != 0u) {
+        const double feeds = c.feeds != 0u ? static_cast<double>(c.feeds) : 1.0;
+        const double drawn = c.pictures != 0u ? static_cast<double>(c.pictures) : 1.0;
+        out << "[perf-hud] mode " << perf_hud_mode_name(impl_->effect_overlay.perf_mode()) << " on "
+            << render::graphics_api_name(impl_->renderer.api()) << (impl_->headless ? " (headless)" : "")
+            << ": feeds " << c.feeds << " at " << c.feed_ms_sum / feeds * 1000.0 << " us each; drawn " << c.pictures
+            << " times at " << c.draw_ms_sum / drawn * 1000.0 << " us each (" << c.vertices_last
+            << " vertices the last time); GPU-time samples " << c.gpu_samples << ", refused " << c.gpu_rejected
+            << "\n";
+        const std::uint64_t frames = impl_->headless ? impl_->headless_taken : impl_->presented;
+        if (frames != 0u)
+            out << "[perf-hud] its own CPU per " << (impl_->headless ? "game frame" : "picture") << ": "
+                << (c.feed_ms_sum + c.draw_ms_sum) / static_cast<double>(frames) * 1000.0 << " us over " << frames
+                << " (feeds and drawing; the GPU timers' and the probe's calls not included)\n";
+    }
     out << "[lifted-render] skipped draws by reason (all frames):";
     for (std::size_t i = 0; i < render::Renderer::kSkipReasons; ++i)
         out << ' ' << render::Renderer::skip_reason_name(static_cast<render::Renderer::SkipReason>(i)) << ' '

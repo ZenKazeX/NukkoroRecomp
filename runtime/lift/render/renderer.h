@@ -95,6 +95,15 @@ public:
                          std::vector<std::uint8_t>* rgba, std::string* error, bool commit_history = true);
     void invalidate_histories();
 
+    // ---- the performance HUD (src/gekko/perf_hud.cpp; the rendering thread) ------------------------------------------
+    // Off - the default - nothing is timed and no GPU timestamp is recorded. On: render() / render_to_image() time
+    // their waits with the steady clock and each frame carries two GPU timestamps, read back later without a stall
+    // (render/gpu_time.h has the rules both backends follow).
+    void set_frame_costs(bool on);
+    const FrameCost& frame_cost() const noexcept;
+    // The adapter's local video memory as DXGI accounts it for this process; false when it cannot be asked.
+    bool video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const;
+
     // ---- introspection --------------------------------------------------------------------------------------------
     Stats stats() const;
     ResourceWorker::Stats worker_stats() const;

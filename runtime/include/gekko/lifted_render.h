@@ -115,7 +115,7 @@ public:
     void set_far_world(bool on) noexcept;
     // Far World W-A (docs/far-world/WA_NOTES.md): the world cache reads the stage's archives through `assets` (the mounted game files; any thread)
     // and draws the whole stage's landscape. Nothing at all happens while `settings.enabled` is false. After start(),
-    // before the game runs. Its telemetry joins the FPS counter's overlay (left side) and the exit report.
+    // before the game runs. Its telemetry joins the performance HUD's overlay (left side) and the exit report.
     void set_far_world_cache(const FarWorldSettings& settings, assets::AssetSystem* assets);
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): `off` a comma list of layer names
     // switched off, `solo` one layer drawn alone (empty: none), `isolate` a solo without the world. False and `error`
@@ -124,8 +124,16 @@ public:
     std::string effect_layers() const;
     static std::string effect_layer_names();  // every layer's name, comma separated
     void effect_layer_keys(unsigned keys);
-    // The FPS counter over the picture (top right; Num * toggles it too).
+    // The old FPS counter's switch: on = the performance HUD's basic mode when it is off (Num * steps through the modes).
     void set_fps_counter(bool on);
+    // The performance HUD (docs/re/independent-frame/PERFORMANCE_HUD.md), on both renderers: its settings from `path`
+    // (perf_hud.cfg; a missing file leaves the defaults) and, when not empty, `mode` (off | basic | detailed | engine)
+    // over the file's. `display_switch` (display.cfg perf_hud, the Settings program's "Performance HUD"): on = the
+    // file's mode when it names one that is not off, else detailed; used only when `mode` is empty. After start().
+    // False and `error` for a file or mode that cannot be read.
+    bool load_perf_hud(const std::string& path, const std::string& mode, bool display_switch, std::string* error);
+    // The display.cfg switch changed while the game runs (UI thread): on as above, off = off.
+    void set_perf_hud_switch(bool on);
     // UI thread: V-Sync from the next present (the swap chain allows tearing whenever the system does, so either mode
     // presents without recreating it).
     void set_vsync(bool on) noexcept;

@@ -115,11 +115,12 @@ in `display.cfg`.
 | **V-Sync** | Waits for your monitor before showing each picture, so the picture never tears. Turn it off only if you want the lowest delay or your monitor has G-Sync or FreeSync. | On, Off | On | `vsync` |
 | **Frame rate** | How many pictures per second are shown. A higher rate only looks smoother when *Smooth motion* is on. | 30, 60, 75, 90, 120, 144, 165, 240 or 360 per second, or Unlimited | 60 per second | `render_rate` |
 | **Smooth motion (frame interpolation)** | Blends the game's own frames to fill the extra pictures when the frame rate is above 60. It has no effect at 60 per second or less. | On, Off | Off | `frame_interpolation` |
-| **Frame counter** | Shows the frames per second in the top right corner of the game. | On, Off | Off | `fps_counter` |
+| **Frame counter** | Shows the frames per second in the top left corner of the game. | On, Off | Off | `fps_counter` |
+| **Performance HUD** | Shows frame times, CPU and GPU time per frame and their graphs in the top left corner, with DirectX 12 and DirectX 11 alike. It only shows figures: the game runs the same. | On, Off | Off | `perf_hud` |
 
 Good to know:
 
-- In the game, the `*` key on the number pad switches the frame counter on and off.
+- In the game, the `*` key on the number pad steps through the performance HUD's modes: off, the frame counter, detailed, engine.
 - For smoother motion on a fast monitor, pick a frame rate above 60 **and** turn *Smooth motion* on. One without the
   other does not make the motion smoother.
 

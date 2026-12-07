@@ -26,7 +26,7 @@ All four are `key = value` lines; `#` starts a comment. Edit them while the game
 file takes effect at the next start. When the game writes a file it changes only the lines of the keys it sets and
 keeps every other line, comment and line ending as it was. Remove a key (or the whole file) to go back to its
 default. The command line's display flags (`--width`, `--fullscreen`, `--msaa`, `--vsync` / `--no-vsync`,
-`--render-rate`, `--frame-interpolation` / `--no-frame-interpolation`, `--draw-distance`, `--fps-counter`,
+`--render-rate`, `--frame-interpolation` / `--no-frame-interpolation`, `--draw-distance`, `--fps-counter`, `--perf-hud`,
 `--graphics-api`, ...) override `display.cfg` for one run and are never saved. The environment variable
 `SHADOW_GRAPHICS_API` (`auto`, `dx12`, `dx11`) overrides `graphics_api` the same way; `--graphics-api` wins over it.
 
@@ -49,7 +49,8 @@ An unknown key or a bad value stops the game at start with the line number (`dis
 | `render_rate` | `unlocked` or a rate in (0, 1000] Hz | `60` | Presented frames per second. The game itself always runs at its own rate. |
 | `frame_interpolation` | `true` / `false` | `false` | Blends frames when presenting above the game's rate. |
 | `draw_distance` | 1 .. 8 | `1` | Object draw distance; 1 = the original game. |
-| `fps_counter` | `true` / `false` | `false` | Presented FPS and frame times, top right (Num * toggles it in the window). |
+| `fps_counter` | `true` / `false` | `false` | The performance HUD's basic line (FPS and frame time), top left, while the HUD is otherwise off (Num * steps through the HUD's modes in the window). |
+| `perf_hud` | `true` / `false` | `false` | The performance HUD, top left, on Direct3D 12 and Direct3D 11 alike: frame time, game CPU per tick, render CPU, GPU time and GPU busy, late hand-overs, graphs (docs/re/independent-frame/PERFORMANCE_HUD.md). On = `perf_hud.cfg`'s `mode`, or `detailed`. `--perf-hud <off\|basic\|detailed\|engine>` wins over it. Builds before the key stop on it as an unknown key, so the Settings program writes no line while it is off. |
 | `gameplay_aspect` | `follow`, `original` (4:3), `W:H` or a number | `follow` | The aspect the game logic's on-screen tests use; `follow` = the picture's. |
 | `graphics_api` | `auto`, `dx12`, `dx11` | `auto` | The graphics API the game draws with, read at start only. `auto` = Direct3D 12, and Direct3D 11 when Direct3D 12 cannot start on this PC. `dx11` = Direct3D 11 only. `dx12` = Direct3D 12; if it cannot start, the game says so on the console and uses Direct3D 11 instead of stopping. The session report's `quality` block shows `graphics_api_requested`, `graphics_api_active` and `graphics_api_fallback` (why they differ). Builds before the key stop on it as an unknown key, so the Settings program writes no line for `auto`. |
 | `hud_scale`, `hud_inset` (also `hud_safe_zone`) | number > 0.05; pixels >= 0 | `1.0`, `0` | Read and accepted; they change nothing in this renderer. |
@@ -142,6 +143,7 @@ gone:
 | Frame rate | Frame rate | `display.cfg` | `render_rate` | 30, 60, 75, 90, 120, 144, 165, 240, 360, `unlocked` |
 | Frame rate | Smooth motion (frame interpolation) | `display.cfg` | `frame_interpolation` | `true` / `false` |
 | Frame rate | Frame counter | `display.cfg` | `fps_counter` | `true` / `false` |
+| Frame rate | Performance HUD | `display.cfg` | `perf_hud` | `true`; off removes the line |
 | Sound | Master volume, Music, Sound effects, Voices | `options.cfg` | `master_volume`, `music_volume`, `sfx_volume`, `voice_volume` | 0 .. 100 |
 | Sound | Speaker output | `options.cfg` | `speaker` | 0, 1, 2; "Not chosen yet" removes the line |
 | Language | Spoken language | `options.cfg` | `voice` | 0 Japanese, 1 English; "Not chosen yet" removes the line |
