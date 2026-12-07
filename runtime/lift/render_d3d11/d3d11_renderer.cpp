@@ -98,7 +98,9 @@ D3D11Renderer::Block D3D11Renderer::Ring::write(ID3D11DeviceContext* context, co
         map = D3D11_MAP_WRITE_DISCARD;
         if (!fresh_)
             ++overflows_;
-        ++generation_;
+        if (!advanced_)
+            ++generation_;
+        advanced_ = false;
         at = 0;
         fresh_ = false;
     }
