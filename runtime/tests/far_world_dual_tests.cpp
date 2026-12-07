@@ -1,4 +1,4 @@
-// Far World FW-T2: MatFX DUAL second pass on the cached land (runtime/src/far_world/world_cache.h SubmeshMaterial,
+// Far World FW-T2: MatFX DUAL second pass on the cached land (runtime/src/far_world/stage_scene.h SubmeshMaterial,
 // docs/far-world/REGION_VIS.md section 4d; record distance-streaming-re\r4-02-stage-specific-visibility README E4 / 3.4).
 //
 //   far_world_dual_tests <main.dol>
@@ -26,7 +26,7 @@
 #include "assets/bytes.h"
 #include "assets/chunk_stream.h"
 #include "assets/geometry_import.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 
 namespace fs = std::filesystem;
 namespace assets = shadow::assets;

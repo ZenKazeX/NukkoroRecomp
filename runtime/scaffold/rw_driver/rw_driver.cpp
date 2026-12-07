@@ -5,7 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
+#include "far_world/visibility_service.h"
 #include "gekko/cpu.h"
 #include "gekko/far_world_hook.h"
 #include "gekko/native_rw_raster.h"
@@ -54,10 +55,11 @@ RwDriver::RwDriver(shadow::render::Renderer& renderer, shadow::render::PacketQue
 
 RwDriver::~RwDriver() {
     uninstall();
-    if (world_cache_) {
+    if (scene_) {
         gekko::far_world_hook::land_layer_drawn = nullptr;
         gekko::far_world_hook::mask_overrides = nullptr;
-        world_cache_.reset();  // its workers stop; its renderer handles go back
+        scene_.reset();  // its workers stop; its renderer handles go back
+        vis_.reset();
     }
 }
 

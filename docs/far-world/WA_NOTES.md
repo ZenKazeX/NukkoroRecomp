@@ -1,5 +1,8 @@
 # Far World W-A: the native world cache (as built)
 
+> Superseded by the Stage Scene (r15 W1, `docs/visibility-layer/W1_NOTES.md`): no priority, budget or eviction any more;
+> the whole stage is built in the loading screen. This record describes W-A as built.
+
 Branch `rewrite/far-world-cache`, worktree `H:\NukkoroGit-far-cache`, from `5d39d4d` (ARCHITECTURE.md). Owner of
 ARCHITECTURE.md sections 2.1 (world cache) and 2.6 (memory). Inputs: the reverse-engineering record
 `H:\ShadowTheHedgehogDiskGC_Extract\distance-streaming-re` (areas 03, 04, 07, 08; cited as 03 ... 08 below).

@@ -1,29 +1,43 @@
 #pragma once
 
-// Far World W-A: the native world cache - whole-stage landscape residency for far visibility
-// (docs/far-world/ARCHITECTURE.md 2.1, 2.6; design as built: docs/far-world/WA_NOTES.md).
+// Far World Stage Scene (r15 Visibility Layer W1; PLAN.md 4.1, RC4; docs/visibility-layer/W1_NOTES.md). It replaces
+// the W-A world cache's budgeted streaming (docs/far-world/WA_NOTES.md: priority, admission, eviction, 2 workers loading
+// while the stage plays).
 //
 // The guest streams its landscape through TBlockManage (distance-streaming-re/03): a mask of the BDT boxes around
-// one point, 32 slots, one archive read in flight, everything in the guest heap. With Far World on, this cache is an
-// ADDITIONAL, host-only copy of the stage's landscape: every block the stage's BDT names is known at stage start,
-// read from the disc on host worker threads (the ONE container and PRS through the native importer,
-// runtime/lift/assets), parsed into native meshes, handed to the native renderer, and kept or evicted by a priority
-// (projected size from every camera, view and travel direction) under a memory budget. The guest's TBlockManage, its
-// mask, slots, heap and task tree are never written: the cache only READS the guest's BDT, mask and slot states (the
-// caller passes them in as plain values, FrameInput) so it can leave the blocks the guest draws itself to the guest.
+// one point, 32 slots, one archive read in flight, everything in the guest heap; a block draws only once its COLI world
+// has loaded (slot state 5) and only while it is in the CURRENT mask. With Far World on, the Stage Scene is an
+// ADDITIONAL, host-only copy of the whole stage's landscape:
+//   * built at stage load: when the stage's BDT appears (TBlockManage +0x34, during the loading screen) every block's
+//     15 layer worlds, its collision world, the stage's texture dictionary (texCM, with the ADB pattern frames and the
+//     MatFX DUAL textures in it), the V10a void classifier and the V8 space map are queued at once on the scene's
+//     workers (the ONE container and PRS through the native importer, runtime/lift/assets; files through the mounted
+//     asset system, never the guest heap);
+//   * complete before its first draw: complete() is the barrier - the game thread waits there for every job, then
+//     integrates the results in a fixed order (textures, then blocks in ascending id), so the renderer handles and the
+//     picture never depend on worker speed. It is called before the first land layer of the stage is drawn and at the
+//     guest's stage-ready latch (+0x979), so no gameplay frame ever sees a partial scene;
+//   * kept for the whole stage: no budget, no priority, no eviction (decision D3); a restart / checkpoint continue /
+//     warp of the same stage keeps it (the BDT is the same); freed when the stage is left (another stage's BDT, or no
+//     TBlockManage for kStageGraceFrames frames).
+// Layer worlds are drawable as soon as the scene is complete - they never wait for the guest's COLI. The guest's
+// TBlockManage, its mask, slots, readiness bytes (+0x40 / +0x978 / +0x979), heap and task tree are never written: the
+// scene only READS the guest's BDT and readiness latch (the caller passes them in as plain values, FrameInput).
 //
 // Block parsing follows the guest's own rules (03 section 10.2): per display layer the FIRST member (archive order)
 // whose name contains the layer's tag, the collision world the first member containing "_COLI", the stage's common
 // texture dictionary the first ".TXD" member of stgNNNN_texCM.one; `_TEXnn` texture sets (only the test stage
 // stg9900 has them, and the guest's own path for them is broken, 03 5.6) are not used: their materials resolve against
-// texCM like everything else (WA_NOTES.md).
+// texCM like everything else (WA_NOTES.md). Land has no UV animation (r4-02 census: 612 UV-animated materials, none on
+// land) and no MatFX effect but DUAL (FW-T2), so the scene carries every land material effect the guest draws.
 //
-// Thread use: update(), the accessors and the GPU sink run on the game thread; the parse functions run on the
-// cache's workers and touch nothing shared but their job and result queues.
+// Thread use: update(), complete(), the accessors and the GPU sink run on the game thread; the parse functions run on
+// the scene's workers and touch nothing shared but their job and result queues.
 
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -40,9 +54,9 @@
 #include "assets/geometry_import.h"
 #include "assets/texture_dictionary.h"
 #include "far_world/backdrop_class.h"
-#include "far_world/memory_budget.h"
 #include "far_world/patterns.h"
 #include "far_world/region_vis.h"
+#include "far_world/scene_memory.h"
 #include "far_world/spaces.h"
 #include "far_world/types.h"
 #include "far_world/void_zones.h"
@@ -62,11 +76,18 @@ extern const char* const kLayerTags[kLayerCount];
 
 struct Options {
     bool enabled = false;
-    std::size_t geometry_budget = std::size_t{512} << 20;  // bytes of block meshes the renderer may hold; 0 unbounded
-    unsigned workers = 2;          // host loader threads
-    unsigned max_in_flight = 4;    // geometry loads queued or running at once
+    unsigned workers = 0;          // host loader threads; 0: default_workers()
     bool spaces = true;            // V8b: compute the stage's space map (spaces.h; SHADOW_FAR_WORLD_V8=0 turns it off)
 };
+
+// The scene's default worker count: half the hardware threads, at least 2, at most 4 (the build is a burst in the
+// loading screen; the workers run below the game thread's priority).
+unsigned default_workers() noexcept;
+
+// A stage's BDT records {block, box} from the bytes of its stgNNNN_dat.one (the first member naming "BDT"; the disc
+// stores it little-endian, 03 section 10.1); at most 168 records, as TBlockManage's clamp. False: no BDT member.
+bool parse_stage_bdt(const ArchiveBytes& dat_one, std::vector<std::pair<int, Box>>* records);
+std::string dat_archive_path(const std::string& stage);                   // "stg0100/stg0100_dat.one"
 
 struct Sources {
     // Whether the game's file namespace has this path (the guest's "exists" gate; game thread).
@@ -83,17 +104,13 @@ struct GpuSink {
     std::function<void(std::uint32_t texture)> release_texture;
 };
 
-// What the guest shows this frame, read by the caller from guest memory (read only).
+// The guest's stage identity this frame, read by the caller from guest memory (read only).
 struct FrameInput {
     std::uint64_t frame = 0;
     bool has_stage = false;                       // TBlockManage exists and has its BDT
     std::string stage;                            // the BDT's name ("stg0100")
     std::vector<std::pair<int, Box>> records;     // BDT records in file order {block, box}
-    std::bitset<kMaxBlocks> current_mask;         // the guest's CURRENT mask buffer
-    std::bitset<kMaxBlocks> either_mask;          // either buffer (the guest requests / keeps these)
-    std::bitset<kMaxBlocks> guest_drawn;          // resident (slot state 5) AND current: the guest draws them
     bool stage_ready = false;                     // TBlockManage +0x979: the current area was fully resident once
-    std::vector<Camera> cameras;                  // every viewport drawn this frame (none: priorities keep)
 };
 
 // ---- worker products ------------------------------------------------------------------------------------------------
@@ -191,8 +208,11 @@ std::size_t mesh_bytes(const assets::MeshData& mesh) noexcept;
 // `pixels` gets the sphere's projected radius. Far distance is the host's (W-C): not tested here.
 bool sphere_in_view(const Camera& camera, const float centre[3], float radius, float margin, float* pixels) noexcept;
 
-// ---- the cache --------------------------------------------------------------------------------------------------------
+// ---- the scene --------------------------------------------------------------------------------------------------------
 
+// NoArchive: the BDT names the block but the disc has no archive (the guest's exists gate gives it an empty slot);
+// Queued: its job is queued or running (the scene is being built); Resident: built; Failed: its parse failed (never
+// drawn by the scene; counted in the telemetry and printed). Absent is not used once the scene is built.
 enum class BlockState : std::uint8_t { NoArchive, Absent, Queued, Resident, Failed };
 
 struct DrawMaterial {
@@ -244,6 +264,7 @@ struct ResidentLayer {
     float centre[3] = {0, 0, 0};
     float radius = 0.0f;
     std::size_t bytes = 0;
+    std::uint32_t triangles = 0;  // of the plain set (the V7 pieces repeat them)
 };
 
 struct BlockInfo {
@@ -253,42 +274,56 @@ struct BlockInfo {
     Box region;                      // their union
     BlockState state = BlockState::Absent;
     bool backdrop_only = false;      // every layer is a region backdrop (backdrop_class.h rule 1)
-    bool classified = false;         // layer_class is set (at the block's first load of the stage)
+    bool classified = false;         // layer_class is set (when the scene is built)
     std::array<LayerClass, kLayerCount> layer_class{};  // backdrop_class.h: which layers are region backdrops
-    bool stage_wide = false;         // its region spans the whole stage: always resident
-    bool has_bounds = false;         // geometry bounds known (after the first load)
+    bool stage_wide = false;         // its region spans the whole stage (region_vis.h kStageWideShare)
+    bool has_bounds = false;         // geometry bounds known (built)
     Box bounds;                      // geometry bounds (all layers)
-    double priority = 0.0;
-    std::uint64_t last_drawn = 0;
-    std::uint64_t loaded_frame = 0;
-    std::size_t bytes = 0;           // geometry pool bytes while resident
-    std::size_t measured_bytes = 0;  // bytes of the last load (eviction / admission estimate)
-    std::uint32_t loads = 0, evictions = 0;
-    std::uint64_t foreign_triangles = 0;  // of the resident layers (region_vis.h)
-    std::uint64_t near_triangles = 0;     // of the resident layers, in a V7 cluster
-    // Region rule V5 (region_vis.h "co-located areas"), from the block's first load: the blocks its scene geometry is
-    // foreign to (union of its non-backdrop layers' foreign sets) and the bounds of that geometry without glare.
+    std::size_t bytes = 0;           // geometry pool bytes
+    std::uint64_t triangles = 0;     // of its layers' plain sets
+    std::uint64_t foreign_triangles = 0;  // of its layers (region_vis.h)
+    std::uint64_t near_triangles = 0;     // of its layers, in a V7 cluster
+    // Region rule V5 (region_vis.h "co-located areas"), from the build: the blocks its scene geometry is foreign to
+    // (union of its non-backdrop layers' foreign sets) and the bounds of that geometry without glare.
     BlockSet scene_foreign;
     bool light_only = false;         // every layer is glare (region_vis.h V6: the light of its own region)
     bool has_scene_bounds = false;
     Box scene_bounds;
-    // Region rule V8b (spaces.h "separate spaces"): which own boxes its non-backdrop geometry lies nearest to (from its
-    // load), and the space code the draw computed from them once the stage's space map was ready.
+    // Region rule V8b (spaces.h "separate spaces"): which own boxes its non-backdrop geometry lies nearest to (from the
+    // build), and the space code the Visibility Service computed from them once the stage's space map was ready.
     std::uint64_t own_used = 0;
     std::uint32_t space_code = 0;
     bool space_coded = false;
     std::array<ResidentLayer, kLayerCount> layers;
 };
 
+// One stage's built scene: its memory and build figures (the per-stage record, docs/visibility-layer/W1_NOTES.md).
+struct SceneRecord {
+    std::string stage;
+    unsigned blocks = 0, blocks_with_archive = 0, blocks_built = 0, blocks_failed = 0;
+    std::uint64_t layers = 0, triangles = 0, submeshes = 0;
+    std::uint64_t textures = 0, textures_missing = 0;
+    std::size_t geometry_bytes = 0, texture_bytes = 0, collision_bytes = 0;  // collision: its staged parts at build
+    std::size_t total_bytes = 0;
+    double build_ms = 0.0;        // wall time from the inventory to the end of complete()
+    double wait_ms = 0.0;         // of it, the game thread's wait inside complete() (the load time the scene adds)
+    double worker_ms = 0.0;       // the jobs' summed worker time
+    unsigned workers = 0;
+    std::uint64_t reuses = 0;     // the same stage's BDT seen again (restart / continue / rebuilt TBlockManage)
+};
+
 struct Telemetry {
     std::string stage;
+    bool scene_ready = false;          // complete() has run for the stage
     std::size_t resident_bytes = 0;    // all pools
     std::size_t geometry_bytes = 0, texture_bytes = 0, collision_bytes = 0, staging_bytes = 0;
-    std::size_t geometry_budget = 0, peak_bytes = 0;
+    std::size_t peak_bytes = 0;
     unsigned blocks = 0, blocks_with_archive = 0, blocks_resident = 0;
-    unsigned loads_in_flight = 0;      // geometry, texture and collision jobs queued or running
-    std::uint64_t loads_done = 0, load_failures = 0, evictions = 0;
-    std::uint64_t misses_frame = 0, misses_total = 0;  // in-view blocks not resident (draw path)
+    unsigned jobs_in_flight = 0;       // jobs queued or running (only while the scene is being built)
+    std::uint64_t loads_done = 0, load_failures = 0;
+    // Land pop-in telemetry (the draw path): blocks in a view this frame that the scene does not hold and the guest does
+    // not draw. 0 once the scene is complete, by construction; counted to prove it on every run.
+    std::uint64_t misses_frame = 0, misses_total = 0;
     std::uint64_t drawn_blocks_frame = 0, draws_frame = 0, draws_total = 0;
     std::uint64_t textures = 0, textures_missing = 0;
     std::uint64_t foreign_triangles = 0;  // resident triangles with a foreign set (region_vis.h)
@@ -302,21 +337,25 @@ struct Telemetry {
     std::uint64_t forced_out_frame = 0, forced_out_total = 0;        // block draws withheld by a BlockChange force-out
     bool collision_ready = false;
     std::size_t collision_triangles = 0;
-    std::uint64_t collision_wait_us = 0;  // the game thread's wait at the publication point
-    std::uint64_t stages = 0;             // stage inventories made
+    std::uint64_t stages = 0;             // stage scenes built
     double load_ms_total = 0.0;           // worker time over all jobs
+    double wait_ms_total = 0.0;           // the game thread's waits in complete(), all stages
 };
 
-class WorldCache {
+class StageScene {
 public:
-    WorldCache(Options options, Sources sources, GpuSink sink);
-    ~WorldCache();
-    WorldCache(const WorldCache&) = delete;
-    WorldCache& operator=(const WorldCache&) = delete;
+    StageScene(Options options, Sources sources, GpuSink sink);
+    ~StageScene();
+    StageScene(const StageScene&) = delete;
+    StageScene& operator=(const StageScene&) = delete;
 
-    // Once per game frame (game thread): the stage identity, finished loads, the collision publication, priorities,
-    // eviction and new loads.
+    // Once per game frame (game thread): the stage identity (a new stage: the old scene is released and the new one's
+    // build is queued), the scene's completion at the stage-ready latch, the collision publication.
     void update(const FrameInput& input);
+    // The barrier: wait for every job of the stage's build and integrate the results in a fixed order. No-op when the
+    // scene is complete (or there is no stage). Game thread.
+    void complete();
+    bool ready() const noexcept { return ready_; }
     // Everything released (stage left, shutdown): renderer handles given back, pools emptied.
     void release_all();
     // The workers stop (queued jobs dropped); with `keep_gpu_handles` the renderer sink is dropped too, for a renderer
@@ -329,31 +368,31 @@ public:
     const std::vector<BlockInfo>& blocks() const noexcept { return blocks_; }
     std::vector<BlockInfo>& blocks() noexcept { return blocks_; }
     // The draw path's per-frame figures.
-    void note_drawn(BlockInfo& block, std::uint64_t frame) noexcept { block.last_drawn = frame; }
     void note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept;
     void note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated = 0,
                            std::uint64_t placeless = 0, std::uint64_t near_split = 0,
                            std::uint64_t near_hidden = 0, std::uint64_t space_hidden = 0) noexcept;
-    // A texture of the stage's dictionary as the cache resolved it (looked up without regard to case, like the cache's
+    // A texture of the stage's dictionary as the scene resolved it (looked up without regard to case, like the scene's
     // material resolution). False: not in the dictionary (or not uploaded).
     bool find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const;
     // The dictionary's spelling of a texture name (the name a guest material's resolved texture carries), or the name
     // itself when the dictionary does not hold it.
     const std::string& dictionary_name(const std::string& name) const;
-    // V10a: the classifier's void flags of the stage's 24 .fog entries (void_zones.h), computed by a worker job at the
-    // stage's inventory. `stage` must be the cache's stage (else false). While the job runs the game thread waits for
-    // it (as publish_collision does): the flags never depend on how fast the workers were. False without a job.
+    // V10a: the classifier's void flags of the stage's 24 .fog entries (void_zones.h), computed by a job of the build.
+    // `stage` must be the scene's stage (else false). Completes the scene first (the flags never depend on worker
+    // speed). False without a result.
     bool void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags);
-    // V8b (spaces.h): the stage's space map, computed by a worker job at the stage's inventory (the layout files' warp
-    // holes; only when a link has two holes, every block's _COLI). The game thread waits for the job here, as for the
-    // void zones: the map never depends on how fast the workers were. Null without a job (Options::spaces off) or for
-    // another stage.
+    // V8b (spaces.h): the stage's space map, computed by a job of the build (the layout files' warp holes; every
+    // block's _COLI). Completes the scene first. Null without a job (Options::spaces off) or for another stage.
     const SpaceMap* spaces(const std::string& stage);
     // The stage's region map (far_world/region_vis.h; null before the stage's inventory).
     const RegionMap* regions() const noexcept { return regions_.get(); }
     const Telemetry& telemetry() const noexcept { return telemetry_; }
     const Options& options() const noexcept { return options_; }
+    unsigned workers() const noexcept { return static_cast<unsigned>(workers_.size()); }
     const WorldCollision* collision() const noexcept { return collision_.get(); }
+    // Every stage scene built in this process, in build order (a stage built twice appears twice).
+    const std::vector<SceneRecord>& records() const noexcept { return scene_records_; }
     // One line for the HUD and the logs.
     std::string summary() const;
 
@@ -379,7 +418,6 @@ private:
         std::unique_ptr<TextureSet> textures;
         std::unique_ptr<std::array<VoidVerdict, kVoidFogEntries>> verdicts;  // void (V10a)
         std::unique_ptr<SpaceMap> spaces;                                      // spaces (V8b)
-        double spaces_ms = 0.0;
         std::string error;
         std::size_t staging_bytes = 0;
     };
@@ -390,17 +428,15 @@ private:
     void integrate(Result& result);
     void integrate_textures(Result& result);
     void integrate_geometry(Result& result);
-    void evict(BlockInfo& block);
+    void release_block(BlockInfo& block);
     void publish_collision();
-    void compute_priorities(const FrameInput& input);
-    void schedule_loads(const FrameInput& input);
     void refresh_telemetry();
     BlockInfo* block_by_id(int id) noexcept;
 
     Options options_;
     Sources sources_;
     GpuSink sink_;
-    MemoryBudget budget_;
+    SceneMemory memory_;
     Telemetry telemetry_;
 
     std::string stage_;
@@ -410,6 +446,11 @@ private:
     std::uint64_t epoch_ = 0;
     std::uint64_t frame_ = 0;
     std::uint64_t frames_without_stage_ = 0;
+    // The build: jobs of this stage not yet integrated; the scene is ready once complete() has integrated all of them.
+    unsigned jobs_left_ = 0;
+    bool ready_ = false;
+    std::chrono::steady_clock::time_point build_start_{};
+    double build_worker_ms_ = 0.0;
     // The stage's textures: upper-case name -> handle.
     struct StageTexture {
         std::uint32_t handle = 0;
@@ -418,22 +459,18 @@ private:
         std::string name;  // as the dictionary spells it (the RwTexture's +0x10 name the guest's materials carry)
     };
     std::map<std::string, StageTexture> textures_;
-    // V10a: the classifier's result for this stage (void_job_ while its job is queued or running).
-    bool void_job_ = false, void_ready_ = false;
+    // V10a: the classifier's result for this stage.
+    bool void_ready_ = false;
     std::array<std::uint8_t, kVoidFogEntries> void_flags_{};
-    // V8b: the stage's space map (spaces_job_ while its job is queued or running).
-    bool spaces_job_ = false, spaces_ready_ = false;
+    // V8b: the stage's space map.
+    bool spaces_ready_ = false;
     std::unique_ptr<SpaceMap> spaces_;
-    bool textures_ready_ = false;
-    std::vector<std::unique_ptr<Result>> waiting_for_textures_;
-    // Collision: every block's `_COLI` world, published whole once (world_collision.h "Determinism").
+    // Collision: every block's `_COLI` world, published whole once at the stage-ready latch (world_collision.h
+    // "Determinism"), in ascending block order.
     std::vector<BlockCollision> collision_parts_;
-    unsigned collision_jobs_left_ = 0;
     std::unique_ptr<WorldCollision> collision_;
     std::size_t collision_charged_ = 0;
-    // Travel direction per camera slot.
-    std::vector<std::array<float, 3>> last_camera_positions_;
-    std::vector<std::array<float, 3>> travel_;
+    std::vector<SceneRecord> scene_records_;
 
     // Worker side.
     std::mutex mutex_;
@@ -443,8 +480,6 @@ private:
     unsigned running_ = 0;
     bool stopping_ = false;
     std::vector<std::thread> workers_;
-    unsigned geometry_in_flight_ = 0;
-    unsigned other_in_flight_ = 0;
 };
 
 }  // namespace far_world

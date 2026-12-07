@@ -873,7 +873,7 @@ struct Options {
     // W-A, the world cache's memory (docs/far-world/WA_NOTES.md): geometry the renderer may hold for cached blocks
     // (0 unbounded) and its loader threads.
     std::uint64_t far_world_budget_mb = 512;
-    unsigned far_world_workers = 2;
+    unsigned far_world_workers = 0;  // 0: far_world::default_workers()
     // The effect layer switches (docs/EFFECTS_INVENTORY.md "Layer switches"): layers off, a soloed layer, a solo
     // without the world. A viewing tool: the game runs the same, only what is drawn changes. F6 in the window too.
     std::string effects_off;
@@ -1507,11 +1507,12 @@ void print_usage() {
                  "                            magnify the guest raster in the fitted output\n"
                  "  --aspect <ratio>          Screen ratio: auto, W:H (4:3, 16:9, 32:10, 64:27, ...) or a number\n"
                  "  --draw-distance <scale>   Object draw distance: 1 (the original) to 8 (to a pixel); default 1\n"
-                 "  --far-world               Far World: the whole stage's landscape cached natively and drawn to\n"
-                 "                            the horizon, real far objects and enemies (gameplay held to the\n"
-                 "                            original range), no far-plane limit, the fog as thin haze (default off);\n"
-                 "                            --far-world-budget-mb <MiB> (default 512, 0 unbounded),\n"
-                 "                            --far-world-workers <1..16> (default 2)\n"
+                 "  --far-world               Far World: the whole stage's landscape built natively in the loading\n"
+                 "                            screen and drawn to the horizon, real far objects and enemies (gameplay\n"
+                 "                            held to the original range), no far-plane limit, the fog as thin haze\n"
+                 "                            (default off); --far-world-workers <1..16> (default: half the hardware\n"
+                 "                            threads, 2..4); --far-world-budget-mb is accepted and ignored (the\n"
+                 "                            stage scene has no budget)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
                  "                            --list-effect-layers)\n"
@@ -3371,7 +3372,6 @@ int run(Options options) {
         if (options.far_world) {
             gekko::FarWorldSettings far_world;
             far_world.enabled = true;
-            far_world.geometry_budget_bytes = options.far_world_budget_mb << 20;
             far_world.workers = options.far_world_workers;
             lifted_render.set_far_world_cache(far_world, &system.assets());
         }

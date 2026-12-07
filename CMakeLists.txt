@@ -562,19 +562,21 @@ else()
     target_compile_options(shadow_assets PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# ---- Far World W-A: the native world cache (docs/far-world/ARCHITECTURE.md 2.1, 2.6; docs/far-world/WA_NOTES.md) ----
+# ---- Far World: the Stage Scene and the Visibility Service (r15 W1, docs/visibility-layer/W1_NOTES.md; before it the
+# W-A world cache, docs/far-world/WA_NOTES.md) ----
 # Host-only: disc bytes in (through a reader the game gives it), native meshes, textures and collision out. No guest
 # memory, no gekko/ header; the lifted renderer's scaffolding (runtime/scaffold/rw_driver/far_world.cpp) feeds it the
-# guest's block mask and draws what it holds.
+# guest's land state and draws what it holds, as the Visibility Service's region query allows.
 add_library(shadow_far_world STATIC
     runtime/src/far_world/backdrop_class.cpp
-    runtime/src/far_world/memory_budget.cpp
+    runtime/src/far_world/scene_memory.cpp
     runtime/src/far_world/patterns.cpp
     runtime/src/far_world/region_vis.cpp
     runtime/src/far_world/spaces.cpp
     runtime/src/far_world/void_zones.cpp
     runtime/src/far_world/world_collision.cpp
-    runtime/src/far_world/world_cache.cpp)
+    runtime/src/far_world/stage_scene.cpp
+    runtime/src/far_world/visibility_service.cpp)
 target_include_directories(shadow_far_world PUBLIC runtime/src runtime/lift)
 target_compile_features(shadow_far_world PUBLIC cxx_std_20)
 target_link_libraries(shadow_far_world PUBLIC shadow_assets)
@@ -609,8 +611,8 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(shadow_stageload PUBLIC Threads::Threads)
 endif()
-# The cache on a stage straight from the disc, without the game (inventory, every block's parse, collision, budget and
-# eviction): far_world_probe <files folder> <stage> [budget MiB]. Built on request only.
+# The Stage Scene straight from the disc, without the game (per stage: the whole build, memory, build time, collision;
+# every stage: one TSV row each): far_world_probe <files folder> <stage|all> [workers]. Built on request only.
 add_executable(far_world_probe EXCLUDE_FROM_ALL tools/far_world/far_world_probe.cpp)
 target_link_libraries(far_world_probe PRIVATE shadow_far_world)
 if(MSVC)
@@ -4109,6 +4111,16 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME far_world_void_tests COMMAND far_world_void_tests "${SHADOW_RECOMP_DOL}")
         set_tests_properties(far_world_void_tests PROPERTIES TIMEOUT 900 LABELS "assets;far-world")
+        # Far World Stage Scene + Visibility Service (r15 W1, docs/visibility-layer/W1_NOTES.md): every stage's scene
+        # built whole, deterministic, never evicted, kept over a restart, released at the stage's exit; the region query.
+        add_executable(far_world_scene_tests runtime/tests/far_world_scene_tests.cpp)
+        target_link_libraries(far_world_scene_tests PRIVATE shadow_far_world)
+        if(MSVC)
+            target_compile_options(far_world_scene_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET far_world_scene_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME far_world_scene_tests COMMAND far_world_scene_tests "${SHADOW_RECOMP_DOL}")
+        set_tests_properties(far_world_scene_tests PROPERTIES TIMEOUT 1200 LABELS "assets;far-world")
         # CRI's server manager (docs/CRI_SERVERS.md section 1): NativeSvm against the original twenty functions.
         add_executable(native_svm_tests runtime/tests/native_svm_tests.cpp)
         target_link_libraries(native_svm_tests PRIVATE shadow_runtime_reference)

@@ -9,7 +9,7 @@
 #include "gekko/cpu.h"
 #include "gekko/gc_addr.h"
 #include "gekko/game_memory_end.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 #include "rw_driver.h"
 
 namespace gekko::scaffold {
@@ -466,8 +466,8 @@ void RwDriver::submit_frame(Cpu& c) {
     last_bracket_type_ = 0xFFu;
     hud_.end_frame();  // the 2D layout's per-frame groups close; its remembered anchors stay
     reconcile(c);
-    if (world_cache_)
-        far_world_frame(c);  // Far World (far_world.cpp): the world cache's frame - loads, eviction, telemetry
+    if (scene_)
+        far_world_frame(c);  // Far World (far_world.cpp): the Stage Scene's frame - stage identity, telemetry
     sample_event_framing(c);  // the next frame's update sees the output it will be shown on
 }
 

@@ -6,7 +6,7 @@
 // but the guest heap has 2.3-3.2 MB free in Westopolis play while one stage's block render members unpack to up to
 // 3.2 MB (block_budget.tsv). So the preload lives in host memory: this module plans it (which archives, how many
 // bytes, whether the budget holds) and schedules it on the stage-load timeline through the prefetch cache; parsing and
-// residency are the world cache's (Far World W-A, runtime/src/far_world/world_cache.h, Sources::read), the block list
+// residency are the Stage Scene's (Far World, runtime/src/far_world/stage_scene.h, Sources::read), the block list
 // is the landstream piece's (the BDT, read after the dat.one callback).
 //
 // Hook points (all host-only; no guest allocation, no task, no pass change):

@@ -26,11 +26,11 @@ namespace assets {
 class AssetSystem;
 }
 
-// Far World W-A (docs/far-world/WA_NOTES.md): the native world cache. Off by default (--far-world turns it on).
+// Far World Stage Scene (docs/visibility-layer/W1_NOTES.md): the whole stage's land built natively in the loading
+// screen and kept for the stage (no budget, no eviction). Off by default (--far-world turns it on).
 struct FarWorldSettings {
     bool enabled = false;
-    std::uint64_t geometry_budget_bytes = std::uint64_t{512} << 20;  // 0: unbounded
-    unsigned workers = 2;
+    unsigned workers = 0;  // the scene's build threads; 0: far_world::default_workers()
 };
 
 struct LiftedRenderOptions {

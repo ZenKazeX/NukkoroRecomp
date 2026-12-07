@@ -50,7 +50,8 @@ class Cpu;
 }
 
 namespace far_world {
-class WorldCache;
+class StageScene;
+class VisibilityService;
 }  // namespace far_world
 
 namespace shadow::assets {
@@ -327,17 +328,17 @@ public:
     // The far-object proxies (far_objects.h): the game's gadget library, on/off, the farthest proxy, and the render
     // height the projected-size rule measures in.
     FarObjects& far_objects() noexcept { return far_; }
-    // Far World W-A (far_world.cpp; docs/far-world/WA_NOTES.md): the native world cache - every landscape block of the
-    // stage loaded on host threads into native memory and drawn in its layer's slot of the frame wherever the guest
-    // does not draw it itself. Off: nothing is created and no hook is installed. Before the game runs.
+    // Far World Stage Scene (far_world.cpp; far_world/stage_scene.h, docs/visibility-layer/W1_NOTES.md): every
+    // landscape block of the stage built into native memory in the loading screen, kept for the whole stage, and drawn
+    // in its layer's slot of the frame wherever the guest does not draw it itself, as the Visibility Service's region
+    // query allows. Off: nothing is created and no hook is installed. Before the game runs.
     struct FarWorldConfig {
         bool enabled = false;
-        std::size_t geometry_budget = std::size_t{512} << 20;  // bytes; 0 unbounded
-        unsigned workers = 2;
+        unsigned workers = 0;  // the scene's build threads; 0: far_world::default_workers()
     };
     void set_far_world_cache(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
                        std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read);
-    bool far_world_enabled() const noexcept { return world_cache_ != nullptr; }
+    bool far_world_enabled() const noexcept { return scene_ != nullptr; }
     // The telemetry line for the HUD (any thread; empty while off).
     std::string far_world_hud_text() const;
     // The exit report's lines (after the game thread stopped; empty while off).
@@ -1040,15 +1041,18 @@ private:
     std::atomic<u32> logic_aspect_bits_{0u};            // binary32; 0: the output's (set_logic_aspect)
     std::atomic<bool> event_framed_{false};             // sample_event_framing
 
-    // ---- Far World W-A (far_world.cpp): the native world cache and its draws ----
+    // ---- Far World Stage Scene (far_world.cpp): the scene, the Visibility Service and the land draws ----
     void far_world_frame(Cpu& c);
+    // The guest's stage identity handed to the scene (a new stage's build is queued).
+    void far_world_sync_stage(Cpu& c);
     void far_world_read_guest(Cpu& c);
     void far_world_draw_layer(Cpu& c, int layer);
     // FW-T1 (far_world/patterns.h): the guest's ADB list, once per pass; the texture an ADB's entry shows now (0: the
     // material's own), with its alpha.
     void far_world_read_patterns(Cpu& c);
     std::uint32_t far_world_pattern_texture(Cpu& c, int adb, bool* has_alpha);
-    std::unique_ptr<::far_world::WorldCache> world_cache_;
+    std::unique_ptr<::far_world::StageScene> scene_;
+    std::unique_ptr<::far_world::VisibilityService> vis_;
     struct FarWorldFrame {
         // The guest's land state, read once per pass over the layers (values only).
         std::bitset<168> current_mask, either_mask, guest_drawn;
@@ -1061,14 +1065,10 @@ private:
         float mask_point[3] = {0.0f, 0.0f, 0.0f};
         bool has_mask_point = false;
         bool point_tap = false;     // the owner's hook has reported this stage
-        std::bitset<168> eye_regions;  // the current mask without its backdrop-only blocks (region rule V1)
-        std::bitset<168> colocated;    // blocks co-located with an eye region: not drawn this pass (V5)
-        // V8b (far_world/spaces.h): the space bits the eye's point withholds this pass (0: nothing).
-        std::uint32_t space_withhold = 0;
-        std::bitset<168> passage;  // V8c: passage blocks of the stage (drawn only while in the current mask)
-        std::uint64_t space_hidden = 0;  // block layers withheld as another space (V8b)
+        // (The eye regions, co-located blocks, space bits and passage blocks of a pass are the Visibility Service's.)
+        std::uint64_t space_hidden = 0;  // block layers withheld as another space (V8b / V8c)
         bool masks_read = false;
-        bool region_gate_ready = false;  // the masks below were read at least once on this stage (point_land_shown)
+        std::uint64_t lost_layers = 0;  // whole run: layers of a pass never drawn for want of a synchronised camera
         int last_layer = 99;     // the last layer drawn this pass (a lower one starts a new pass: frame or viewport)
         u32 pending = 0;         // layers waiting for a synchronised camera
         u32 done = 0;            // layers drawn this pass

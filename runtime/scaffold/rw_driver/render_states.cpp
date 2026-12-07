@@ -5,7 +5,7 @@
 
 #include "gekko/cpu.h"
 #include "gekko/game_memory_end.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 #include "rw_driver.h"
 #include "gekko/native_fog.h"
 
@@ -394,13 +394,13 @@ void RwDriver::e5_observe(Cpu& c, u32 task, u32 data, const std::uint8_t* active
         e5_.reset();  // a new TFogSet: a new stage (or the same one built again)
         e5_task_ = task;
     }
-    if (far_world_ && world_cache_ && !e5_.has_void_zones()) {
+    if (far_world_ && scene_ && !e5_.has_void_zones()) {
         // V10a (far_world/void_zones.h): the stage's void flags from the world cache's classifier, before this run's
         // step (the first ready frame starts w at its target). The cache's stage must be this TFogSet's.
         char name[16];
         std::snprintf(name, sizeof(name), "stg%04u", c.mem_read32(layout::kSystemObject + kStageId) % 10000u);
         std::array<std::uint8_t, ::far_world::kFogEntries> flags{};
-        if (world_cache_->void_zones(name, &flags)) {
+        if (scene_->void_zones(name, &flags)) {
             e5_.set_void_zones(flags.data());
             unsigned voids = 0;
             for (const std::uint8_t f : flags)
