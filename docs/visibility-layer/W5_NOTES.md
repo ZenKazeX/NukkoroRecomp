@@ -71,3 +71,18 @@ All heavy runs: job `distance-streaming-re\r15-redesign\jobs\W5-accept.ps1` (sum
   DX12-only run. Not yet known whether D3D11 causes it: 23e8d6e reports the removal reason; job `W5-rerun.ps1` repeats it.
 - CPU A/B Westopolis x5 Far World ON, DX12 vs DX11: game thread +0.06 % (inside the spread; headless renders only
   capture / history frames, so this is no render-thread figure).
+
+## 6. DX11 issues found after W5-accept (2026-12-07)
+
+- **GPU hang (DEVICE_HUNG, 4 of 4 DX11 rec-west1 1080p runs, frames 1200-1800)** - root cause in the D3D11 constant ring
+  (fb3055d): `reserve()` only flagged the rename, the generation moved at the next write; a mesh draw with a cached light
+  set kept its binding, its own draw block then renamed the buffer (WRITE_DISCARD) and the draw read its light counts
+  from undefined memory: an unbounded light loop. Fixed by moving the generation in `reserve()`. VERIFIED by W5-fix:
+  20 / 20 shots, 0 GPU timeouts, state / audio / checks = DX12.
+- **Pixel differences DX11 vs DX12** - not API state: samplers, mips, rasterizer, MSAA quality and the 4x sample pattern
+  are equal (the pattern measured, `tools/render_op_parity`). Bisection (W5-fix, gate tape, 10 shots): whole 72,212
+  differing pixels; without static meshes 3,250; without particles max step 17 (from 75). The probe (same GPU,
+  1,048,576 inputs per op, DXBC via D3D11 vs DXIL via D3D12): division, sqrt, sin, cos, dot2/3/4, precise mul/add chains,
+  mul(float4x4, v) bit-equal; length() 984,248 / 1,048,576 equal (DXC writes it out, FXC emits dp3); CSSkin's
+  mul(float3x4, v) FXC dp4 vs DXC fmul/FMad. 5604470 writes both out in DXC's order on D3D11 (SLENGTH, SKIN_MUL); the
+  D3D12 DXIL stays byte-identical (31 / 31). Result pending (job W5-parity).
