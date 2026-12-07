@@ -113,7 +113,7 @@ float3 diffuse(float3 position, float3 normal)
     for (uint j = 0; j < light_counts.y; ++j)
     {
         precise const float3 to_light = point_position[j].xyz - position;
-        precise const float distance = length(to_light);
+        precise const float distance = SLENGTH(to_light);
         const float radius = max(point_position[j].w, 1e-6);
         // The console's medium distance attenuation: brightness 1/2 at half the radius.
         precise const float attenuation =
@@ -134,7 +134,7 @@ MeshPixel VSMesh(MeshVertex v)
                                                  dot(world_row[2], float4(v.position, 1.0)));
     precise float3 world_normal = float3(dot(world_row[0].xyz, v.normal), dot(world_row[1].xyz, v.normal),
                                          dot(world_row[2].xyz, v.normal));
-    precise const float normal_length = length(world_normal);
+    precise const float normal_length = SLENGTH(world_normal);
     world_normal = normal_length > 0 ? world_normal / normal_length : float3(0, 0, 0);
 
     const bool prelit = (flags & kPrelit) != 0;
@@ -166,7 +166,7 @@ MeshPixel VSMesh(MeshVertex v)
     o.uv1 = uv_set != 0 ? uv1 : uv0;
     precise float3 view_normal = float3(dot(view_row[0].xyz, v.normal), dot(view_row[1].xyz, v.normal),
                                         dot(view_row[2].xyz, v.normal));
-    precise const float view_length = length(view_normal);
+    precise const float view_length = SLENGTH(view_normal);
     view_normal = view_length > 0 ? view_normal / view_length : float3(0, 0, 0);
     precise const float2 env = float2(0.5 + 0.5 * view_normal.x, 0.5 - 0.5 * view_normal.y);
     o.env = env;

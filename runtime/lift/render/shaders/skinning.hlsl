@@ -69,6 +69,32 @@ float morph_weight(uint t)
 #endif
 }
 
+// A bone matrix times a position (w = 1) / a normal. Direct3D 12: mul(), which DXC writes out per row as separately rounded
+// multiplies and adds, ((x m.x + y m.y) + z m.z) + m.w. FXC would emit dp4 / dp3 instead, which the driver rounds
+// differently (binding.hlsli SLENGTH, docs/visibility-layer/W5_NOTES.md 6); so on Direct3D 11 the rows are written out
+// in DXC's order (precise: neither fused nor reordered) and the skinned vertices are the same bits on both APIs.
+#if defined(SHADOW_D3D11)
+float3 skin_mul(float3x4 m, float3 p)
+{
+    precise float3 r;
+    [unroll] for (uint row = 0; row < 3; ++row)
+        r[row] = ((p.x * m[row].x + p.y * m[row].y) + p.z * m[row].z) + m[row].w;
+    return r;
+}
+float3 skin_mul3(float3x4 m, float3 n)
+{
+    precise float3 r;
+    [unroll] for (uint row = 0; row < 3; ++row)
+        r[row] = (n.x * m[row].x + n.y * m[row].y) + n.z * m[row].z;
+    return r;
+}
+#define SKIN_MUL(m, p) skin_mul(m, p)
+#define SKIN_MUL3(m, n) skin_mul3(m, n)
+#else
+#define SKIN_MUL(m, p) mul(m, float4(p, 1.0))
+#define SKIN_MUL3(m, n) mul((float3x3)m, n)
+#endif
+
 [numthreads(64, 1, 1)]
 void CSSkin(uint3 id : SV_DispatchThreadID)
 {
@@ -112,8 +138,8 @@ void CSSkin(uint3 id : SV_DispatchThreadID)
             if (w != 0)
             {
                 const float3x4 m = bones[(v.indices >> (8 * i)) & 0xFF];
-                position += w * mul(m, float4(base_position, 1.0));
-                normal += w * mul((float3x3)m, base_normal);
+                position += w * SKIN_MUL(m, base_position);
+                normal += w * SKIN_MUL3(m, base_normal);
             }
         }
     }
