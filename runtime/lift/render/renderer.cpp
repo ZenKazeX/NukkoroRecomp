@@ -17,6 +17,15 @@ void set_fold_under_override(int forced) {
     fold_under_forced().store(forced, std::memory_order_relaxed);
 }
 
+std::atomic<int>& resolve_low_byte_forced() noexcept {
+    static std::atomic<int> forced{-1};
+    return forced;
+}
+
+void set_resolve_low_byte_override(int forced) {
+    resolve_low_byte_forced().store(forced, std::memory_order_relaxed);
+}
+
 // Exactly one backend exists at any time: the D3D12 one from construction (calls made before create - settings
 // applied early, statistics read - land somewhere real), replaced by the API create() is asked for.
 #define SHADOW_BACKEND(call) (d3d11_ != nullptr ? d3d11_->call : d3d12_->call)

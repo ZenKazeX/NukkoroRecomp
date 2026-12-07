@@ -114,5 +114,8 @@ private:
 // Diagnostics (SHADOW_R2_FOLD_CHECK, lifted_render.cpp): 0 / 1 force the fold of a view under its overlay off / on for
 // the renders that follow; -1 follows SHADOW_R2_FOLD_UNDER again. Both backends follow it.
 void set_fold_under_override(int forced);
+// Diagnostics (shadow_d3d_replay --attr; non-shipping builds): 0..5 set what SHADOW_R2_RESOLVE_LOW_BYTE would for the
+// renders that follow (0 the picture, 1 the 16-bit mean's low byte, 2..5 sample 0..3's); -1 follows the variable again.
+void set_resolve_low_byte_override(int forced);
 
 }  // namespace shadow::render

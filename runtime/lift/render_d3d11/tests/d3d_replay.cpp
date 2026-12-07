@@ -18,9 +18,15 @@
 //       whole capture as recorded, "sN" draw N alone, "pN" the draws [0, N). With SHADOW_R2_RESOLVE_LOW_BYTE=1..5 set
 //       (non-shipping builds) the pictures hold the low byte of each 16-bit value: 1 the resolved mean, 2..5 sample
 //       0..3 - so five runs give every sample of a pixel on both APIs.
+//     --attr i,j,...: the stored samples of capture i (low bytes of the four 16-bit samples, read in this one process
+//       through set_resolve_low_byte_override) on both APIs: how many pixels hold a differing sample, and of those how
+//       many are flat (four equal samples) on one API only; then by growing prefix which draw first makes each of
+//       those pixels differ, listed by draw with its recipe, and the worst draws again alone. Also writes
+//       <out>/c<i>-s<n>-<api>.rgba (n = 0..3). --attr-brief: the counts and the dumps only (no prefixes).
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -204,10 +210,10 @@ int main(int argc, char** argv) {
     }
     const std::string stream = argv[1];
     std::string out_dir = ".";
-    std::set<int> isolate;
+    std::set<int> isolate, attribute;
     std::vector<std::pair<int, std::string>> dumps;  // capture, "all" | "sN" | "pN"
     std::vector<std::pair<int, int>> timings;         // capture, renders
-    bool png = false, variants = false, prefix = false, repeat = false;
+    bool png = false, variants = false, prefix = false, repeat = false, attr_brief = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc)
@@ -222,6 +228,8 @@ int main(int argc, char** argv) {
             prefix = true;
         else if (std::strcmp(argv[i], "--repeat") == 0)
             repeat = true;
+        else if (std::strcmp(argv[i], "--attr-brief") == 0)
+            attr_brief = true;
         else if (std::strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
@@ -238,6 +246,12 @@ int main(int argc, char** argv) {
                 if (colon != std::string::npos)
                     dumps.emplace_back(std::atoi(item.substr(0, colon).c_str()), item.substr(colon + 1));
             }
+        }
+        else if (std::strcmp(argv[i], "--attr") == 0 && i + 1 < argc) {
+            std::stringstream list(argv[++i]);
+            std::string item;
+            while (std::getline(list, item, ','))
+                attribute.insert(std::atoi(item.c_str()));
         }
         else if (std::strcmp(argv[i], "--isolate") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
@@ -416,6 +430,192 @@ int main(int argc, char** argv) {
             std::printf("  repeat: d3d12 against itself %zu, d3d11 against itself %zu, d3d12 vs d3d11 %zu and %zu\n",
                         compare(again[0][0], again[0][1], nullptr).any, compare(again[1][0], again[1][1], nullptr).any,
                         compare(again[0][0], again[1][0], nullptr).any, compare(again[0][1], again[1][1], nullptr).any);
+        }
+        for (bool once = attribute.count(captures) != 0; once; once = false) {
+            // The four stored samples (low bytes) of a packet on one API.
+            using Quad = std::array<std::vector<std::uint8_t>, 4>;
+            const auto render4 = [&](int b, const render::FramePacket& p, Quad* out) {
+                bool ok = true;
+                for (int n = 0; n < 4 && ok; ++n) {
+                    render::set_resolve_low_byte_override(2 + n);
+                    ok = backends[b].renderer.render_to_image(p, r.width, r.height, &(*out)[n], &error, false);
+                }
+                render::set_resolve_low_byte_override(-1);
+                if (!ok)
+                    std::fprintf(stderr, "%s attr: %s\n", backends[b].name, error.c_str());
+                return ok;
+            };
+            const auto flat = [](const Quad& s, std::size_t q) {
+                for (int n = 1; n < 4; ++n)
+                    if (s[n][q] != s[0][q] || s[n][q + 1] != s[0][q + 1] || s[n][q + 2] != s[0][q + 2])
+                        return false;
+                return true;
+            };
+            const auto differs = [](const Quad& a, const Quad& b, std::size_t q) {
+                for (int n = 0; n < 4; ++n)
+                    if (a[n][q] != b[n][q] || a[n][q + 1] != b[n][q + 1] || a[n][q + 2] != b[n][q + 2])
+                        return true;
+                return false;
+            };
+            struct Classes {
+                std::size_t differing = 0, flat12 = 0, flat11 = 0, both_flat = 0, neither = 0;
+            };
+            const auto classify = [&](const Quad& a, const Quad& b) {
+                Classes c;
+                for (std::size_t q = 0; q + 3 < a[0].size(); q += 4) {
+                    if (!differs(a, b, q))
+                        continue;
+                    ++c.differing;
+                    const bool fa = flat(a, q), fb = flat(b, q);
+                    ++(fa && fb ? c.both_flat : fa ? c.flat12 : fb ? c.flat11 : c.neither);
+                }
+                return c;
+            };
+            const auto clip_prefix = [](render::FramePacket p, std::uint32_t k) {
+                for (render::PassRecord& pass : p.passes)
+                    pass.draw_count = pass.first_draw >= k ? 0u : std::min(pass.draw_count, k - pass.first_draw);
+                return p;
+            };
+            const auto only = [](render::FramePacket p, std::uint32_t k) {
+                for (render::PassRecord& pass : p.passes) {
+                    if (k >= pass.first_draw && k < pass.first_draw + pass.draw_count) {
+                        pass.first_draw = k;
+                        pass.draw_count = 1;
+                    } else {
+                        pass.draw_count = 0;
+                    }
+                }
+                return p;
+            };
+            const auto kind_of = [&](std::uint32_t index) {
+                for (const render::PassRecord& pass : r.packet.passes)
+                    if (index >= pass.first_draw && index < pass.first_draw + pass.draw_count)
+                        return pass.kind;
+                return render::PassKind::Scene;
+            };
+            const auto print_pixels = [&](const Quad& a, const Quad& b, int limit, const char* indent,
+                                          const std::vector<std::uint32_t>* onset, std::uint32_t want) {
+                for (std::size_t q = 0; q + 3 < a[0].size() && limit > 0; q += 4) {
+                    if (!differs(a, b, q) || (onset != nullptr && (*onset)[q / 4] != want))
+                        continue;
+                    --limit;
+                    std::printf("%s(%zu, %zu):", indent, (q / 4) % r.width, (q / 4) / r.width);
+                    for (int api = 0; api < 2; ++api) {
+                        const Quad& s = api == 0 ? a : b;
+                        std::printf(" %s", api == 0 ? "d3d12" : "| d3d11");
+                        for (int n = 0; n < 4; ++n)
+                            std::printf(" %d,%d,%d", s[n][q], s[n][q + 1], s[n][q + 2]);
+                    }
+                    std::printf("\n");
+                }
+            };
+            Quad full[2];
+            if (!render4(0, packets[0], &full[0]) || !render4(1, packets[1], &full[1]))
+                return 3;
+            for (int b = 0; b < 2; ++b)
+                for (int n = 0; n < 4; ++n) {
+                    const std::string path = out_dir + "/c" + std::to_string(captures) + "-s" + std::to_string(n) + "-" +
+                                             backends[b].name + ".rgba";
+                    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                        std::fwrite(full[b][n].data(), 1, full[b][n].size(), f);
+                        std::fclose(f);
+                    }
+                }
+            const Classes whole = classify(full[0], full[1]);
+            std::printf("  attr capture %d: pixels with a differing sample %zu: flat on d3d12 only %zu, flat on d3d11 only %zu, "
+                        "flat on both %zu, on neither %zu\n",
+                        captures, whole.differing, whole.flat12, whole.flat11, whole.both_flat, whole.neither);
+            {
+                Quad again[2];
+                if (!render4(0, packets[0], &again[0]) || !render4(1, packets[1], &again[1]))
+                    return 3;
+                const Classes c12 = classify(full[0], again[0]), c11 = classify(full[1], again[1]);
+                std::printf("  attr capture %d rendered again: d3d12 against itself %zu, d3d11 against itself %zu\n", captures,
+                            c12.differing, c11.differing);
+            }
+            if (attr_brief)
+                break;
+            // By growing prefix: the prefix at which each pixel starts to differ (and stays so to the end).
+            const std::uint32_t count = static_cast<std::uint32_t>(r.packet.draws.size());
+            std::vector<std::uint32_t> onset(full[0][0].size() / 4, 0u);  // 0: equal so far; k: differs since prefix k
+            Quad last[2];
+            for (std::uint32_t k = 0; k <= count; ++k) {
+                if (!render4(0, clip_prefix(packets[0], k), &last[0]) || !render4(1, clip_prefix(packets[1], k), &last[1]))
+                    return 3;
+                for (std::size_t q = 0; q + 3 < last[0][0].size(); q += 4) {
+                    if (!differs(last[0], last[1], q))
+                        onset[q / 4] = 0u;
+                    else if (onset[q / 4] == 0u)
+                        onset[q / 4] = k + 1u;  // prefix k (k draws) is the first to differ
+                }
+            }
+            const Classes end = classify(last[0], last[1]);
+            std::printf("  attr capture %d, all %u draws as a prefix: differing %zu: flat on d3d12 only %zu, on d3d11 only %zu, "
+                        "both %zu, neither %zu\n",
+                        captures, count, end.differing, end.flat12, end.flat11, end.both_flat, end.neither);
+            struct Tally {
+                std::size_t flat12 = 0, flat11 = 0, both = 0, neither = 0;
+                std::size_t all() const { return flat12 + flat11 + both + neither; }
+            };
+            std::map<std::uint32_t, Tally> by_prefix;
+            for (std::size_t q = 0; q + 3 < last[0][0].size(); q += 4) {
+                if (onset[q / 4] == 0u)
+                    continue;
+                Tally& t = by_prefix[onset[q / 4] - 1u];
+                const bool fa = flat(last[0], q), fb = flat(last[1], q);
+                ++(fa && fb ? t.both : fa ? t.flat12 : fb ? t.flat11 : t.neither);
+            }
+            std::vector<std::pair<std::uint32_t, Tally>> rows(by_prefix.begin(), by_prefix.end());
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.all() > b.second.all(); });
+            std::map<std::string, Tally> by_sig;
+            for (const auto& [k, t] : rows) {
+                const std::string sig = k == 0u ? std::string("(no draw)") : signature(r.packet, k - 1u, kind_of(k - 1u));
+                Tally& s = by_sig[sig];
+                s.flat12 += t.flat12;
+                s.flat11 += t.flat11;
+                s.both += t.both;
+                s.neither += t.neither;
+            }
+            std::printf("  attr capture %d: %zu draws start differences; by recipe (pixels: flat d3d12 only, flat d3d11 only, "
+                        "both, neither):\n", captures, rows.size());
+            for (const auto& [sig, t] : by_sig)
+                std::printf("    %6zu %6zu %6zu %6zu  %s\n", t.flat12, t.flat11, t.both, t.neither, sig.c_str());
+            int listed = 0;
+            for (const auto& [k, t] : rows) {
+                if (++listed > 40)
+                    break;
+                if (k == 0u) {
+                    std::printf("  attr no draw: %zu pixels\n", t.all());
+                    continue;
+                }
+                const std::uint32_t di = k - 1u;
+                const render::DrawRecord& draw = r.packet.draws[di];
+                std::printf("  attr draw %u: flat d3d12 only %zu, flat d3d11 only %zu, both %zu, neither %zu | %s\n", di,
+                            t.flat12, t.flat11, t.both, t.neither, signature(r.packet, di, kind_of(di)).c_str());
+                if (draw.particles != render::kNoParticles && draw.particles < r.packet.particle_batches.size())
+                    std::printf("      particles: %u\n", r.packet.particle_batches[draw.particles].count);
+                else if (draw.immediate != render::kNoImmediate && draw.immediate < r.packet.immediates.size()) {
+                    const render::ImmediateDraw& im = r.packet.immediates[draw.immediate];
+                    std::printf("      immediate: topology %d space %d source %d vertices %u indices %u texture %u\n",
+                                static_cast<int>(im.topology), static_cast<int>(im.space), static_cast<int>(im.source),
+                                im.vertex_count, im.index_count, im.texture.value);
+                } else
+                    describe(draw, "      ");
+                print_pixels(last[0], last[1], 4, "      ", &onset, k + 1u);
+                if (listed > 12)
+                    continue;
+                // The same draw alone, and the prefix that ends with it rendered again.
+                Quad solo[2], upto[2];
+                if (!render4(0, only(packets[0], di), &solo[0]) || !render4(1, only(packets[1], di), &solo[1]) ||
+                    !render4(0, clip_prefix(packets[0], k), &upto[0]) || !render4(1, clip_prefix(packets[1], k), &upto[1]))
+                    return 3;
+                const Classes s = classify(solo[0], solo[1]), p = classify(upto[0], upto[1]);
+                std::printf("      alone: differing %zu (flat d3d12 only %zu, d3d11 only %zu, both %zu, neither %zu); "
+                            "prefix %u: differing %zu (flat d3d12 only %zu, d3d11 only %zu, both %zu, neither %zu)\n",
+                            s.differing, s.flat12, s.flat11, s.both_flat, s.neither, k, p.differing, p.flat12, p.flat11,
+                            p.both_flat, p.neither);
+                print_pixels(solo[0], solo[1], 3, "      alone ", nullptr, 0u);
+            }
         }
         if (!isolate.count(captures))
             continue;

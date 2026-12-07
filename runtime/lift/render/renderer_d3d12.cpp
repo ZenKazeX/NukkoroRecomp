@@ -433,7 +433,8 @@ std::uint32_t resolve_low_byte() {
         const char* v = std::getenv("SHADOW_R2_RESOLVE_LOW_BYTE");
         return v != nullptr && v[0] >= '1' && v[0] <= '5' ? static_cast<std::uint32_t>(v[0] - '0') : 0u;
     }();
-    return on;
+    const int forced = resolve_low_byte_forced().load(std::memory_order_relaxed);
+    return forced < 0 ? on : static_cast<std::uint32_t>(forced);
 #endif
 }
 std::uint32_t handle_value(std::uint32_t slot, std::uint8_t generation) {

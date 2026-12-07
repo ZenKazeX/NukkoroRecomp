@@ -69,6 +69,9 @@ const char* skip_reason_name(SkipReason reason) noexcept;
 
 // set_fold_under_override's value (render/renderer.h), read by both backends: -1 follows SHADOW_R2_FOLD_UNDER.
 std::atomic<int>& fold_under_forced() noexcept;
+// set_resolve_low_byte_override's value (render/renderer.h), read by both backends in non-shipping builds: -1 follows
+// SHADOW_R2_RESOLVE_LOW_BYTE.
+std::atomic<int>& resolve_low_byte_forced() noexcept;
 
 struct RendererStats {
     std::uint64_t frames = 0;
