@@ -89,7 +89,7 @@ void CSOp(uint3 id : SV_DispatchThreadID)
         r = saturate(a * b);                       // mul_sat
     else if (op == 21u)
         r = saturate((a - b) / max(abs(a) + abs(b) - b, 1e-6));  // div_sat (fog factor shape)
-    else if (op >= 22u && op <= 27u)
+    else if (op >= 22u && op <= 31u)
     {
         // Multiply-add forms (dx11-parity): DXC writes mul(matrix, vector) of a column-major matrix as a chain of
         // FMad operations; FXC writes the same source as separate mul and add instructions. Third and further
@@ -121,7 +121,7 @@ void CSOp(uint3 id : SV_DispatchThreadID)
             r = ((a * m0 + b * m1) + c * m2) + m3;  // FXC's mul(column-major matrix, vector)
 #endif
         }
-        else
+        else if (op == 27u)
         {
 #if defined(SHADOW_DXIL)
             r = mad(m3, 1.0, mad(m2, c, mad(m1, b, a * m0)));
@@ -129,6 +129,14 @@ void CSOp(uint3 id : SV_DispatchThreadID)
             r = dot(float4(a, b, c, 1.0), float4(m0, m1, m2, m3));  // dp4 against the FMad chain
 #endif
         }
+        else if (op == 28u)
+            r = dot(float3(m0, m1, m2), float3(a, b, 1.0));        // the UV rows: a dot with a literal 1 (mesh.hlsl)
+        else if (op == 29u)
+            r = dot(float4(m0, m1, m2, m3), float4(a, b, c, 1.0)); // the world rows: dot of 4 with a literal 1
+        else if (op == 30u)
+            r = mad(m1, b, a * m0) + m2;                           // a candidate order for op 28
+        else
+            r = mad(m0, a, mad(m1, b, m2));                        // another
     }
     g_out.Store(i * 4u, asuint(r));
 }

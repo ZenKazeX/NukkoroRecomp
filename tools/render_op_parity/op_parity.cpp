@@ -53,11 +53,12 @@ struct Rng {
     }
 };
 
-constexpr std::uint32_t kOps = 28;
+constexpr std::uint32_t kOps = 32;
 const char* kNames[kOps] = {"a / b", "sqrt(|a|)", "sin(a)", "cos(a)", "length(a, b, a/2)", "fog factor", "a * b + b",
                             "dot 4 (precise)", "dot 3 (precise)", "dot 2 (precise)", "length (native)", "SLENGTH", "mul(float4x4, v)", "dot 4 native", "dot 3 native", "dot 2 native", "a.b written out, not precise", "byte / 255", "a / 255", "lerp", "saturate(a * b)", "saturate(div)",
                             "mad(a, b, c) both", "FMad (12) vs mul, add (11)", "a * b + c written out", "mad chain of 4 both",
-                            "FMad chain (12) vs mul, add chain (11)", "FMad chain (12) vs dp4 (11)"};
+                            "FMad chain (12) vs mul, add chain (11)", "FMad chain (12) vs dp4 (11)",
+                            "dot3(m, (a, b, 1))", "dot4(m, (a, b, c, 1))", "mad(m1, b, a m0) + m2", "mad(m0, a, mad(m1, b, m2))"};
 
 std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
     Rng r;
@@ -74,7 +75,7 @@ std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
         case 17: a = from_bits(r.next()); b = 0; break;
         case 18: case 20: case 21: a = r.uniform(-2.0f, 2.0f); b = r.uniform(-2.0f, 2.0f); break;
         case 19: a = r.uniform(0.0f, 1.0f); b = r.uniform(0.0f, 1.0f); break;
-        case 22: case 23: case 24: case 25: case 26: case 27: a = r.uniform(-4.0f, 4.0f); b = r.uniform(-4.0f, 4.0f); break;
+        case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31: a = r.uniform(-4.0f, 4.0f); b = r.uniform(-4.0f, 4.0f); break;
         default: a = r.wide(); b = r.wide(); break;
         }
         v[2 * i] = a;

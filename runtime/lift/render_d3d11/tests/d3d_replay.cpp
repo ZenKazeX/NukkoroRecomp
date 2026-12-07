@@ -7,6 +7,11 @@
 //
 //   shadow_d3d_replay <stream> --out <dir> [--samples N] [--isolate i,j,...] [--png]
 //     --isolate: 1-based capture numbers to take apart draw by draw.  --png: write both captures and a diff picture.
+//     --variants: each differing isolated draw again with one feature taken out at a time.
+//     --prefix: the isolated captures also by growing prefix: draws [0, k) for every k, both APIs; each k where the
+//       count of differing pixels changes is listed with the draw added, the differing pixels and whether each API
+//       repeats its own picture (the differences that only appear when draws interact).
+//     --repeat: every capture's packet twice more on each API (histories not committed): does an API repeat itself?
 
 #include <algorithm>
 #include <cstdio>
@@ -121,6 +126,67 @@ std::string signature(const render::FramePacket& p, std::uint32_t d, render::Pas
     return s.str();
 }
 
+// Up to `limit` differing pixels: place and both colours.
+void list_pixels(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, std::uint32_t width,
+                 int limit, const char* indent) {
+    for (std::size_t q = 0; q + 3 < a.size() && q + 3 < b.size() && limit > 0; q += 4) {
+        if (a[q] == b[q] && a[q + 1] == b[q + 1] && a[q + 2] == b[q + 2])
+            continue;
+        --limit;
+        std::printf("%s(%zu, %zu): d3d12 %d,%d,%d d3d11 %d,%d,%d\n", indent, (q / 4) % width, (q / 4) / width, a[q],
+                    a[q + 1], a[q + 2], b[q], b[q + 1], b[q + 2]);
+    }
+}
+
+// A draw's own numbers (after the signature): what else could tell two draws of one signature apart.
+void describe(const render::DrawRecord& r, const char* indent) {
+    const render::Material& m = r.material;
+    std::printf("%smesh %u submesh %u texture %u layer %d lights %u bones %u colour %.9g %.9g %.9g %.9g ka %.9g\n", indent,
+                r.mesh.value, r.submesh, m.texture.value, static_cast<int>(r.layer), r.lights, r.bones.count,
+                m.colour.x, m.colour.y, m.colour.z, m.colour.w, m.ka);
+    std::printf("%suv rows %.9g %.9g %.9g | %.9g %.9g %.9g\n", indent, m.uv_transform[0][0], m.uv_transform[0][1],
+                m.uv_transform[0][2], m.uv_transform[1][0], m.uv_transform[1][1], m.uv_transform[1][2]);
+    for (int row = 0; row < 3; ++row)
+        std::printf("%sworld %.9g %.9g %.9g %.9g\n", indent, r.world.m[row][0], r.world.m[row][1], r.world.m[row][2],
+                    r.world.m[row][3]);
+}
+
+// One feature of a draw taken out (--variants; --prefix applies them to the draw a prefix step adds).
+using Edit = void (*)(render::FramePacket&, render::DrawRecord&);
+const std::pair<const char*, Edit> kEdits[] = {
+    {"no fog", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.fog = false; }},
+    {"no texture", [](render::FramePacket& p, render::DrawRecord& d) {
+         d.material.texture.value = 0;
+         if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+             p.particle_batches[d.particles].texture.value = 0;
+     }},
+    {"no modulate", [](render::FramePacket&, render::DrawRecord& d) { d.material.modulate = false; }},
+    {"no vertex colours", [](render::FramePacket&, render::DrawRecord& d) { d.material.vertex_colours = false; }},
+    {"no blend", [](render::FramePacket&, render::DrawRecord& d) {
+         d.recipe.src = render::Blend::One;
+         d.recipe.dst = render::Blend::Zero;
+     }},
+    {"no depth", [](render::FramePacket&, render::DrawRecord& d) {
+         d.recipe.depth_test = false;
+         d.recipe.depth_write = false;
+     }},
+    {"no cutoff", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.alpha_cutoff = 0.0f; }},
+    {"point filter", [](render::FramePacket& p, render::DrawRecord& d) {
+         d.material.sampler.filter = render::Filter::Point;
+         if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+             p.particle_batches[d.particles].sampler.filter = render::Filter::Point;
+     }},
+    {"linear filter", [](render::FramePacket& p, render::DrawRecord& d) {
+         d.material.sampler.filter = render::Filter::Linear;
+         if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
+             p.particle_batches[d.particles].sampler.filter = render::Filter::Linear;
+     }},
+    {"identity uv", [](render::FramePacket&, render::DrawRecord& d) {
+         const float identity[2][3] = {{1, 0, 0}, {0, 1, 0}};
+         std::memcpy(d.material.uv_transform, identity, sizeof identity);
+     }},
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -131,7 +197,7 @@ int main(int argc, char** argv) {
     const std::string stream = argv[1];
     std::string out_dir = ".";
     std::set<int> isolate;
-    bool png = false, variants = false;
+    bool png = false, variants = false, prefix = false, repeat = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc)
@@ -142,6 +208,10 @@ int main(int argc, char** argv) {
             png = true;
         else if (std::strcmp(argv[i], "--variants") == 0)
             variants = true;
+        else if (std::strcmp(argv[i], "--prefix") == 0)
+            prefix = true;
+        else if (std::strcmp(argv[i], "--repeat") == 0)
+            repeat = true;
         else if (std::strcmp(argv[i], "--isolate") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
@@ -246,6 +316,21 @@ int main(int argc, char** argv) {
             const std::string path = out_dir + "/diff-" + std::to_string(captures) + ".png";
             stbi_write_png(path.c_str(), (int)r.width, (int)r.height, 4, picture.data(), (int)r.width * 4);
         }
+        if (d.any != 0)
+            list_pixels(rgba[0], rgba[1], r.width, 16, "  at ");
+        if (repeat) {
+            // The same packet twice more on each API, histories not committed: second against third render.
+            std::vector<std::uint8_t> again[2][2];
+            for (int n = 0; n < 2; ++n)
+                for (int b = 0; b < 2; ++b)
+                    if (!backends[b].renderer.render_to_image(packets[b], r.width, r.height, &again[b][n], &error, false)) {
+                        std::fprintf(stderr, "%s repeat: %s\n", backends[b].name, error.c_str());
+                        return 3;
+                    }
+            std::printf("  repeat: d3d12 against itself %zu, d3d11 against itself %zu, d3d12 vs d3d11 %zu and %zu\n",
+                        compare(again[0][0], again[0][1], nullptr).any, compare(again[1][0], again[1][1], nullptr).any,
+                        compare(again[0][0], again[1][0], nullptr).any, compare(again[0][1], again[1][1], nullptr).any);
+        }
         if (!isolate.count(captures))
             continue;
         // Draw by draw: the packet with only draw `k` (its pass keeps it, every other pass is empty).
@@ -318,37 +403,7 @@ int main(int argc, char** argv) {
             ++varied;
             int at = 0;
             solo(k, nullptr, none, &at);
-            using Edit = void (*)(render::FramePacket&, render::DrawRecord&);
-            const std::pair<const char*, Edit> edits[] = {
-                {"no fog", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.fog = false; }},
-                {"no texture", [](render::FramePacket& p, render::DrawRecord& d) {
-                     d.material.texture.value = 0;
-                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
-                         p.particle_batches[d.particles].texture.value = 0;
-                 }},
-                {"no modulate", [](render::FramePacket&, render::DrawRecord& d) { d.material.modulate = false; }},
-                {"no vertex colours", [](render::FramePacket&, render::DrawRecord& d) { d.material.vertex_colours = false; }},
-                {"no blend", [](render::FramePacket&, render::DrawRecord& d) {
-                     d.recipe.src = render::Blend::One;
-                     d.recipe.dst = render::Blend::Zero;
-                 }},
-                {"no depth", [](render::FramePacket&, render::DrawRecord& d) {
-                     d.recipe.depth_test = false;
-                     d.recipe.depth_write = false;
-                 }},
-                {"no cutoff", [](render::FramePacket&, render::DrawRecord& d) { d.recipe.alpha_cutoff = 0.0f; }},
-                {"point filter", [](render::FramePacket& p, render::DrawRecord& d) {
-                     d.material.sampler.filter = render::Filter::Point;
-                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
-                         p.particle_batches[d.particles].sampler.filter = render::Filter::Point;
-                 }},
-                {"linear filter", [](render::FramePacket& p, render::DrawRecord& d) {
-                     d.material.sampler.filter = render::Filter::Linear;
-                     if (d.particles != render::kNoParticles && d.particles < p.particle_batches.size())
-                         p.particle_batches[d.particles].sampler.filter = render::Filter::Linear;
-                 }},
-            };
-            for (const auto& [name, edit] : edits) {
+            for (const auto& [name, edit] : kEdits) {
                 const Diff v = solo(k, nullptr, edit, nullptr);
                 std::printf("      %-18s differing %zu, >1 %zu, largest %d\n", name, v.any, v.over1, v.largest);
             }
@@ -356,6 +411,58 @@ int main(int argc, char** argv) {
         if (failed)
             return 3;
         std::printf("  capture %d: %zu of %zu draws differ alone\n", captures, differing, r.packet.draws.size());
+        if (prefix) {
+            // Draws [0, k) of every pass, both APIs.
+            auto clipped = [&](std::uint32_t k, std::vector<std::uint8_t>* out, Edit edit = nullptr) {
+                for (int b = 0; b < 2; ++b) {
+                    render::FramePacket p = packets[b];
+                    for (render::PassRecord& pass : p.passes)
+                        pass.draw_count = pass.first_draw >= k ? 0u : std::min(pass.draw_count, k - pass.first_draw);
+                    if (edit != nullptr && k > 0)
+                        edit(p, p.draws[k - 1]);
+                    if (!backends[b].renderer.render_to_image(p, r.width, r.height, &out[b], &error, false)) {
+                        std::fprintf(stderr, "%s prefix %u: %s\n", backends[b].name, k, error.c_str());
+                        return false;
+                    }
+                }
+                return true;
+            };
+            std::size_t before = 0;
+            for (std::uint32_t k = 0; k <= r.packet.draws.size(); ++k) {
+                std::vector<std::uint8_t> now[2];
+                if (!clipped(k, now))
+                    return 3;
+                const Diff step = compare(now[0], now[1], nullptr);
+                if (step.any == before)
+                    continue;
+                if (k == 0) {
+                    std::printf("  prefix 0 (no draw): differing %zu, largest %d\n", step.any, step.largest);
+                } else {
+                    render::PassKind kind = render::PassKind::Scene;
+                    for (const render::PassRecord& pass : r.packet.passes)
+                        if (k - 1 >= pass.first_draw && k - 1 < pass.first_draw + pass.draw_count)
+                            kind = pass.kind;
+                    std::printf("  prefix %u (draw %u added): differing %zu (was %zu), largest %d | %s\n", k, k - 1, step.any,
+                                before, step.largest, signature(r.packet, k - 1, kind).c_str());
+                    describe(r.packet.draws[k - 1], "      ");
+                }
+                list_pixels(now[0], now[1], r.width, 8, "      at ");
+                std::vector<std::uint8_t> again[2];
+                if (!clipped(k, again))
+                    return 3;
+                std::printf("      rendered again: d3d12 against itself %zu, d3d11 against itself %zu, d3d12 vs d3d11 %zu\n",
+                            compare(now[0], again[0], nullptr).any, compare(now[1], again[1], nullptr).any,
+                            compare(again[0], again[1], nullptr).any);
+                if (k > 0)
+                    for (const auto& [name, edit] : kEdits) {
+                        std::vector<std::uint8_t> varied_now[2];
+                        if (!clipped(k, varied_now, edit))
+                            return 3;
+                        std::printf("      %-18s differing %zu\n", name, compare(varied_now[0], varied_now[1], nullptr).any);
+                    }
+                before = step.any;
+            }
+        }
     }
     if (!error.empty()) {
         std::fprintf(stderr, "stream: %s\n", error.c_str());
