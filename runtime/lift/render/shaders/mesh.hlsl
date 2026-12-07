@@ -118,7 +118,7 @@ float3 diffuse(float3 position, float3 normal)
         // The console's medium distance attenuation: brightness 1/2 at half the radius.
         precise const float attenuation =
             1.0 / (1.0 + distance / radius + 2.0 * distance * distance / (radius * radius));
-        precise const float3 l = distance > 0 ? to_light / distance : float3(0, 0, 0);
+        precise const float3 l = distance > 0 ? SDIV_LENGTH(to_light, distance) : float3(0, 0, 0);
         sum += point_colour[j].rgb * max(0.0, dot(normal, l)) * attenuation;
     }
     return sum;
@@ -135,7 +135,7 @@ MeshPixel VSMesh(MeshVertex v)
     precise float3 world_normal = float3(dot(world_row[0].xyz, v.normal), dot(world_row[1].xyz, v.normal),
                                          dot(world_row[2].xyz, v.normal));
     precise const float normal_length = SLENGTH(world_normal);
-    world_normal = normal_length > 0 ? world_normal / normal_length : float3(0, 0, 0);
+    world_normal = normal_length > 0 ? SDIV_LENGTH(world_normal, normal_length) : float3(0, 0, 0);
 
     const bool prelit = (flags & kPrelit) != 0;
     const bool modulate = (flags & kModulate) != 0;
@@ -167,7 +167,7 @@ MeshPixel VSMesh(MeshVertex v)
     precise float3 view_normal = float3(dot(view_row[0].xyz, v.normal), dot(view_row[1].xyz, v.normal),
                                         dot(view_row[2].xyz, v.normal));
     precise const float view_length = SLENGTH(view_normal);
-    view_normal = view_length > 0 ? view_normal / view_length : float3(0, 0, 0);
+    view_normal = view_length > 0 ? SDIV_LENGTH(view_normal, view_length) : float3(0, 0, 0);
     precise const float2 env = float2(0.5 + 0.5 * view_normal.x, 0.5 - 0.5 * view_normal.y);
     o.env = env;
     o.depth = position.w;

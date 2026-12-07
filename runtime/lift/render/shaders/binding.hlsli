@@ -63,4 +63,24 @@ float4 shadow_mul_point(float4x4 m, float3 p)
 #else
 #define SMUL_POINT(m, p) mul(m, float4(p, 1.0))
 #endif
+// A float3 divided by its own length (normals, the direction to a point light): PROBLEM_MAP.md 8, measured by
+// tools/render_op_parity vs_parity (the renderer's VSMesh on both APIs, every output of 65,536 vertices per case).
+// The driver evaluates DXIL's v / sqrt(s) as v * rsq(s) (one reciprocal square root, then a multiply), but DXBC's
+// div by a sqrt as v * rcp(sqrt(s)): 24,050 of 65,536 quotients differed in the last bit, and with them every lit
+// colour and every environment coordinate. On Direct3D 11 the quotient is written v * rsqrt(s), which FXC emits as
+// rsq + mul and the driver evaluates exactly as it does the DXIL (0 of 65,536 differ); s is SLENGTH's sum, in its
+// order. On Direct3D 12 it is the division itself, so the DXIL is unchanged.
+//   SDIV_LENGTH(v, length)   v / length, where length is SLENGTH(v)
+#if defined(SHADOW_D3D11)
+float3 shadow_div_length(float3 v)
+{
+    precise const float sum = (v.x * v.x + v.y * v.y) + v.z * v.z;
+    precise const float inverse = rsqrt(sum);
+    precise const float3 r = v * inverse;
+    return r;
+}
+#define SDIV_LENGTH(v, length) shadow_div_length(v)
+#else
+#define SDIV_LENGTH(v, length) ((v) / (length))
+#endif
 #endif
