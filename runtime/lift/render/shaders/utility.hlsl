@@ -8,6 +8,8 @@
 //   root1.y    sampler: index into the sampler table (SamplerDescriptorHeap; PSResolve: the sample count)
 //   root2/3.xy the triangle's three corners in normalised device coordinates (6 floats)
 
+#include "binding.hlsli"
+
 cbuffer Root : register(b0)
 {
     uint4 root0;
@@ -15,6 +17,14 @@ cbuffer Root : register(b0)
     uint4 root2;
     uint4 root3;
 };
+
+#if defined(SHADOW_D3D11)
+Texture2D<float4> g_source : register(t0);          // PSTexture, PSScale: root1.x
+SamplerState g_sampler : register(s0);              // PSTexture: root1.y
+Texture2DMS<float4> g_source_ms : register(t3);     // PSResolve: root1.x
+Texture2DMS<float> g_depth_ms : register(t5);       // PSDepthBits: root1.x
+Texture2D<uint> g_thresholds : register(t6);        // the direct resolve's table: root3.z (never bound on D3D11)
+#endif
 
 struct ScreenVertex
 {
@@ -51,8 +61,8 @@ float4 PSSolid(ScreenVertex i) : SV_Target
 
 float4 PSTexture(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> source = ResourceDescriptorHeap[root1.x];
-    SamplerState filter = SamplerDescriptorHeap[root1.y];
+    Texture2D<float4> source = RESOURCE(g_source, root1.x);
+    SamplerState filter = SAMPLER(g_sampler, root1.y);
     return source.SampleLevel(filter, i.uv, 0.0);
 }
 
@@ -62,7 +72,7 @@ float4 PSTexture(ScreenVertex i) : SV_Target
 // a separable Catmull-Rom bicubic over the 4 x 4 source pixels around the output pixel's centre (clamped at the edges).
 float4 PSScale(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> source = ResourceDescriptorHeap[root1.x];
+    Texture2D<float4> source = RESOURCE(g_source, root1.x);
     const int2 size = int2(root2.xy);
     if (root1.y == 1u) {
         // From the viewport-relative uv, not SV_Position: SV_Position is the back buffer's pixel, and with bars the
@@ -101,7 +111,7 @@ float4 PSScale(ScreenVertex i) : SV_Target
 // compares the stored depth sample bit for bit below the exponent.
 float4 PSDepthBits(ScreenVertex i) : SV_Target
 {
-    Texture2DMS<float> depth = ResourceDescriptorHeap[root1.x];
+    Texture2DMS<float> depth = RESOURCE(g_depth_ms, root1.x);
     const uint bits = asuint(depth.Load(int2(i.position.xy), root1.y));
     return float4(float(bits & 0xFFu) / 255.0, float((bits >> 8) & 0xFFu) / 255.0, float((bits >> 16) & 0xFFu) / 255.0,
                   1.0);
@@ -139,14 +149,14 @@ float direct_byte(Texture2D<uint> thresholds, float m, uint channel)
 
 float4 direct_output(float4 mean)
 {
-    Texture2D<uint> thresholds = ResourceDescriptorHeap[root3.z];
+    Texture2D<uint> thresholds = RESOURCE(g_thresholds, root3.z);
     return float4(direct_byte(thresholds, mean.r, 0u), direct_byte(thresholds, mean.g, 1u),
                   direct_byte(thresholds, mean.b, 2u), direct_byte(thresholds, mean.a, 3u));
 }
 
 float4 PSResolve(ScreenVertex i) : SV_Target
 {
-    Texture2DMS<float4> source = ResourceDescriptorHeap[root1.x];
+    Texture2DMS<float4> source = RESOURCE(g_source_ms, root1.x);
     precise float4 sum = 0;
     for (uint s = 0; s < root1.y; ++s)
         sum += source.Load(int2(i.position.xy), s);

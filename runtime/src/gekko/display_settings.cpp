@@ -33,6 +33,7 @@ enum DisplaySettingsKey : unsigned {
     kKeyMsaa = 1u << 13,
     kKeyAnisotropy = 1u << 14,
     kKeyGameplayAspect = 1u << 15,
+    kKeyGraphicsApi = 1u << 16,
     kKeyFullscreenWidth = 1u << 18,
     kKeyFullscreenHeight = 1u << 19,
 };
@@ -62,6 +63,7 @@ constexpr KeyName kKeyNames[] = {
     {kKeyFrameInterpolation, "frame_interpolation"},
     {kKeyDrawDistance, "draw_distance"},
     {kKeyFpsCounter, "fps_counter"},
+    {kKeyGraphicsApi, "graphics_api"},
 };
 
 std::string lower_trimmed(const std::string& text) {
@@ -123,6 +125,7 @@ std::string key_value(unsigned key, const DisplaySettings& s) {
         case kKeyFrameInterpolation: return s.frame_interpolation ? "true" : "false";
         case kKeyDrawDistance: return format_number(static_cast<double>(s.draw_distance));
         case kKeyFpsCounter: return s.fps_counter ? "true" : "false";
+        case kKeyGraphicsApi: return graphics_api_choice_name(s.graphics_api);
         default: return {};
     }
 }
@@ -146,6 +149,7 @@ unsigned changed_keys(const DisplaySettings& a, const DisplaySettings& b) {
     if (a.frame_interpolation != b.frame_interpolation) keys |= kKeyFrameInterpolation;
     if (a.draw_distance != b.draw_distance) keys |= kKeyDrawDistance;
     if (a.fps_counter != b.fps_counter) keys |= kKeyFpsCounter;
+    if (a.graphics_api != b.graphics_api) keys |= kKeyGraphicsApi;
     return keys;
 }
 
@@ -160,6 +164,7 @@ unsigned groups_for_keys(unsigned keys) {
     if (keys & kKeyFpsCounter) groups |= kDisplayOverlayChange;
     if (keys & (kKeyAspect | kKeyRenderScale | kKeyDrawDistance | kKeyGameplayAspect))
         groups |= kDisplayGameChange;
+    // kKeyGraphicsApi reaches no owner: the renderer takes it at the next start.
     return groups;
 }
 

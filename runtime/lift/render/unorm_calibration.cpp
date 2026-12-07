@@ -1,4 +1,4 @@
-// The direct resolve's calibration (SHADOW_R2_DIRECT_RESOLVE; renderer.cpp, the resolve in Renderer::record).
+// The direct resolve's calibration (SHADOW_R2_DIRECT_RESOLVE; renderer.cpp, the resolve in D3D12Renderer::record).
 //
 // The compose path turns a view's resolved mean m (binary32, per channel) into an output byte through the GPU's own
 // fixed-function conversions: the float -> R16G16B16A16_UNORM render-target store of the view texture, the compose's
@@ -19,7 +19,7 @@
 // Then every representative k / 255 must store as byte k (the value the direct resolve writes). Any failure leaves
 // the direct resolve off (the compose path runs): the table is evidence for this device and driver, not a formula.
 
-#include "render/renderer.h"
+#include "render/renderer_d3d12.h"
 
 #include <algorithm>
 #include <cmath>
@@ -53,7 +53,7 @@ std::uint32_t float_bits(float value) {
 
 }  // namespace
 
-bool Renderer::calibrate_unorm_resolve(DXGI_FORMAT output_format, std::string* why) {
+bool D3D12Renderer::calibrate_unorm_resolve(DXGI_FORMAT output_format, std::string* why) {
     if (output_format != DXGI_FORMAT_R8G8B8A8_UNORM)
         return fail(why, "only an R8G8B8A8_UNORM output is calibrated");
     ID3D12Device8* d = device_.d3d();
@@ -403,7 +403,7 @@ bool Renderer::calibrate_unorm_resolve(DXGI_FORMAT output_format, std::string* w
     return true;
 }
 
-void Renderer::ensure_unorm_calibration(DXGI_FORMAT output_format) {
+void D3D12Renderer::ensure_unorm_calibration(DXGI_FORMAT output_format) {
     if (unorm_calibration_tried_ || output_format == unorm_table_format_)
         return;
     unorm_calibration_tried_ = true;

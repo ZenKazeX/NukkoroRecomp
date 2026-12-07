@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "gekko/camera.h"
+#include "gekko/display_geometry.h"  // GraphicsApiChoice
 #include "gekko/render_geometry.h"
 #include "ui/hud_layout.h"
 
@@ -79,6 +80,9 @@ struct DisplayConfig {
     std::optional<bool> frame_interpolation;
     std::optional<float> draw_distance;
     std::optional<bool> fps_counter;
+    // The graphics API (graphics_api = auto | dx12 | dx11; SHADOW_GRAPHICS_API and --graphics-api win over it). Read at
+    // start only.
+    GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;
 };
 
 struct DisplayLayout {

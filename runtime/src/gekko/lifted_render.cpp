@@ -87,6 +87,7 @@ struct LiftedRender::Impl {
     std::uint32_t render_width = 0, render_height = 0;  // G10: the render size last set (0: the window's)
     std::mutex render_note_mutex;
     std::string render_note;  // apply_render_size: why the render size in use is not the one asked
+    std::string api_fallback;  // create_renderer: why the graphics API in use is not the one asked (empty: it is)
     std::uint32_t output_width = 0, output_height = 0;  // the game-visible output last set (set_output_aspect)
     void apply_render_size();
     std::uint64_t presented = 0;
@@ -404,6 +405,9 @@ render::RendererOptions renderer_options_of(LiftedRenderOptions& chosen_options)
         chosen_options.debug_layer = chosen_options.debug_layer || debug[0] == '1';
     const LiftedRenderOptions& chosen = chosen_options;
     render::RendererOptions renderer_options;
+    // The graphics API tried first (create_renderer has the fallback): Direct3D 11 only when it is asked for.
+    renderer_options.api =
+        chosen.graphics_api == GraphicsApiChoice::D3D11 ? render::GraphicsApi::D3D11 : render::GraphicsApi::D3D12;
     renderer_options.msaa_samples = std::max<std::uint32_t>(chosen.msaa_samples, 1u);
     renderer_options.max_anisotropy = std::clamp<std::uint32_t>(chosen.anisotropy, 1u, 16u);
     renderer_options.device.adapter =
@@ -431,9 +435,37 @@ render::RendererOptions renderer_options_of(LiftedRenderOptions& chosen_options)
     return renderer_options;
 }
 
+// The API asked is compared, not the one the creation ended on: an early Direct3D 11 fallback for `auto` is the
+// renderer start() would make for `auto` too.
 bool same_renderer(const LiftedRenderOptions& a, const LiftedRenderOptions& b) {
     return a.warp == b.warp && a.debug_layer == b.debug_layer && a.msaa_samples == b.msaa_samples &&
-           a.anisotropy == b.anisotropy;
+           a.anisotropy == b.anisotropy && a.graphics_api == b.graphics_api;
+}
+
+// Creates the renderer of `renderer_options` (renderer_options_of) with the graphics API policy: dx11 is Direct3D 11
+// only; auto is Direct3D 12, and Direct3D 11 in the same process when Direct3D 12 cannot start; an explicit dx12 falls
+// back the same way, because a graphics setting this PC cannot run must not stop the game at every start (the player
+// could not reach the setting to change it back). `fallback` gets why the API in use is not the one asked (empty when
+// it is); start() says it, at its own place. False with `error` when no API starts. Any thread (start_early's).
+bool create_renderer(render::Renderer& renderer, render::RendererOptions renderer_options, GraphicsApiChoice asked,
+                     std::string* fallback, std::string* error) {
+    fallback->clear();
+    std::string first_error;
+    if (renderer.create(renderer_options, &first_error)) return true;
+    if (renderer_options.api == render::GraphicsApi::D3D11) {
+        if (error != nullptr) *error = first_error;
+        return false;
+    }
+    renderer_options.api = render::GraphicsApi::D3D11;
+    std::string second_error;
+    if (renderer.create(renderer_options, &second_error)) {
+        *fallback = std::string(asked == GraphicsApiChoice::D3D12 ? "dx12 was asked but " : "") +
+                    "Direct3D 12 could not start (" + first_error + "); Direct3D 11 is used";
+        return true;
+    }
+    if (error != nullptr)
+        *error = "Direct3D 12 could not start (" + first_error + "), nor Direct3D 11 (" + second_error + ")";
+    return false;
 }
 
 }  // namespace
@@ -468,7 +500,10 @@ void LiftedRender::start_early(const LiftedRenderOptions& options) {
     Impl* impl = e.impl.get();
     impl->options = options;
     const render::RendererOptions renderer_options = renderer_options_of(impl->options);
-    e.thread = std::thread([&e, impl, renderer_options] { e.ok = impl->renderer.create(renderer_options, &e.error); });
+    const GraphicsApiChoice asked = impl->options.graphics_api;
+    e.thread = std::thread([&e, impl, renderer_options, asked] {
+        e.ok = create_renderer(impl->renderer, renderer_options, asked, &impl->api_fallback, &e.error);
+    });
 }
 
 void LiftedRender::settle_early() {
@@ -505,15 +540,17 @@ bool LiftedRender::start(const LiftedRenderOptions& options, std::string* error)
             if (error != nullptr) *error = early_error;
             return false;
         }
-    } else if (!impl_->renderer.create(renderer_options, error)) {
+    } else if (!create_renderer(impl_->renderer, renderer_options, chosen.graphics_api, &impl_->api_fallback, error)) {
         return false;
     }
+    if (!impl_->api_fallback.empty()) std::cerr << "WARNING: [lifted-render] " << impl_->api_fallback << "\n";
     // G10's proof hook: SHADOW_R2_CAPTURE_AT_RENDER_SIZE=1 renders captures at the render size and scales them into
     // their own size with the presented path's scale pass (the scaled picture read back; HW_REPORT N.2).
     if (const char* scaled = std::getenv("SHADOW_R2_CAPTURE_AT_RENDER_SIZE"); scaled != nullptr && scaled[0] == '1')
         impl_->renderer.set_capture_at_render_size(true);
-    std::cout << "[lifted-render] adapter: " << impl_->renderer.device().caps().adapter_name << ", "
-              << renderer_options.msaa_samples << "x multisampling\n";
+    std::cout << "[lifted-render] adapter: " << impl_->renderer.adapter_name() << ", "
+              << render::graphics_api_name(impl_->renderer.api()) << ", " << renderer_options.msaa_samples
+              << "x multisampling\n";
     std::cout << "[lifted-render] render size: "
               << (chosen.render_width != 0u || chosen.render_height != 0u
                       ? std::to_string(chosen.render_width) + "x" + std::to_string(chosen.render_height) +
@@ -585,6 +622,12 @@ std::uint32_t LiftedRender::msaa_active() const noexcept { return impl_->rendere
 std::uint32_t LiftedRender::anisotropy_active() const noexcept { return impl_->renderer.anisotropy(); }
 std::uint32_t LiftedRender::msaa_supported_mask() const noexcept { return impl_->renderer.msaa_supported_mask(); }
 std::string LiftedRender::msaa_note() const { return impl_->renderer.msaa_note(); }
+
+GraphicsApiChoice LiftedRender::graphics_api_active() const noexcept {
+    return impl_->renderer.api() == render::GraphicsApi::D3D11 ? GraphicsApiChoice::D3D11 : GraphicsApiChoice::D3D12;
+}
+
+std::string LiftedRender::graphics_api_fallback() const { return impl_->api_fallback; }
 
 void LiftedRender::effect_layer_keys(unsigned keys) {
     if (keys != 0u)
@@ -791,7 +834,7 @@ void LiftedRender::Impl::apply_render_size() {
     std::uint32_t w = rw != 0u && rh != 0u ? rw : 0u, h = rw != 0u && rh != 0u ? rh : 0u;
     std::string note;
     if (w != 0u) {
-        const std::uint64_t budget = renderer.device().caps().dedicated_video_memory / 4u * 3u;
+        const std::uint64_t budget = renderer.dedicated_video_memory() / 4u * 3u;
         const std::uint64_t bytes = gekko::render_target_bytes({w, h}, std::max(1u, renderer.msaa_samples()));
         if (budget != 0u && bytes > budget) {
             const double factor = std::sqrt(static_cast<double>(budget) / static_cast<double>(bytes));
@@ -799,7 +842,7 @@ void LiftedRender::Impl::apply_render_size() {
             const std::uint32_t fh = std::max(1u, static_cast<std::uint32_t>(std::floor(h * factor)));
             note = "render size " + std::to_string(w) + "x" + std::to_string(h) + " needs ~" +
                    std::to_string(bytes >> 20) + " MiB of scene targets, more than 3/4 of the GPU's " +
-                   std::to_string(renderer.device().caps().dedicated_video_memory >> 20) + " MiB: " +
+                   std::to_string(renderer.dedicated_video_memory() >> 20) + " MiB: " +
                    std::to_string(fw) + "x" + std::to_string(fh) + " is used (the same shape)";
             w = fw;
             h = fh;

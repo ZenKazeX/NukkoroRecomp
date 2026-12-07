@@ -108,7 +108,8 @@ const std::wstring kActionLabels[sp::kActionCount] = {
 using GetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 
 // One setting on a page: how it is shown and how it reads and changes the settings being edited.
-enum class Kind { Check, Combo, Slider, Number, Size };
+// Buttons: a row of push buttons, one per choice; the chosen one is drawn in the accent colour with a check mark.
+enum class Kind { Check, Combo, Slider, Number, Size, Buttons };
 struct Choice {
     std::wstring label;
     double value;
@@ -127,6 +128,7 @@ struct Field {
     bool in_table = false;  // the keyboard page's camera mouse lists: placed in the actions table, at their action's row
     int id = 0;
     HWND control = nullptr, value = nullptr;
+    std::vector<HWND> buttons;  // Buttons: one per choice, in choice order (control is the first)
 };
 
 struct App {
@@ -630,6 +632,16 @@ void fit_drop_width(HWND combo) {
     SendMessageW(combo, CB_SETDROPPEDWIDTH, static_cast<WPARAM>(widest + ui::dropdown_chrome(font) + GetSystemMetrics(SM_CXVSCROLL)), 0);
 }
 
+constexpr wchar_t kCheckGlyph = 0xE73E;  // CheckMark in Segoe Fluent Icons and Segoe MDL2 Assets
+
+void enable_field(Field& f, bool on) {
+    if (f.kind == Kind::Buttons) {
+        for (HWND b : f.buttons) EnableWindow(b, on ? TRUE : FALSE);
+    } else {
+        EnableWindow(f.control, on ? TRUE : FALSE);
+    }
+}
+
 void refresh_field(Field& f) {
     g.refreshing = true;
     const double v = f.get();
@@ -665,8 +677,16 @@ void refresh_field(Field& f) {
             set_text(f.control, size_text(v));
             g.refused.erase(f.id);
             break;
+        case Kind::Buttons:
+            for (std::size_t i = 0; i < f.buttons.size() && i < f.choices.size(); ++i) {
+                const bool chosen = close_to(f.choices[i].value, v);
+                ui::set_primary(f.buttons[i], chosen);
+                ui::set_icon(f.buttons[i], chosen ? kCheckGlyph : L'\0');
+                InvalidateRect(f.buttons[i], nullptr, TRUE);
+            }
+            break;
     }
-    if (f.enabled) EnableWindow(f.control, f.enabled() ? TRUE : FALSE);
+    if (f.enabled) enable_field(f, f.enabled());
     g.refreshing = false;
 }
 
@@ -676,11 +696,11 @@ void refresh_fields() {
 
 void refresh_enabled() {
     for (Field& f : g.fields)
-        if (f.enabled) EnableWindow(f.control, f.enabled() ? TRUE : FALSE);
+        if (f.enabled) enable_field(f, f.enabled());
 }
 
-// A field changed by the player.
-void on_field(Field& f, int notification) {
+// A field changed by the player; `from`: the control that told it (a Buttons field's button).
+void on_field(Field& f, int notification, HWND from) {
     if (g.refreshing) return;
     switch (f.kind) {
         case Kind::Check:
@@ -728,6 +748,15 @@ void on_field(Field& f, int notification) {
             } else {
                 g.refused[f.id] = f.bad;
             }
+            break;
+        }
+        case Kind::Buttons: {
+            if (notification != BN_CLICKED) return;
+            const auto at = std::find(f.buttons.begin(), f.buttons.end(), from);
+            const auto index = static_cast<std::size_t>(at - f.buttons.begin());
+            if (at == f.buttons.end() || index >= f.choices.size()) return;
+            f.set(f.choices[index].value);
+            refresh_field(f);
             break;
         }
     }
@@ -783,21 +812,55 @@ int intro(const std::wstring& text) {
     return h;
 }
 
+// A Buttons field's buttons, `w` units wide at (x, y), each `h` tall: side by side sharing the width, or one under the
+// other (`stacked`, a page too narrow for the row) with `kStackGap` between them.
+constexpr int kButtonGap = 8, kStackGap = 6;
+void place_buttons(Field& f, int x, int y, int w, int h, bool stacked = false) {
+    const int n = std::max(1, static_cast<int>(f.choices.size()));
+    const int bw = stacked ? w : (w - kButtonGap * (n - 1)) / n;
+    if (!g.relayout) f.buttons.clear();
+    for (int i = 0; i < n; ++i) {
+        const int bx = stacked ? x : x + i * (bw + kButtonGap);
+        const int by = stacked ? y + i * (h + kStackGap) : y;
+        const int this_w = !stacked && i == n - 1 ? x + w - bx : bw;  // the last one ends where the row does
+        HWND b = make(L"BUTTON", f.choices[static_cast<std::size_t>(i)].label, BS_PUSHBUTTON | WS_TABSTOP, bx, by, this_w, h, f.id);
+        if (!g.relayout) f.buttons.push_back(b);
+    }
+    if (!f.buttons.empty()) f.control = f.buttons.front();
+}
+
+// The width a Buttons field's row needs, in units: every button as wide as the widest one's check mark and words.
+int buttons_row_width(const Field& f) {
+    const int n = std::max(1, static_cast<int>(f.choices.size()));
+    const int line = units(ui::text_extent(g.font, "Ag"_w).cy);
+    int widest = 0;
+    for (const Choice& c : f.choices) widest = std::max(widest, units(ui::text_extent(g.font, c.label).cx));
+    const int each = std::max(104, widest + line * 3 / 2 + 28);  // the check mark and its gap, and the rounded face's room
+    return n * each + kButtonGap * (n - 1);
+}
+
 // One setting on its own card, as in Windows' Settings: the name and its explanation on the left, the control on the
 // right; or the control under them when the page is too narrow for both. Returns the card's height.
 constexpr int kCardLeft = 18;
 int place_card(Field& f, int y) {
     f.id = kFirstField + static_cast<int>(&f - g.fields.data());
     const int right = g.page_w - 12;
-    int control_w = f.kind == Kind::Check ? 120 : f.kind == Kind::Number ? 110 : 320;
+    int control_w = f.kind == Kind::Check    ? 120
+                    : f.kind == Kind::Number  ? 110
+                    : f.kind == Kind::Buttons ? buttons_row_width(f)
+                                              : 320;
     const bool beside = right - kCardLeft - 40 - control_w - 32 >= 260;  // the words keep room for about 40 characters a line
     const int margin = beside ? 20 : 12;  // a narrow card keeps more of its width for its words and list
     const int inner_l = kCardLeft + margin, inner_r = right - margin, inner_w = inner_r - inner_l;
+    // A row of buttons too wide for the card goes one button under the other, each as wide as the card's inside.
+    const bool stacked = f.kind == Kind::Buttons && !beside && control_w > inner_w;
     if (!beside) control_w = std::min(control_w, inner_w);
+    const int buttons = std::max(1, static_cast<int>(f.choices.size()));
+    const int control_h = stacked ? buttons * 30 + (buttons - 1) * kStackGap : 30;
     const int text_w = beside ? inner_w - control_w - 32 : inner_w;
     const int label_h = text_height(f.label, g.font, text_w), help_h = text_height(f.help, g.caption, text_w);
     const int words_h = label_h + (help_h > 0 ? 3 + help_h : 0);
-    const int h = beside ? std::max(64, 14 + words_h + 14) : 14 + words_h + 10 + 30 + 12;
+    const int h = beside ? std::max(64, 14 + words_h + 14) : 14 + words_h + 10 + control_h + 12;
     const int control_x = beside ? inner_r - control_w : inner_l;
     const int cy = beside ? y + (h - 30) / 2 : y + 14 + words_h + 10;
     g.card_open = true;
@@ -828,6 +891,9 @@ int place_card(Field& f, int y) {
                 for (const Choice& c : f.choices) SendMessageW(f.control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c.label.c_str()));
                 fit_drop_width(f.control);
             }
+            break;
+        case Kind::Buttons:
+            place_buttons(f, control_x, cy, control_w, 30, stacked);
             break;
     }
     g.card_open = false;
@@ -865,6 +931,9 @@ int place(Field& f, int x, int y, int w) {
             f.control = make(L"COMBOBOX", L"", CBS_DROPDOWN | kDrawn | WS_TABSTOP | WS_VSCROLL, cx, cy, control_w, 300, f.id);
             if (!g.relayout)
                 for (const Choice& c : f.choices) SendMessageW(f.control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c.label.c_str()));
+            break;
+        case Kind::Buttons:
+            place_buttons(f, cx, cy, control_w, 26);
             break;
     }
     return beside ? std::max(label_h + 4, 26) + 20 : label_h + 4 + 26 + 16;
@@ -920,6 +989,21 @@ void define_fields() {
     ControlsConfig& k = g.keys;
 
     // Display
+    add(kDisplay, Kind::Buttons, "Renderer"_w,
+        "Which DirectX version draws the game. Automatic uses DirectX 12, and DirectX 11 when DirectX 12 cannot start "_w
+        "on this PC. Try DirectX 11 on an older graphics card or if DirectX 12 has problems. Takes effect the next time "_w
+        "the game starts."_w,
+        [&] {
+            return d.graphics_api == gekko::GraphicsApiChoice::D3D12   ? 1.0
+                   : d.graphics_api == gekko::GraphicsApiChoice::D3D11 ? 2.0
+                                                                       : 0.0;
+        },
+        [&](double v) {
+            d.graphics_api = v == 1.0   ? gekko::GraphicsApiChoice::D3D12
+                             : v == 2.0 ? gekko::GraphicsApiChoice::D3D11
+                                        : gekko::GraphicsApiChoice::Auto;
+        },
+        {{"Automatic"_w, 0.0}, {"DirectX 12"_w, 1.0}, {"DirectX 11"_w, 2.0}});
     add(kDisplay, Kind::Combo, "Screen mode"_w,
         "Full screen covers the whole screen at your desktop's resolution. Exclusive full screen switches the monitor "_w
         "to the resolution below. In the game, Alt+Enter switches between window and full screen."_w,
@@ -1523,6 +1607,7 @@ void restore_defaults() {
             g.display.msaa = d.msaa;
             g.display.anisotropy = d.anisotropy;
             g.display.draw_distance = d.draw_distance;
+            g.display.graphics_api = d.graphics_api;
             break;
         case kFrameRate:
             g.display.vsync = d.vsync;
@@ -1974,7 +2059,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             set_text(item(kThresholdValue), std::to_wstring(g.binding.trigger_threshold));
             changed();
         } else if (Field* f = field_by_id(GetDlgCtrlID(from))) {
-            on_field(*f, 0);
+            on_field(*f, 0, from);
         }
         return 0;
     }
@@ -1986,7 +2071,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         } else if (id >= kFirstBind && id < kFirstBind + static_cast<int>(sp::kActionCount * sp::kMaxBinds)) {
             if (code == BN_CLICKED) start_key_capture(id - kFirstBind);
         } else if (id >= kFirstField && id < kFirstField + static_cast<int>(g.fields.size())) {
-            on_field(g.fields[static_cast<std::size_t>(id - kFirstField)], code);
+            on_field(g.fields[static_cast<std::size_t>(id - kFirstField)], code, reinterpret_cast<HWND>(lparam));
         } else if (id == kSwapSticks) {
             g.binding.swap_sticks = IsDlgButtonChecked(hwnd, kSwapSticks) == BST_CHECKED;
             changed();

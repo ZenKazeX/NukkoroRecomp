@@ -198,4 +198,33 @@ inline std::uint64_t render_target_bytes(PixelSize render, std::uint32_t msaa_sa
     return pixels * (samples * (8u + 4u) + 8u + 8u + 8u + 8u + 4u);
 }
 
+// The graphics API the renderer is created with (display.cfg graphics_api, --graphics-api, SHADOW_GRAPHICS_API). Read
+// once at start: the renderer cannot change API while it runs, so a change takes effect at the next start. Auto is
+// Direct3D 12, and Direct3D 11 when Direct3D 12 cannot start on this PC (gekko/lifted_render.h).
+enum class GraphicsApiChoice : std::uint8_t { Auto, D3D12, D3D11 };
+
+// display.cfg's spelling of a choice ("auto", "dx12", "dx11"), the one parse_graphics_api_choice reads.
+inline const char* graphics_api_choice_name(GraphicsApiChoice choice) noexcept {
+    switch (choice) {
+        case GraphicsApiChoice::D3D12: return "dx12";
+        case GraphicsApiChoice::D3D11: return "dx11";
+        case GraphicsApiChoice::Auto:
+        default: return "auto";
+    }
+}
+
+// One parser for display.cfg, the command line and the environment: "auto", "dx12" or "dx11" (any case, spaces
+// around). False: none of them.
+inline bool parse_graphics_api_choice(std::string text, GraphicsApiChoice* out) noexcept {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto first = text.find_first_not_of(" \t");
+    const auto last = text.find_last_not_of(" \t");
+    text = first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+    if (text == "auto") *out = GraphicsApiChoice::Auto;
+    else if (text == "dx12") *out = GraphicsApiChoice::D3D12;
+    else if (text == "dx11") *out = GraphicsApiChoice::D3D11;
+    else return false;
+    return true;
+}
+
 }  // namespace gekko

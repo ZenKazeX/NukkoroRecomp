@@ -31,6 +31,7 @@ build + ctest") for the whole investigation. The probe was compiled with clang++
 | Anisotropy | Graphics > Texture filtering | `anisotropy` | `--anisotropy` | int | renderer samplers |
 | V-Sync, FPS counter | Display | `vsync`, `fps_counter` | `--vsync --no-vsync --fps-counter` | bools | UI thread |
 | Gameplay aspect | none | `gameplay_aspect` | `--gameplay-aspect` | double, 0 = follow | game logic on-screen tests |
+| Graphics API | none (Settings program: Display > Renderer buttons) | `graphics_api` (`auto`, `dx12`, `dx11`) | `--graphics-api`, env `SHADOW_GRAPHICS_API` (CLI > env > cfg) | `graphics_api` GraphicsApiChoice, in no pickup group | renderer creation at start only (`LiftedRender::start` / `start_early`; `auto` and `dx12` fall back to Direct3D 11) |
 | Render rate, frame blending, draw distance | none (withheld) | `render_rate`, `frame_interpolation`, `draw_distance` | flags | | UI / game thread |
 | HUD scale / inset | none | `hud_scale`, `hud_inset` | `--hud-scale --hud-inset` | DisplayConfig only | legacy renderer only (dead in the lifted build) |
 | Framing | none | none | `--framing square|game` | Options | RwDriver |

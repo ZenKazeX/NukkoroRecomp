@@ -843,7 +843,74 @@ if(WIN32)
             COMMAND "${SHADOW_DXC}" -nologo -T ${profile} -E ${entry_point} -O3 -WX -HV 2021 -Gis ${variant_flags}
                     -Vn kRender${entry_point}${variant_name} -Fh "${SHADOW_RENDER_SHADER_DIR}/${header}" "${source}"
             DEPENDS "${source}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift/render/shaders/glare_tiles.hlsli"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift/render/shaders/binding.hlsli"
             COMMENT "Compiling renderer shader ${entry_point} (DXC ${profile})"
+            VERBATIM)
+        list(APPEND SHADOW_RENDER_SHADER_HEADERS "${SHADOW_RENDER_SHADER_DIR}/${header}")
+    endforeach()
+    # The Direct3D 11 backend's shaders (pc-engine/dx11): the same sources compiled by FXC for SM 5.0 with
+    # SHADOW_D3D11 (shaders/binding.hlsli: fixed registers instead of heap indices), embedded as kRender11<Entry>.
+    # IEEE strictness (/Gis) and `precise` as for DXC; a warning fails the build.
+    find_program(SHADOW_FXC fxc
+        HINTS "$ENV{WindowsSdkVerBinPath}/x64"
+              "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+        REQUIRED)
+    foreach(entry IN ITEMS "utility|VSFullscreen|vs_5_0|render11_vs_fullscreen.h"
+                           "utility|PSTexture|ps_5_0|render11_ps_texture.h"
+                           "utility|PSResolve|ps_5_0|render11_ps_resolve.h"
+                           "utility|PSScale|ps_5_0|render11_ps_scale.h"
+                           "utility|PSDepthBits|ps_5_0|render11_ps_depth_bits.h"
+                           "mesh|VSMesh|vs_5_0|render11_vs_mesh.h"
+                           "mesh|PSBase|ps_5_0|render11_ps_base.h"
+                           "mesh|PSEnvironment|ps_5_0|render11_ps_environment.h"
+                           "mesh|PSDual|ps_5_0|render11_ps_dual.h"
+                           "particles|VSParticle|vs_5_0|render11_vs_particle.h"
+                           "particles|PSParticle|ps_5_0|render11_ps_particle.h"
+                           "immediate|VSImmediate|vs_5_0|render11_vs_immediate.h"
+                           "immediate|PSImmediate|ps_5_0|render11_ps_immediate.h"
+                           "glare|PSGlareCapture|ps_5_0|render11_ps_glare_capture.h"
+                           "glare|PSGlareBlur|ps_5_0|render11_ps_glare_blur.h"
+                           "glare|PSGlareBox|ps_5_0|render11_ps_glare_box.h"
+                           "glare|PSGlareMerge|ps_5_0|render11_ps_glare_merge.h"
+                           "glare|PSGlareComposite|ps_5_0|render11_ps_glare_composite.h"
+                           "glare|PSResolveGlare|ps_5_0|render11_ps_resolve_glare.h"
+                           "glare|CSGlareRows|cs_5_0|render11_cs_glare_rows.h"
+                           "glare|CSGlareColumns|cs_5_0|render11_cs_glare_columns.h"
+                           "glare|VSGlareTiles|vs_5_0|render11_vs_glare_tiles.h"
+                           "glare|CSGlareTilesClear|cs_5_0|render11_cs_glare_tiles_clear.h"
+                           "mesh|PSBase|ps_5_0|render11_ps_base_tiles.h|GLARE_TILES"
+                           "mesh|PSEnvironment|ps_5_0|render11_ps_environment_tiles.h|GLARE_TILES"
+                           "mesh|PSDual|ps_5_0|render11_ps_dual_tiles.h|GLARE_TILES"
+                           "particles|PSParticle|ps_5_0|render11_ps_particle_tiles.h|GLARE_TILES"
+                           "immediate|PSImmediate|ps_5_0|render11_ps_immediate_tiles.h|GLARE_TILES"
+                           "skinning|CSSkin|cs_5_0|render11_cs_skin.h")
+        string(REPLACE "|" ";" parts "${entry}")
+        list(GET parts 0 source_name)
+        list(GET parts 1 entry_point)
+        list(GET parts 2 profile)
+        list(GET parts 3 header)
+        set(variant_flags)
+        set(variant_name "")
+        list(LENGTH parts part_count)
+        if(part_count GREATER 4)
+            list(GET parts 4 variant_define)
+            set(variant_flags /D ${variant_define}=1)
+            set(variant_name "Tiles")
+        endif()
+        set(stage_flags)
+        if(profile MATCHES "^cs_")
+            set(stage_flags /D SHADOW_COMPUTE=1)
+        endif()
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift/render/shaders/${source_name}.hlsl")
+        add_custom_command(
+            OUTPUT "${SHADOW_RENDER_SHADER_DIR}/${header}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADOW_RENDER_SHADER_DIR}"
+            COMMAND "${SHADOW_FXC}" /nologo /T ${profile} /E ${entry_point} /O3 /WX /Gis /D SHADOW_D3D11=1
+                    ${stage_flags} ${variant_flags}
+                    /Vn kRender11${entry_point}${variant_name} /Fh "${SHADOW_RENDER_SHADER_DIR}/${header}" "${source}"
+            DEPENDS "${source}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift/render/shaders/glare_tiles.hlsli"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift/render/shaders/binding.hlsli"
+            COMMENT "Compiling renderer shader ${entry_point} (FXC ${profile}, Direct3D 11)"
             VERBATIM)
         list(APPEND SHADOW_RENDER_SHADER_HEADERS "${SHADOW_RENDER_SHADER_DIR}/${header}")
     endforeach()
@@ -864,7 +931,11 @@ if(WIN32)
         runtime/lift/render/jit_pacer.cpp
         runtime/lift/render/pipelines.cpp
         runtime/lift/render/renderer.cpp
+        runtime/lift/render/renderer_d3d12.cpp
         runtime/lift/render/unorm_calibration.cpp
+        runtime/lift/render_d3d11/d3d11_frame_graph.cpp
+        runtime/lift/render_d3d11/d3d11_record.cpp
+        runtime/lift/render_d3d11/d3d11_renderer.cpp
         runtime/lift/render/resource_worker.cpp
         runtime/lift/render/resources.cpp
         runtime/lift/render/skin_cache.cpp
@@ -875,7 +946,7 @@ if(WIN32)
     target_include_directories(shadow_render PUBLIC runtime/lift "${SHADOW_RENDER_SHADER_DIR}")
     target_compile_features(shadow_render PUBLIC cxx_std_20)
     target_compile_definitions(shadow_render PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(shadow_render PUBLIC shadow_d3d12ma shadow_assets d3d12 dxgi dxguid)
+    target_link_libraries(shadow_render PUBLIC shadow_d3d12ma shadow_assets d3d12 d3d11 dxgi dxguid)
     if(MSVC)
         target_compile_options(shadow_render PRIVATE /W4 /permissive-)
         set_property(TARGET shadow_render PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

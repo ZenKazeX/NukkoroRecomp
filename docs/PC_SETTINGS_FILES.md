@@ -26,8 +26,9 @@ All four are `key = value` lines; `#` starts a comment. Edit them while the game
 file takes effect at the next start. When the game writes a file it changes only the lines of the keys it sets and
 keeps every other line, comment and line ending as it was. Remove a key (or the whole file) to go back to its
 default. The command line's display flags (`--width`, `--fullscreen`, `--msaa`, `--vsync` / `--no-vsync`,
-`--render-rate`, `--frame-interpolation` / `--no-frame-interpolation`, `--draw-distance`, `--fps-counter`, ...) override
-`display.cfg` for one run and are never saved.
+`--render-rate`, `--frame-interpolation` / `--no-frame-interpolation`, `--draw-distance`, `--fps-counter`,
+`--graphics-api`, ...) override `display.cfg` for one run and are never saved. The environment variable
+`SHADOW_GRAPHICS_API` (`auto`, `dx12`, `dx11`) overrides `graphics_api` the same way; `--graphics-api` wins over it.
 
 ## display.cfg
 
@@ -50,6 +51,7 @@ An unknown key or a bad value stops the game at start with the line number (`dis
 | `draw_distance` | 1 .. 8 | `1` | Object draw distance; 1 = the original game. |
 | `fps_counter` | `true` / `false` | `false` | Presented FPS and frame times, top right (Num * toggles it in the window). |
 | `gameplay_aspect` | `follow`, `original` (4:3), `W:H` or a number | `follow` | The aspect the game logic's on-screen tests use; `follow` = the picture's. |
+| `graphics_api` | `auto`, `dx12`, `dx11` | `auto` | The graphics API the game draws with, read at start only. `auto` = Direct3D 12, and Direct3D 11 when Direct3D 12 cannot start on this PC. `dx11` = Direct3D 11 only. `dx12` = Direct3D 12; if it cannot start, the game says so on the console and uses Direct3D 11 instead of stopping. The session report's `quality` block shows `graphics_api_requested`, `graphics_api_active` and `graphics_api_fallback` (why they differ). Builds before the key stop on it as an unknown key, so the Settings program writes no line for `auto`. |
 | `hud_scale`, `hud_inset` (also `hud_safe_zone`) | number > 0.05; pixels >= 0 | `1.0`, `0` | Read and accepted; they change nothing in this renderer. |
 | `render_width`, `render_height`, `manual_width`, `manual_height`, `resolution_mode`, `auto_resolution` | - | - | Retired: accepted with a warning and ignored (the picture follows the window or screen and `render_scale`). |
 
@@ -135,6 +137,7 @@ gone:
 | Display | Edge smoothing (anti-aliasing) | `display.cfg` | `msaa` | `off`, 2, 4, 8, 16, 32 |
 | Display | Texture sharpness (anisotropic filtering) | `display.cfg` | `anisotropy` | `off`, 2, 4, 8, 16 |
 | Display | Draw distance | `display.cfg` | `draw_distance` | 1 .. 8 |
+| Display | Renderer: three buttons at the top of the page, Automatic, DirectX 12, DirectX 11 (takes effect the next time the game starts) | `display.cfg` | `graphics_api` | `dx12`, `dx11`; Automatic (DirectX 12, falls back to DirectX 11) removes the line |
 | Frame rate | V-Sync | `display.cfg` | `vsync` | `true` / `false` |
 | Frame rate | Frame rate | `display.cfg` | `render_rate` | 30, 60, 75, 90, 120, 144, 165, 240, 360, `unlocked` |
 | Frame rate | Smooth motion (frame interpolation) | `display.cfg` | `frame_interpolation` | `true` / `false` |

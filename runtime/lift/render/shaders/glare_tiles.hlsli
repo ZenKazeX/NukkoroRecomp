@@ -6,7 +6,16 @@
 // before the shader (GLARE_TILES_ENTRY = [earlydepthstencil]): a UAV write otherwise moved it after, and every hidden
 // source pixel ran (measured: the sources pass 0.06 -> 0.27 ms). The pass writes no depth (a read-only depth view),
 // so testing early changes nothing but the hidden pixels' cost - and they no longer mark tiles.
-#if defined(GLARE_TILES) && !defined(__spirv__)
+#if defined(GLARE_TILES) && defined(SHADOW_D3D11)
+// Direct3D 11 (binding.hlsli): the marks are the UAV at u1 - a pixel shader's UAVs follow its render targets, and the
+// glare-sources pass binds one.
+#define GLARE_TILES_ENTRY [earlydepthstencil]
+RWTexture2D<uint> g_glare_tiles : register(u1);
+void mark_glare_tile(float4 position)
+{
+    g_glare_tiles[uint2(position.xy) >> 4] = 1u;
+}
+#elif defined(GLARE_TILES) && !defined(__spirv__)
 #define GLARE_TILES_ENTRY [earlydepthstencil]
 cbuffer GlareTiles : register(b0)
 {

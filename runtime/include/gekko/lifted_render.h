@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "gekko/display_geometry.h"  // GraphicsApiChoice
+
 namespace gekko {
 
 class Cpu;
@@ -53,6 +55,10 @@ struct LiftedRenderOptions {
     // sample count (1 = single-sample) and the anisotropic level of the game's filtered textures (1 = Off).
     std::uint32_t msaa_samples = 4;
     std::uint32_t anisotropy = 16;
+    // The graphics API asked (display.cfg graphics_api, SHADOW_GRAPHICS_API, --graphics-api). dx11: Direct3D 11 only.
+    // auto and dx12: Direct3D 12, and Direct3D 11 in the same process when Direct3D 12 cannot start (said on stderr
+    // and in graphics_api_fallback; dx12 too, so a setting this PC cannot run never stops the game at every start).
+    GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;
 };
 
 // Frames written to PNG files: the first frame the game finished at or after `first_frame`, then every `stride`
@@ -78,9 +84,10 @@ public:
     bool start(const LiftedRenderOptions& options, std::string* error);
     // pf-load (GEKKO_PF_LOAD_RENDER_EARLY, default on; =0 does nothing): begins start()'s device and renderer creation
     // on a host thread, before the asset mount. The next start() waits for it and takes it over when its options make
-    // the same renderer (msaa, anisotropy, WARP, debug layer), else creates the renderer itself as before; its result,
-    // error text and everything after the creation are start()'s own, at start()'s place. A creation never taken over
-    // ends with the process.
+    // the same renderer (msaa, anisotropy, WARP, debug layer, the graphics API asked - not the one a fallback ended
+    // on), else creates the renderer itself as before; its result, error text (a Direct3D 11 fallback included) and
+    // everything after the creation are start()'s own, at start()'s place. A creation never taken over ends with the
+    // process.
     static void start_early(const LiftedRenderOptions& options);
     // Waits for the creation start_early() began, if it is still running. For the caller's early error returns:
     // the creation thread must end while the program is still inside main. Left to the static's destructor, the join
@@ -170,6 +177,10 @@ public:
     std::uint32_t anisotropy_active() const noexcept;
     std::uint32_t msaa_supported_mask() const noexcept;  // bit n: 2^n samples supported
     std::string msaa_note() const;
+    // The graphics API the renderer runs on after start() (D3D12 or D3D11, never Auto), and why it is not the one asked
+    // (LiftedRenderOptions::graphics_api; empty when it is).
+    GraphicsApiChoice graphics_api_active() const noexcept;
+    std::string graphics_api_fallback() const;
     std::uint64_t far_proxy_draws() const noexcept;
     // How many models have faded in so far.
     std::uint64_t fade_ins() const noexcept;

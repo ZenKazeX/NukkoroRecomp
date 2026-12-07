@@ -886,6 +886,11 @@ void apply_to_control(HWND h) {
 }
 
 void set_primary(HWND button) { SetPropW(button, kPrimary, reinterpret_cast<HANDLE>(1)); }
+void set_primary(HWND button, bool primary) {
+    if (primary) SetPropW(button, kPrimary, reinterpret_cast<HANDLE>(1));
+    else RemovePropW(button, kPrimary);
+    InvalidateRect(button, nullptr, TRUE);
+}
 void set_switch(HWND check_box) { SetPropW(check_box, kSwitch, reinterpret_cast<HANDLE>(1)); }
 void set_icon(HWND button, wchar_t glyph) { SetPropW(button, kIcon, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(glyph))); }
 

@@ -905,6 +905,7 @@ struct Options {
     std::optional<double> render_scale;   // --render-scale, percent per side of the picture
     std::optional<int> msaa;              // --msaa <1|2|4|8|16|32>
     std::optional<int> anisotropy;        // --anisotropy <1|2|4|8|16> (1 = off)
+    std::optional<gekko::GraphicsApiChoice> graphics_api;  // --graphics-api <auto|dx12|dx11>
     std::optional<int> render_width;
     std::optional<int> render_height;
     // Integer supersampling of the native EFB. This is deliberately separate
@@ -1496,6 +1497,8 @@ void print_usage() {
                  "  --fullscreen / --borderless  Fullscreen at the desktop's size; --exclusive: a monitor mode\n"
                  "  --windowed                A window\n"
                  "  --render-scale <percent>  Resolution scale: the 3D pixels per side of the picture, 25..200\n"
+                 "  --graphics-api <api>      auto (default: Direct3D 12, Direct3D 11 when 12 cannot start), dx12 or\n"
+                 "                            dx11; SHADOW_GRAPHICS_API sets it too (this flag wins)\n"
                  "  --renderer native         The native Direct3D 12 renderer, the only one\n"
                  "                            (--native-renderer is the same)\n"
                  "  --internal-scale <1..6|auto>  Internal render scale for WHICHEVER backend\n"
@@ -2138,6 +2141,17 @@ int run(Options options) {
         settings.frame_interpolation = options.frame_interpolation;
         settings.draw_distance = options.draw_distance;
         settings.fps_counter = options.fps_counter;
+        // The graphics API (start-up only): --graphics-api > SHADOW_GRAPHICS_API > display.cfg graphics_api > auto. A
+        // value the environment spells wrong is ignored with a warning instead of stopping the game.
+        std::optional<gekko::GraphicsApiChoice> env_graphics_api;
+        if (const char* api = std::getenv("SHADOW_GRAPHICS_API"); api != nullptr && api[0] != '\0') {
+            gekko::GraphicsApiChoice parsed = gekko::GraphicsApiChoice::Auto;
+            if (gekko::parse_graphics_api_choice(api, &parsed))
+                env_graphics_api = parsed;
+            else
+                std::cerr << "WARNING: SHADOW_GRAPHICS_API=" << api << " is not auto, dx12 or dx11; ignored\n";
+        }
+        settings.graphics_api = options.graphics_api.value_or(env_graphics_api.value_or(display.graphics_api));
         // The command line's keys are session overrides (gekko/display_settings.h): in effect, never saved unless the
         // player changes that setting in the menu.
         unsigned overrides = 0u;
@@ -2159,6 +2173,7 @@ int run(Options options) {
         mark(options.frame_interpolation_explicit, "frame_interpolation");
         mark(options.draw_distance_explicit, "draw_distance");
         mark(options.fps_counter_explicit, "fps_counter");
+        mark(options.graphics_api.has_value() || env_graphics_api.has_value(), "graphics_api");
         gekko::display_settings().initialize(settings, display_cfg_path(options), overrides);
         if (const std::string o = gekko::display_settings().session_overrides(); !o.empty())
             std::cout << "Display: the command line overrides display.cfg for this session: " << o
@@ -2179,6 +2194,8 @@ int run(Options options) {
         // Image quality (display.cfg msaa / anisotropy, --msaa / --anisotropy).
         lifted_options.msaa_samples = static_cast<std::uint32_t>(gekko::display_settings().current().msaa);
         lifted_options.anisotropy = static_cast<std::uint32_t>(gekko::display_settings().current().anisotropy);
+        // The graphics API (display.cfg graphics_api, SHADOW_GRAPHICS_API, --graphics-api; the fallback is start()'s).
+        lifted_options.graphics_api = gekko::display_settings().current().graphics_api;
         return lifted_options;
     };
     // pf-load (GEKKO_PF_LOAD_RENDER_EARLY): the device and renderer creation begins here on a host thread, beside the
@@ -9256,7 +9273,18 @@ int run(Options options) {
                   << lifted_render.msaa_active() << ", \"msaa_supported\": \"" << supported
                   << "\", \"anisotropy_asked\": " << now.anisotropy << ", \"anisotropy_active\": "
                   << lifted_render.anisotropy_active() << ", \"note\": \"" << lifted_render.msaa_note()
-                  << "\"}";  // the renderer's own text: no quotes or backslashes
+                  << "\"";  // the renderer's own text: no quotes or backslashes
+                // The graphics API: asked (auto / dx12 / dx11), in use (dx12 / dx11) and why they differ (empty when
+                // they do not). The reason holds the device's error text: its quotes and backslashes escaped.
+                std::string fallback;
+                for (const char ch : lifted_render.graphics_api_fallback()) {
+                    if (ch == '\\' || ch == '"') fallback.push_back('\\');
+                    fallback.push_back(static_cast<unsigned char>(ch) < 0x20u ? ' ' : ch);
+                }
+                r << ", \"graphics_api_requested\": \"" << gekko::graphics_api_choice_name(now.graphics_api)
+                  << "\", \"graphics_api_active\": \""
+                  << gekko::graphics_api_choice_name(lifted_render.graphics_api_active())
+                  << "\", \"graphics_api_fallback\": \"" << fallback << "\"}";
             }
             // The device name is "\\.\DISPLAY1": its backslashes escaped, or the report is not JSON.
             const auto json_text = [](const std::string& text) {
@@ -10591,6 +10619,13 @@ Options parse_options(int argc, char** argv) {
                 std::exit(1);
             }
             (msaa ? options.msaa : options.anisotropy) = n;
+        } else if (argument == "--graphics-api" && index + 1 < argc) {
+            gekko::GraphicsApiChoice api = gekko::GraphicsApiChoice::Auto;
+            if (!gekko::parse_graphics_api_choice(argv[++index], &api)) {
+                std::cerr << "ERROR: --graphics-api must be auto, dx12 or dx11\n";
+                std::exit(1);
+            }
+            options.graphics_api = api;
         } else if (argument == "--render-scale" && index + 1 < argc) {
             options.render_scale = std::stod(argv[++index]);
             if (!(*options.render_scale >= gekko::kMinRenderScale && *options.render_scale <= gekko::kMaxRenderScale)) {

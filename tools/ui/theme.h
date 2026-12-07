@@ -76,6 +76,8 @@ void apply_to_control(HWND control);
 // How a push button or check box is drawn: the main button of a window (the accent colour), a check box drawn as an
 // on/off switch, an icon (a character of icon_face()) before a button's text.
 void set_primary(HWND button);
+// The same, switched on or off (a row of buttons whose chosen one is shown as the main one); redraws the button.
+void set_primary(HWND button, bool primary);
 void set_switch(HWND check_box);
 void set_icon(HWND button, wchar_t glyph);
 

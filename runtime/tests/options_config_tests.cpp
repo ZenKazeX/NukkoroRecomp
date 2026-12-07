@@ -340,6 +340,26 @@ void test_fullscreen_toggle() {
           "unreported for 15 s: rolled back to windowed");
 }
 
+// ---- graphics_api (display.cfg, start-up only) ---------------------------------------------------------------------
+void test_graphics_api_key() {
+    const std::filesystem::path cfg = file("display_api.cfg");
+    write_file(cfg, "graphics_api = dx11  # the player's choice\n");
+    check(gekko::display_settings_key("graphics_api") != 0u, "graphics_api is a display.cfg key");
+    gekko::DisplaySettingsService service;
+    gekko::DisplaySettings start;
+    start.graphics_api = gekko::GraphicsApiChoice::D3D12;  // --graphics-api dx12 over the file's dx11
+    service.initialize(start, cfg, gekko::display_settings_key("graphics_api"));
+    check(service.overridden("graphics_api") && service.session_overrides() == "graphics_api",
+          "--graphics-api / SHADOW_GRAPHICS_API is a session override");
+    gekko::DisplaySettings changed = service.current();
+    changed.vsync = false;
+    check(service.apply(changed) && service.save(), "another display change saves");
+    check(read_file(cfg) == "graphics_api = dx11  # the player's choice\nvsync=false\n",
+          "the overridden graphics_api is not written over the file's");
+    check(service.take_changes(~0u, nullptr) == gekko::kDisplayPresentChange,
+          "graphics_api is in no pickup group (start-up only)");
+}
+
 }  // namespace
 
 int main() {
@@ -351,6 +371,7 @@ int main() {
     test_pc_load_defaults_and_bad_values();
     test_pc_save_semantics();
     test_fullscreen_toggle();
+    test_graphics_api_key();
     std::filesystem::remove_all(g_dir, ec);
     std::printf("options_config_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

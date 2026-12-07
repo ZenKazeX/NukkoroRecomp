@@ -19,6 +19,8 @@
 //   PSGlareMerge      root0.x level A, root0.y level B, root0.z sampler (linear, clamp), root1.xy level A size
 //   PSGlareComposite  root0.x sources, root0.y level, root0.z second level (or none), root0.w sampler, root1.xy size
 
+#include "binding.hlsli"
+
 cbuffer Root : register(b0)
 {
     uint4 root0;
@@ -26,6 +28,21 @@ cbuffer Root : register(b0)
     uint4 root2;
     uint4 root3;
 };
+
+#if defined(SHADOW_D3D11)
+// binding.hlsli; the D3D11 renderer binds what the root constants name to these registers.
+Texture2D<float4> g_image0 : register(t0);             // root0.x (the source / the sources / level A)
+Texture2D<float4> g_image1 : register(t1);             // root0.y (a level, level B)
+Texture2D<float4> g_image2 : register(t2);             // root0.z (the second level)
+Texture2DMS<float4> g_scene_ms : register(t3);         // PSResolveGlare: root1.x
+Texture2D<uint> g_tiles : register(t4);                // the tile marks: root0.y (CSGlareRows), root0.x (VSGlareTiles)
+Texture2D<uint4> g_partial : register(t5);             // CSGlareColumns: root0.x
+Texture2D<uint> g_thresholds : register(t6);           // the direct resolve's table: root3.z (never bound on D3D11)
+SamplerState g_sampler : register(s0);                 // root0.z (PSGlareMerge), root0.w (composites)
+RWTexture2D<uint4> g_partial_out : register(u0);       // CSGlareRows: root0.z
+RWTexture2D<unorm float4> g_level_out : register(u1);  // CSGlareColumns: root0.y
+RWTexture2D<uint> g_tiles_out : register(u2);          // CSGlareTilesClear: root0.x
+#endif
 
 struct ScreenVertex
 {
@@ -44,7 +61,7 @@ float3 texel(Texture2D<float4> image, int2 p, int2 size)
 // Each level texel integrates the source over its exact footprint, partial texels weighted by their covered share.
 float4 PSGlareCapture(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> source = ResourceDescriptorHeap[root0.x];
+    Texture2D<float4> source = RESOURCE(g_image0, root0.x);
     const int2 size = int2(root1.xy);
     precise const float2 scale = float2(root1.xy) / float2(root1.zw);
     precise const float2 lo = floor(i.position.xy) * scale;
@@ -74,6 +91,9 @@ float4 PSGlareCapture(ScreenVertex i) : SV_Target
 
 static const uint kGlareRowPixels = 256;  // a CSGlareRows group's threads: one source pixel column each
 static const uint kGlareRowLines = 16;    // and its source rows: one tile row (G2's 16 x 16 tiles)
+// FXC refuses group memory outside compute shaders: the D3D11 build declares it (and the compute entry points that use
+// it) only when compiling one (SHADOW_COMPUTE).
+#if !defined(SHADOW_D3D11) || defined(SHADOW_COMPUTE)
 groupshared uint g_glare_rows[kGlareRowLines * kGlareRowPixels];  // 16 KiB
 groupshared uint g_glare_row_marked;
 
@@ -85,8 +105,8 @@ groupshared uint g_glare_row_marked;
 [numthreads(256, 1, 1)]
 void CSGlareRows(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 {
-    Texture2D<float4> sources = ResourceDescriptorHeap[root0.x];
-    RWTexture2D<uint4> partial = ResourceDescriptorHeap[root0.z];
+    Texture2D<float4> sources = RESOURCE(g_image0, root0.x);
+    RWTexture2D<uint4> partial = RESOURCE(g_partial_out, root0.z);
     const uint width = root1.x, height = root1.y, columns = root1.z;
     const uint y0 = group.y * kGlareRowLines;
     const uint lines = min(kGlareRowLines, height - y0);
@@ -102,7 +122,7 @@ void CSGlareRows(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (root0.y != kNone && index <= ((x1 - 1) >> 4) - (x0 >> 4))
     {
-        Texture2D<uint> tiles = ResourceDescriptorHeap[root0.y];
+        Texture2D<uint> tiles = RESOURCE(g_tiles, root0.y);
         if (tiles.Load(int3((x0 >> 4) + index, group.y, 0)) != 0)
             InterlockedOr(g_glare_row_marked, 1u);
     }
@@ -139,6 +159,7 @@ void CSGlareRows(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
         partial[int2(c, y0 + r)] = uint4(sum, 0);
     }
 }
+#endif
 
 // CSGlareColumns, one thread per level texel: the integer sum of the row sums over its rows, wy partial, then the one
 // division, the gain, the clamp and the 8-bit store.
@@ -147,8 +168,8 @@ void CSGlareRows(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 [numthreads(8, 8, 1)]
 void CSGlareColumns(uint3 id : SV_DispatchThreadID)
 {
-    Texture2D<uint4> partial = ResourceDescriptorHeap[root0.x];
-    RWTexture2D<unorm float4> level = ResourceDescriptorHeap[root0.y];
+    Texture2D<uint4> partial = RESOURCE(g_partial, root0.x);
+    RWTexture2D<unorm float4> level = RESOURCE(g_level_out, root0.y);
     const uint2 size = root1.xy, extent = root1.zw;
     if (id.x >= extent.x || id.y >= extent.y)
         return;
@@ -170,7 +191,7 @@ void CSGlareColumns(uint3 id : SV_DispatchThreadID)
 //   root0.x tile marks (SRV, uint), root0.y tile columns, root0.zw target size (pixels); PSResolve's root1.
 ScreenVertex VSGlareTiles(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
-    Texture2D<uint> tiles = ResourceDescriptorHeap[root0.x];
+    Texture2D<uint> tiles = RESOURCE(g_tiles, root0.x);
     const uint2 tile = uint2(instance % root0.y, instance / root0.y);
     ScreenVertex o;
     o.uv = float2(0, 0);
@@ -191,7 +212,7 @@ void CSGlareTilesClear(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= root0.y || id.y >= root0.z)
         return;
-    RWTexture2D<uint> tiles = ResourceDescriptorHeap[root0.x];
+    RWTexture2D<uint> tiles = RESOURCE(g_tiles_out, root0.x);
     tiles[id.xy] = 0u;
 }
 
@@ -199,7 +220,7 @@ void CSGlareTilesClear(uint3 id : SV_DispatchThreadID)
 // alternating from +; destination k sums the level at k - offset (a fractional offset is a bilinear fetch).
 float4 PSGlareBlur(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> level = ResourceDescriptorHeap[root0.x];
+    Texture2D<float4> level = RESOURCE(g_image0, root0.x);
     const int2 size = int2(root1.xy);
     const uint taps = root2.x;
     const float spread = asfloat(root2.y);
@@ -223,7 +244,7 @@ float4 PSGlareBlur(ScreenVertex i) : SV_Target
 // Level B from level A: the mean of each 2 x 2 block, times the gain.
 float4 PSGlareBox(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> level = ResourceDescriptorHeap[root0.x];
+    Texture2D<float4> level = RESOURCE(g_image0, root0.x);
     const int2 size = int2(root1.xy);
     const int2 m = int2(i.position.xy) * 2;
     precise const float3 sum = texel(level, m, size) + texel(level, m + int2(1, 0), size) +
@@ -235,9 +256,9 @@ float4 PSGlareBox(ScreenVertex i) : SV_Target
 // A' = A + B magnified to A's grid, centre on centre.
 float4 PSGlareMerge(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> a = ResourceDescriptorHeap[root0.x];
-    Texture2D<float4> b = ResourceDescriptorHeap[root0.y];
-    SamplerState filter = SamplerDescriptorHeap[root0.z];
+    Texture2D<float4> a = RESOURCE(g_image0, root0.x);
+    Texture2D<float4> b = RESOURCE(g_image1, root0.y);
+    SamplerState filter = SAMPLER(g_sampler, root0.z);
     precise const float2 uv = i.position.xy / float2(root1.xy);
     precise const float3 result = saturate(a.Load(int3(int2(i.position.xy), 0)).rgb + b.SampleLevel(filter, uv, 0.0).rgb);
     return float4(result, 1.0);
@@ -247,18 +268,18 @@ float4 PSGlareMerge(ScreenVertex i) : SV_Target
 // the level(s) magnified to the view.
 float4 PSGlareComposite(ScreenVertex i) : SV_Target
 {
-    Texture2D<float4> sources = ResourceDescriptorHeap[root0.x];
-    SamplerState filter = SamplerDescriptorHeap[root0.w];
+    Texture2D<float4> sources = RESOURCE(g_image0, root0.x);
+    SamplerState filter = SAMPLER(g_sampler, root0.w);
     precise const float2 uv = i.position.xy / float2(root1.xy);
     precise float3 sum = root0.x != kNone ? sources.Load(int3(int2(i.position.xy), 0)).rgb : float3(0, 0, 0);
     if (root0.y != kNone)
     {
-        Texture2D<float4> level = ResourceDescriptorHeap[root0.y];
+        Texture2D<float4> level = RESOURCE(g_image1, root0.y);
         sum += level.SampleLevel(filter, uv, 0.0).rgb;
     }
     if (root0.z != kNone)
     {
-        Texture2D<float4> level = ResourceDescriptorHeap[root0.z];
+        Texture2D<float4> level = RESOURCE(g_image2, root0.z);
         sum += level.SampleLevel(filter, uv, 0.0).rgb;
     }
     return float4(sum, 0.0);
@@ -305,7 +326,7 @@ float direct_byte(Texture2D<uint> thresholds, float m, uint channel)
 
 float4 direct_output(float4 mean)
 {
-    Texture2D<uint> thresholds = ResourceDescriptorHeap[root3.z];
+    Texture2D<uint> thresholds = RESOURCE(g_thresholds, root3.z);
     return float4(direct_byte(thresholds, mean.r, 0u), direct_byte(thresholds, mean.g, 1u),
                   direct_byte(thresholds, mean.b, 2u), direct_byte(thresholds, mean.a, 3u));
 }
@@ -318,19 +339,19 @@ float stored_unorm16(float x)
 
 float4 PSResolveGlare(ScreenVertex i) : SV_Target
 {
-    Texture2DMS<float4> scene = ResourceDescriptorHeap[root1.x];
-    Texture2D<float4> sources = ResourceDescriptorHeap[root0.x];
-    SamplerState filter = SamplerDescriptorHeap[root0.w];
+    Texture2DMS<float4> scene = RESOURCE(g_scene_ms, root1.x);
+    Texture2D<float4> sources = RESOURCE(g_image0, root0.x);
+    SamplerState filter = SAMPLER(g_sampler, root0.w);
     precise const float2 uv = i.position.xy / float2(root2.xy);
     precise float3 glare = root0.x != kNone ? sources.Load(int3(int2(i.position.xy), 0)).rgb : float3(0, 0, 0);
     if (root0.y != kNone)
     {
-        Texture2D<float4> level = ResourceDescriptorHeap[root0.y];
+        Texture2D<float4> level = RESOURCE(g_image1, root0.y);
         glare += level.SampleLevel(filter, uv, 0.0).rgb;
     }
     if (root0.z != kNone)
     {
-        Texture2D<float4> level = ResourceDescriptorHeap[root0.z];
+        Texture2D<float4> level = RESOURCE(g_image2, root0.z);
         glare += level.SampleLevel(filter, uv, 0.0).rgb;
     }
     precise float4 sum = 0;

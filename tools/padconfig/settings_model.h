@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gekko/config_file.h"
+#include "gekko/display_geometry.h"  // GraphicsApiChoice
 #include "peripheral/action_map.h"
 
 namespace padconfig {
@@ -36,6 +37,9 @@ struct DisplayPrefs {
     bool frame_interpolation = false;
     double draw_distance = 1.0;
     bool fps_counter = false;
+    // Read by the game at start only. Auto is written as no line at all (the key removed), so a game build older than
+    // the key still starts with the file.
+    gekko::GraphicsApiChoice graphics_api = gekko::GraphicsApiChoice::Auto;
 
     friend bool operator==(const DisplayPrefs&, const DisplayPrefs&) = default;
 };

@@ -17,6 +17,8 @@
 // root2, root3: the weights of targets 0..7 (as float bits).
 // Pass constants (b1): the palette.
 
+#include "binding.hlsli"
+
 cbuffer Root : register(b0)
 {
     uint4 root0;
@@ -50,9 +52,21 @@ struct MorphDelta
     float3 normal;
 };
 
+#if defined(SHADOW_D3D11)
+StructuredBuffer<SkinVertex> g_source : register(t0);    // root0.x
+StructuredBuffer<MorphDelta> g_deltas : register(t1);    // root1.x
+RWByteAddressBuffer g_destination : register(u0);        // root0.y
+#endif
+
 float morph_weight(uint t)
 {
+#if defined(SHADOW_D3D11)
+    // FXC cannot index a vector's components by a run-time value; a local array of the eight weights it can.
+    const uint weights[8] = {root2.x, root2.y, root2.z, root2.w, root3.x, root3.y, root3.z, root3.w};
+    return asfloat(weights[t]);
+#else
     return asfloat(t < 4 ? root2[t] : root3[t - 4]);
+#endif
 }
 
 [numthreads(64, 1, 1)]
@@ -60,15 +74,17 @@ void CSSkin(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= root0.z)
         return;
-    StructuredBuffer<SkinVertex> source = ResourceDescriptorHeap[root0.x];
+    StructuredBuffer<SkinVertex> source = RESOURCE(g_source, root0.x);
+#if !defined(SHADOW_D3D11)
     RWStructuredBuffer<SkinnedVertex> destination = ResourceDescriptorHeap[root0.y];
+#endif
     const SkinVertex v = source[id.x];
     // precise: no fused multiply-add the driver could choose differently in another compilation (mesh.hlsl).
     precise float3 base_position = v.position;
     precise float3 base_normal = v.normal;
     if (root1.y != 0)
     {
-        StructuredBuffer<MorphDelta> deltas = ResourceDescriptorHeap[root1.x];
+        StructuredBuffer<MorphDelta> deltas = RESOURCE(g_deltas, root1.x);
         for (uint t = 0; t < root1.y; ++t)
         {
             const float w = morph_weight(t);
@@ -101,8 +117,14 @@ void CSSkin(uint3 id : SV_DispatchThreadID)
             }
         }
     }
+#if defined(SHADOW_D3D11)
+    const uint at = (root0.w + id.x) * 24u;
+    g_destination.Store3(at, asuint(position));
+    g_destination.Store3(at + 12u, asuint(normal));
+#else
     SkinnedVertex o;
     o.position = position;
     o.normal = normal;
     destination[root0.w + id.x] = o;
+#endif
 }

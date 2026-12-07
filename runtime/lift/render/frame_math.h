@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #include "render/frame.h"
 #include "render/view.h"
@@ -331,6 +332,31 @@ inline std::uint32_t packed(const Float4& c) {
         return static_cast<std::uint32_t>(std::lround(std::min(std::max(v, 0.0f), 1.0f) * 255.0f));
     };
     return byte(c.x) | (byte(c.y) << 8) | (byte(c.z) << 16) | (byte(c.w) << 24);
+}
+
+// The fog fields of a draw, particle or immediate block (DrawConstants, ParticleConstants, ImmediateConstants), filled
+// the same way by every backend: the fog word for the target's destination factor `dst`, the fog curve and colour,
+// and Far World V10a's void curve (zero when the packet has none).
+template <typename Block>
+inline void fill_fog(Block* block, const Recipe& fog, Blend dst) {
+    block->fog_enabled = fog_word(fog, dst);
+    block->fog_start = fog.fog_start;
+    block->fog_end = fog.fog_end;
+    block->fog_colour = packed(fog.fog_colour);
+    block->void_start = fog.void_start;
+    block->void_end = fog.void_end;
+    block->void_weight = fog.void_weight;
+}
+
+// Far World (FramePacket::far_world): a perspective view or pass is projected with no far plane (projection_of:
+// depth = near / z). `camera` is the camera the projection is built from; returns the scale of the canvas depth row
+// (canvas_depth_scale) for the far plane it had - 1 when nothing changes (no Far World, or a parallel camera).
+inline float far_world_projection(Camera* camera, bool far_world) {
+    if (!far_world || camera->parallel)
+        return 1.0f;
+    const float scale = canvas_depth_scale(true, camera->near_plane, camera->far_plane);
+    camera->far_plane = std::numeric_limits<float>::infinity();
+    return scale;
 }
 
 // Column-major, the HLSL default packing.

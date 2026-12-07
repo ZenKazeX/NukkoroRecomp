@@ -23,7 +23,15 @@
 //
 // Constant buffers: b1 the draw's light set, b2 the draw (one 256-byte block per draw in the frame ring).
 
+#include "binding.hlsli"
 #include "glare_tiles.hlsli"
+
+#if defined(SHADOW_D3D11)
+Texture2D<float4> g_texture : register(t0);       // the draw's texture (`texture`)
+SamplerState g_sampler : register(s0);            // `sampler_index`
+Texture2D<float4> g_environment : register(t1);   // bump-environment: the environment map (view_row[1].w)
+SamplerState g_environment_sampler : register(s1);  // ... its sampler (view_row[2].w)
+#endif
 
 cbuffer Lights : register(b1)
 {
@@ -168,8 +176,8 @@ MeshPixel VSMesh(MeshVertex v)
 
 float4 sample_texture(float2 uv)
 {
-    Texture2D<float4> image = ResourceDescriptorHeap[texture];
-    SamplerState filter = SamplerDescriptorHeap[sampler_index];
+    Texture2D<float4> image = RESOURCE(g_texture, texture);
+    SamplerState filter = SAMPLER(g_sampler, sampler_index);
     return image.Sample(filter, uv);
 }
 
@@ -224,8 +232,8 @@ float4 bump_environment(MeshPixel i)
     const float4 texel = texture != 0xFFFFFFFFu ? sample_texture(i.uv0) : float4(1, 1, 1, 1);
     precise const float2 shifted_uv = i.uv0 + view_row[0].w * (1.0 - 2.0 * i.env);
     const float h1 = texture != 0xFFFFFFFFu ? sample_texture(shifted_uv).a : 1.0;
-    Texture2D<float4> environment_map = ResourceDescriptorHeap[asuint(view_row[1].w)];
-    SamplerState environment_filter = SamplerDescriptorHeap[asuint(view_row[2].w)];
+    Texture2D<float4> environment_map = RESOURCE(g_environment, asuint(view_row[1].w));
+    SamplerState environment_filter = SAMPLER(g_environment_sampler, asuint(view_row[2].w));
     const float4 environment = environment_map.Sample(environment_filter, i.env);
     precise const float3 c0 = saturate(texel.rgb * i.colour.rgb);
     precise const float3 stage1 = saturate(c0 * saturate(1.0 - texel.a));

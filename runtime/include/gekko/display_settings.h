@@ -24,6 +24,8 @@
 //   * kDisplayOverlayChange - the UI thread: the FPS counter.
 //   * kDisplayGameChange    - the game thread, at the next host service: the screen ratio, the resolution scale,
 //                             the draw distance and the gameplay aspect.
+// The graphics API is in no group: the renderer is created with it at start, so a change takes effect at the next
+// start (the settings program writes it; the game never changes it while it runs).
 //
 // save() rewrites display.cfg in place: every byte of a line it does not own stays as it was (comments, blank lines,
 // keys it does not manage, line endings); a managed key's line keeps its key spelling, spacing and trailing comment
@@ -34,6 +36,8 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+
+#include "gekko/display_geometry.h"  // GraphicsApiChoice
 
 namespace gekko {
 
@@ -63,6 +67,9 @@ struct DisplaySettings {
     bool frame_interpolation = false;
     float draw_distance = 1.0f;  // 1 = the original game (the default) .. 8 (docs/DRAW_DISTANCE.md)
     bool fps_counter = false;
+    // The graphics API the renderer is created with at start (display.cfg graphics_api, SHADOW_GRAPHICS_API,
+    // --graphics-api): Auto = Direct3D 12, falling back to Direct3D 11. Start-up only: in no pickup group.
+    GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;
 };
 
 bool operator==(const DisplaySettings& a, const DisplaySettings& b) noexcept;

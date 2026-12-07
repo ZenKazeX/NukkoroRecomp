@@ -280,6 +280,9 @@ bool read_display(const std::string& text, DisplayPrefs& out, std::string* error
             c.draw_distance = scale;
         } else if (key == "fps_counter") {
             if (!display_bool(value, &c.fps_counter)) return fail("invalid fps_counter");
+        } else if (key == "graphics_api") {
+            if (!gekko::parse_graphics_api_choice(value, &c.graphics_api))
+                return fail("invalid graphics_api (auto, dx12, dx11)");
         } else {
             return fail("unknown key");
         }
@@ -325,7 +328,7 @@ std::string write_display(const std::string& text, const DisplayPrefs& before, c
     put(before.fullscreen_height != after.fullscreen_height, {"fullscreen_height"}, std::to_string(after.fullscreen_height));
     if (before.aspect != after.aspect) {
         // The older spellings of a fixed ratio would override the new value from a later line: the new one replaces them.
-        removed = {"aspect_ratio", "custom_aspect"};
+        removed.insert(removed.end(), {"aspect_ratio", "custom_aspect"});
         const char* name = after.aspect > 0.0 ? gekko::aspect_name(after.aspect) : nullptr;
         put(true, {"aspect"}, !(after.aspect > 0.0) ? std::string("auto") : name != nullptr ? std::string(name) : format_number(after.aspect));
     }
@@ -338,8 +341,15 @@ std::string write_display(const std::string& text, const DisplayPrefs& before, c
     put(before.frame_interpolation != after.frame_interpolation, {"frame_interpolation"}, spelled(after.frame_interpolation));
     put(before.draw_distance != after.draw_distance, {"draw_distance"}, format_number(after.draw_distance));
     put(before.fps_counter != after.fps_counter, {"fps_counter"}, spelled(after.fps_counter));
-    if (values.empty()) return text;
-    return cf::rewrite(remove_keys(text, removed), values);
+    if (before.graphics_api != after.graphics_api) {
+        // Automatic is the game's default: its line is removed instead of written, so a game build that does not know
+        // the key still starts with this file (an unknown key stops it).
+        if (after.graphics_api == gekko::GraphicsApiChoice::Auto) removed.push_back("graphics_api");
+        else put(true, {"graphics_api"}, gekko::graphics_api_choice_name(after.graphics_api));
+    }
+    if (values.empty() && removed.empty()) return text;
+    const std::string kept = remove_keys(text, removed);
+    return values.empty() ? kept : cf::rewrite(kept, values);
 }
 
 // ---- options.cfg --------------------------------------------------------------------------------------------------
@@ -467,6 +477,7 @@ DisplayPrefs merge(DisplayPrefs out, const DisplayPrefs& before, const DisplayPr
     PADCONFIG_MERGE(fullscreen_width) PADCONFIG_MERGE(fullscreen_height) PADCONFIG_MERGE(aspect)
     PADCONFIG_MERGE(render_scale) PADCONFIG_MERGE(msaa) PADCONFIG_MERGE(anisotropy) PADCONFIG_MERGE(render_rate)
     PADCONFIG_MERGE(vsync) PADCONFIG_MERGE(frame_interpolation) PADCONFIG_MERGE(draw_distance) PADCONFIG_MERGE(fps_counter)
+    PADCONFIG_MERGE(graphics_api)
     return out;
 }
 

@@ -92,7 +92,7 @@ void defaults_are_the_games() {
               d.fullscreen_height == s.fullscreen_height && d.aspect == s.aspect && d.render_scale == s.render_scale &&
               d.msaa == s.msaa && d.anisotropy == s.anisotropy && d.render_rate == s.render_rate && d.vsync == s.vsync &&
               d.frame_interpolation == s.frame_interpolation && d.draw_distance == static_cast<double>(s.draw_distance) &&
-              d.fps_counter == s.fps_counter,
+              d.fps_counter == s.fps_counter && d.graphics_api == s.graphics_api,
           "display defaults are the game's (gekko::DisplaySettings)");
     const OptionPrefs o;
     const gekko::PcSettings p;
@@ -195,6 +195,47 @@ void display_file() {
     check(!read_display("vsync = maybe\n", loaded, &error) && contains(error, "line 1"), "a bad display.cfg is reported");
     check(!game_display("vsync = maybe\n", game), "(the game refuses it too)");
     check(!read_display("colour = red\n", loaded, &error), "an unknown display.cfg key is reported like the game");
+}
+
+// graphics_api: read as the game reads it; Automatic (the default) is written as no line, so an older game still
+// starts with the file.
+void display_graphics_api() {
+    const std::string original = "# display\nvsync=true\n";
+    DisplayPrefs loaded;
+    std::string error;
+    gekko::DisplayConfig game;
+    check(read_display(original, loaded, &error) && loaded.graphics_api == gekko::GraphicsApiChoice::Auto,
+          "no graphics_api line: Automatic");
+    check(write_display(original, loaded, loaded) == original && !contains(original, "graphics_api"),
+          "Automatic unchanged: no graphics_api line written");
+
+    DisplayPrefs dx11 = loaded;
+    dx11.graphics_api = gekko::GraphicsApiChoice::D3D11;
+    const std::string written = write_display(original, loaded, dx11);
+    check(contains(written, "graphics_api=dx11\n") && contains(written, "# display\nvsync=true\n"),
+          "DirectX 11 is written as graphics_api=dx11, the other lines kept");
+    check(game_display(written, game) && game.graphics_api == gekko::GraphicsApiChoice::D3D11,
+          "the game reads graphics_api=dx11");
+    DisplayPrefs back;
+    check(read_display(written, back, nullptr) && back == dx11, "the program reads back DirectX 11");
+
+    DisplayPrefs dx12 = dx11;
+    dx12.graphics_api = gekko::GraphicsApiChoice::D3D12;
+    const std::string written12 = write_display(written, dx11, dx12);
+    check(contains(written12, "graphics_api=dx12\n") && !contains(written12, "dx11") &&
+              game_display(written12, game) && game.graphics_api == gekko::GraphicsApiChoice::D3D12,
+          "DirectX 12 replaces DirectX 11 and the game reads it");
+
+    const std::string automatic = write_display(written12, dx12, loaded);
+    check(automatic == original, "back to Automatic: the graphics_api line is removed");
+    check(game_display(automatic, game) && game.graphics_api == gekko::GraphicsApiChoice::Auto,
+          "the game reads Automatic");
+
+    check(game_display("GRAPHICS_API = DX11\n", game) && game.graphics_api == gekko::GraphicsApiChoice::D3D11,
+          "graphics_api is read in any case");
+    check(!read_display("graphics_api = vulkan\n", loaded, &error) && contains(error, "graphics_api"),
+          "an unknown graphics API is reported");
+    check(!game_display("graphics_api = vulkan\n", game), "(the game refuses it too)");
 }
 
 void options_file(const fs::path& dir) {
@@ -359,6 +400,7 @@ int main() {
     fs::create_directories(dir);
     defaults_are_the_games();
     display_file();
+    display_graphics_api();
     options_file(dir);
     controls_file(dir);
     pad_file(dir);

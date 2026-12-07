@@ -5,7 +5,13 @@
 //
 // Constant buffer b2: one 256-byte block per draw.
 
+#include "binding.hlsli"
 #include "glare_tiles.hlsli"
+
+#if defined(SHADOW_D3D11)
+Texture2D<float4> g_texture : register(t0);
+SamplerState g_sampler : register(s0);
+#endif
 
 cbuffer Immediate : register(b2)
 {
@@ -60,8 +66,8 @@ GLARE_TILES_ENTRY float4 PSImmediate(ImmediatePixel i) : SV_Target
     precise float4 result = i.colour;
     if (texture != 0xFFFFFFFFu)
     {
-        Texture2D<float4> image = ResourceDescriptorHeap[texture];
-        SamplerState filter = SamplerDescriptorHeap[sampler_index];
+        Texture2D<float4> image = RESOURCE(g_texture, texture);
+        SamplerState filter = SAMPLER(g_sampler, sampler_index);
         result *= image.Sample(filter, i.uv);
     }
     if (result.a <= cutoff)
