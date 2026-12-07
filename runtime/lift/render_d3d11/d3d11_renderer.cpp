@@ -1451,6 +1451,17 @@ bool D3D11Renderer::render(const FramePacket& packet, PresentMode mode, std::str
 
 bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t width, std::uint32_t height,
                                     std::vector<std::uint8_t>* rgba, std::string* error, bool commit_history) {
+    // A lost device (TDR, driver reset) named once with its reason and the frame it was first seen on: headless runs
+    // render only capture and history frames, and a later Map / create failure alone does not say why.
+    const auto lost = [this, &packet](const char* where) {
+        static bool reported = false;
+        const HRESULT reason = device_->GetDeviceRemovedReason();
+        if (reason != S_OK && !reported) {
+            reported = true;
+            std::fprintf(stderr, "[render] GPU device lost at %s, frame %llu (reason 0x%08X)\n", where,
+                         static_cast<unsigned long long>(packet.tick), static_cast<unsigned>(reason));
+        }
+    };
     GEKKO_PROFILE_ZONE("gpu/render-to-image");
     struct ReadEnd {
         std::atomic<const FramePacket*>& slot;
@@ -1471,8 +1482,10 @@ bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
         desc.Usage = D3D11_USAGE_STAGING;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &staging);
-        if (FAILED(hr))
+        if (FAILED(hr)) {
+            lost("capture create");
             return fail(error, "CreateTexture2D (capture)", hr);
+        }
     }
     Output output;
     output.width = width;
@@ -1505,6 +1518,7 @@ bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
     publish_render_stats();
     if (!ok || rgba == nullptr) {
         context_->Flush();
+        lost(ok ? "history frame" : "record");
         return ok;
     }
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1513,8 +1527,10 @@ bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
         hud_gpu_->poll(context_.Get());
         note_hud_gpu();
     }
-    if (FAILED(hr))
+    if (FAILED(hr)) {
+        lost("capture map");
         return fail(error, "could not map the capture", hr);
+    }
     rgba->resize(std::size_t{width} * height * 4);
     for (std::uint32_t y = 0; y < height; ++y)
         std::memcpy(rgba->data() + std::size_t{y} * width * 4,
