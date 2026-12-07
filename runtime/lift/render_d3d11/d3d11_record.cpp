@@ -628,13 +628,14 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 return;
             }
             const std::uint32_t samples = from_desc.samples;
+            const std::uint32_t low_byte = std::strcmp(name, "resolve") == 0 ? resolve_low_byte() : 0u;
             graph.add_pass(
                 name,
                 [&](d3d11::PassBuilder& p) {
                     p.read(from, Access::ShaderRead);
                     p.write(into, Access::RenderTarget, Load::Discard);
                 },
-                [this, from, into, samples, part, rect](d3d11::PassContext& c) {
+                [this, from, into, samples, part, rect, low_byte](d3d11::PassContext& c) {
                     ID3D11DeviceContext1* cl = c.context();
                     ID3D11RenderTargetView* rtv = c.rtv(into);
                     cl->OMSetRenderTargets(1, &rtv, nullptr);
@@ -647,6 +648,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     std::uint32_t root[16] = {};
                     root[4] = kBound;   // root1.x: the multisampled source (t3)
                     root[5] = samples;  // root1.y
+                    root[12] = low_byte;  // root3.x: diagnostics only
                     set_root(root, false);
                     ID3D11ShaderResourceView* srv = c.srv(from);
                     cl->PSSetShaderResources(3, 1, &srv);
@@ -1582,6 +1584,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     root[5] = samples;
                     root[8] = width;
                     root[9] = height;
+                    root[12] = resolve_low_byte();  // root3.x: diagnostics only
                     set_root(root, false);
                     ID3D11ShaderResourceView* images[4] = {c.srv(g.sources),
                                                            g.first != kNoResource ? c.srv(g.first) : nullptr,

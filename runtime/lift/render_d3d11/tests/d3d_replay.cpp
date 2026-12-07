@@ -12,7 +12,12 @@
 //       count of differing pixels changes is listed with the draw added, the differing pixels and whether each API
 //       repeats its own picture (the differences that only appear when draws interact).
 //     --repeat: every capture's packet twice more on each API (histories not committed): does an API repeat itself?
+//     --dump c:k,...: raw RGBA pictures (<out>/<name>-<api>.rgba, width x height x 4 bytes) of capture c: k = "all" the
+//       whole capture as recorded, "sN" draw N alone, "pN" the draws [0, N). With SHADOW_R2_RESOLVE_LOW_BYTE=1..5 set
+//       (non-shipping builds) the pictures hold the low byte of each 16-bit value: 1 the resolved mean, 2..5 sample
+//       0..3 - so five runs give every sample of a pixel on both APIs.
 
+#define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -197,6 +202,7 @@ int main(int argc, char** argv) {
     const std::string stream = argv[1];
     std::string out_dir = ".";
     std::set<int> isolate;
+    std::vector<std::pair<int, std::string>> dumps;  // capture, "all" | "sN" | "pN"
     bool png = false, variants = false, prefix = false, repeat = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
@@ -212,6 +218,15 @@ int main(int argc, char** argv) {
             prefix = true;
         else if (std::strcmp(argv[i], "--repeat") == 0)
             repeat = true;
+        else if (std::strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
+            std::stringstream list(argv[++i]);
+            std::string item;
+            while (std::getline(list, item, ',')) {
+                const std::size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                    dumps.emplace_back(std::atoi(item.substr(0, colon).c_str()), item.substr(colon + 1));
+            }
+        }
         else if (std::strcmp(argv[i], "--isolate") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
@@ -318,6 +333,41 @@ int main(int argc, char** argv) {
         }
         if (d.any != 0)
             list_pixels(rgba[0], rgba[1], r.width, 16, "  at ");
+        for (const auto& [capture, what] : dumps) {
+            if (capture != captures)
+                continue;
+            std::vector<std::uint8_t> pictures[2];
+            const std::uint32_t k = what.size() > 1 ? static_cast<std::uint32_t>(std::atoi(what.c_str() + 1)) : 0u;
+            for (int b = 0; b < 2; ++b) {
+                if (what == "all") {
+                    pictures[b] = rgba[b];
+                    continue;
+                }
+                render::FramePacket p = packets[b];
+                for (render::PassRecord& pass : p.passes) {
+                    if (what[0] == 'p')
+                        pass.draw_count = pass.first_draw >= k ? 0u : std::min(pass.draw_count, k - pass.first_draw);
+                    else if (k >= pass.first_draw && k < pass.first_draw + pass.draw_count) {
+                        pass.first_draw = k;
+                        pass.draw_count = 1;
+                    } else
+                        pass.draw_count = 0;
+                }
+                if (!backends[b].renderer.render_to_image(p, r.width, r.height, &pictures[b], &error, false)) {
+                    std::fprintf(stderr, "%s dump %d:%s: %s\n", backends[b].name, capture, what.c_str(), error.c_str());
+                    return 3;
+                }
+            }
+            for (int b = 0; b < 2; ++b) {
+                const std::string path = out_dir + "/c" + std::to_string(capture) + "-" + what + "-" + backends[b].name + ".rgba";
+                if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                    std::fwrite(pictures[b].data(), 1, pictures[b].size(), f);
+                    std::fclose(f);
+                }
+            }
+            std::printf("  dump %d:%s %ux%u: d3d12 vs d3d11 differing %zu\n", capture, what.c_str(), r.width, r.height,
+                        compare(pictures[0], pictures[1], nullptr).any);
+        }
         if (repeat) {
             // The same packet twice more on each API, histories not committed: second against third render.
             std::vector<std::uint8_t> again[2][2];

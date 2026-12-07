@@ -79,6 +79,19 @@ inline bool identity_blend_off() { static const bool on = env_switch("SHADOW_R2_
 inline bool fold_glare_composite() { static const bool on = env_switch("SHADOW_R2_FOLD_GLARE", true); return on; }
 inline bool glare_compute() { static const bool on = env_switch("SHADOW_R2_GLARE_COMPUTE", true); return on; }
 inline bool glare_tiles() { static const bool on = env_switch("SHADOW_R2_GLARE_TILES", true); return on; }
+// Diagnostics, as Direct3D 12's (renderer_d3d12.cpp resolve_low_byte; non-shipping): SHADOW_R2_RESOLVE_LOW_BYTE makes
+// the views' final resolves show the low byte of each 16-bit value: 1 the resolved mean, 2..5 sample 0..3 alone.
+inline std::uint32_t resolve_low_byte() {
+#if defined(GEKKO_SHIPPING)
+    return 0u;
+#else
+    static const std::uint32_t on = [] {
+        const char* v = std::getenv("SHADOW_R2_RESOLVE_LOW_BYTE");
+        return v != nullptr && v[0] >= '1' && v[0] <= '5' ? static_cast<std::uint32_t>(v[0] - '0') : 0u;
+    }();
+    return on;
+#endif
+}
 inline bool fold_under() {
     static const bool on = [] {
         const char* v = std::getenv("SHADOW_R2_FOLD_UNDER");
