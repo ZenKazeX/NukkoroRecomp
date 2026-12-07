@@ -12,6 +12,8 @@
 //       count of differing pixels changes is listed with the draw added, the differing pixels and whether each API
 //       repeats its own picture (the differences that only appear when draws interact).
 //     --repeat: every capture's packet twice more on each API (histories not committed): does an API repeat itself?
+//     --time c:n,...: capture c's packet n times on each API (read back every time, histories not committed): the
+//       mean and the median time of one render, per API.
 //     --dump c:k,...: raw RGBA pictures (<out>/<name>-<api>.rgba, width x height x 4 bytes) of capture c: k = "all" the
 //       whole capture as recorded, "sN" draw N alone, "pN" the draws [0, N). With SHADOW_R2_RESOLVE_LOW_BYTE=1..5 set
 //       (non-shipping builds) the pictures hold the low byte of each 16-bit value: 1 the resolved mean, 2..5 sample
@@ -19,6 +21,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -203,6 +206,7 @@ int main(int argc, char** argv) {
     std::string out_dir = ".";
     std::set<int> isolate;
     std::vector<std::pair<int, std::string>> dumps;  // capture, "all" | "sN" | "pN"
+    std::vector<std::pair<int, int>> timings;         // capture, renders
     bool png = false, variants = false, prefix = false, repeat = false;
     std::uint32_t samples = 4;
     for (int i = 2; i < argc; ++i) {
@@ -218,7 +222,15 @@ int main(int argc, char** argv) {
             prefix = true;
         else if (std::strcmp(argv[i], "--repeat") == 0)
             repeat = true;
-        else if (std::strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
+        else if (std::strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
+            std::stringstream list(argv[++i]);
+            std::string item;
+            while (std::getline(list, item, ',')) {
+                const std::size_t colon = item.find(':');
+                if (colon != std::string::npos)
+                    timings.emplace_back(std::atoi(item.substr(0, colon).c_str()), std::atoi(item.substr(colon + 1).c_str()));
+            }
+        } else if (std::strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
             std::stringstream list(argv[++i]);
             std::string item;
             while (std::getline(list, item, ',')) {
@@ -333,6 +345,30 @@ int main(int argc, char** argv) {
         }
         if (d.any != 0)
             list_pixels(rgba[0], rgba[1], r.width, 16, "  at ");
+        for (const auto& [capture, renders] : timings) {
+            if (capture != captures)
+                continue;
+            for (int b = 0; b < 2; ++b) {
+                std::vector<double> ms;
+                std::vector<std::uint8_t> timed;
+                for (int n = 0; n < renders + 8; ++n) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    if (!backends[b].renderer.render_to_image(packets[b], r.width, r.height, &timed, &error, false)) {
+                        std::fprintf(stderr, "%s time: %s\n", backends[b].name, error.c_str());
+                        return 3;
+                    }
+                    if (n >= 8)  // the first renders warm caches
+                        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                }
+                std::sort(ms.begin(), ms.end());
+                double sum = 0;
+                for (const double v : ms)
+                    sum += v;
+                std::printf("  time capture %d %ux%u %s: %zu renders, mean %.3f ms, median %.3f ms, fastest %.3f ms\n", capture,
+                            r.width, r.height, backends[b].name, ms.size(), ms.empty() ? 0.0 : sum / ms.size(),
+                            ms.empty() ? 0.0 : ms[ms.size() / 2], ms.empty() ? 0.0 : ms.front());
+            }
+        }
         for (const auto& [capture, what] : dumps) {
             if (capture != captures)
                 continue;

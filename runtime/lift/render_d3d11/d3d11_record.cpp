@@ -727,7 +727,8 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     ID3D11DeviceContext1* cl = c.context();
                     ID3D11RenderTargetView* rtv = c.rtv(target);
                     ID3D11DepthStencilView* dsv = read_only_depth ? c.dsv_read_only(t.depth) : c.dsv(t.depth);
-                    const bool tiles = glare_tiles != kNoResource;
+                    // TEMPORARY probe (dx11-parity): 1 = the sources by the plain shaders, every tile marked.
+                    const bool tiles = glare_tiles != kNoResource && tiles_probe() != 1u;
                     if (tiles) {
                         // G2: the tile marks at u1, after the one render target (glare_tiles.hlsli).
                         ID3D11UnorderedAccessView* uav = c.uav(glare_tiles);
@@ -812,6 +813,8 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                                 cl->IASetPrimitiveTopology(topology);
                             }
                             cl->DrawInstanced(6, batch->count, 0, 0);
+                            if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
+                                cl->Flush();
                             ++draws;
                             particles += batch->count;
                             continue;
@@ -917,8 +920,12 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             if (im->index_count != 0) {
                                 cl->IASetIndexBuffer(indices.buffer, DXGI_FORMAT_R32_UINT, indices.offset);
                                 cl->DrawIndexed(im->index_count, 0, 0);
+                                if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
+                                    cl->Flush();
                             } else {
                                 cl->Draw(im->vertex_count, 0);
+                                if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
+                                    cl->Flush();
                             }
                             if (on_canvas)
                                 cl->RSSetScissorRects(1, &full_scissor);
@@ -1022,6 +1029,8 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             bind(pipeline);
                             texture0(srv, block_data.sampler);
                             cl->DrawIndexed(sub.index_count, sub.first_index, 0);
+                            if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
+                                cl->Flush();
                             ++draws;
                         };
                         bool plain = false;
@@ -1329,6 +1338,11 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     root[2] = tile_rows;
                     set_root(root, true);
                     ID3D11UnorderedAccessView* uav = c.uav(tiles);
+                    if (tiles_probe() == 1u) {  // TEMPORARY probe: every tile marked
+                        const UINT ones[4] = {1u, 1u, 1u, 1u};
+                        cl->ClearUnorderedAccessViewUint(uav, ones);
+                        return;
+                    }
                     cl->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
                     cl->Dispatch((tile_columns + 7) / 8, (tile_rows + 7) / 8, 1);
                 });
@@ -1500,8 +1514,9 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
             }
             case PassKind::Glare:
                 if (glare_sources != kNoResource) {
+                    // TEMPORARY probe (dx11-parity): 2 = the marks are written but not used (whole resolve / capture).
                     add_glare(pass.glare, glare_sources, static_cast<std::size_t>(&pass - packet.passes.data()),
-                              glare_source_tiles);
+                              tiles_probe() == 2u ? kNoResource : glare_source_tiles);
                     glare_sources = kNoResource;
                     glare_source_tiles = kNoResource;
                 }

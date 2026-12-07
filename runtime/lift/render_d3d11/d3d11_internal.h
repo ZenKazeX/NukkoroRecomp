@@ -99,6 +99,14 @@ inline std::uint32_t resolve_low_byte() {
     return on;
 #endif
 }
+// TEMPORARY probe (dx11-parity, removed with the finding): SHADOW_D3D11_TILES_PROBE splits the tile path in two.
+inline std::uint32_t tiles_probe() {
+    static const std::uint32_t on = [] {
+        const char* v = std::getenv("SHADOW_D3D11_TILES_PROBE");
+        return v != nullptr && v[0] >= '1' && v[0] <= '9' ? static_cast<std::uint32_t>(v[0] - '0') : 0u;
+    }();
+    return on;
+}
 inline bool fold_under() {
     static const bool on = [] {
         const char* v = std::getenv("SHADOW_R2_FOLD_UNDER");
