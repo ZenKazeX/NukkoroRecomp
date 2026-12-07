@@ -53,9 +53,11 @@ struct Rng {
     }
 };
 
-constexpr std::uint32_t kOps = 22;
+constexpr std::uint32_t kOps = 28;
 const char* kNames[kOps] = {"a / b", "sqrt(|a|)", "sin(a)", "cos(a)", "length(a, b, a/2)", "fog factor", "a * b + b",
-                            "dot 4 (precise)", "dot 3 (precise)", "dot 2 (precise)", "length (native)", "SLENGTH", "mul(float4x4, v)", "dot 4 native", "dot 3 native", "dot 2 native", "a.b written out, not precise", "byte / 255", "a / 255", "lerp", "saturate(a * b)", "saturate(div)"};
+                            "dot 4 (precise)", "dot 3 (precise)", "dot 2 (precise)", "length (native)", "SLENGTH", "mul(float4x4, v)", "dot 4 native", "dot 3 native", "dot 2 native", "a.b written out, not precise", "byte / 255", "a / 255", "lerp", "saturate(a * b)", "saturate(div)",
+                            "mad(a, b, c) both", "FMad (12) vs mul, add (11)", "a * b + c written out", "mad chain of 4 both",
+                            "FMad chain (12) vs mul, add chain (11)", "FMad chain (12) vs dp4 (11)"};
 
 std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
     Rng r;
@@ -72,6 +74,7 @@ std::vector<float> inputs(std::uint32_t op, std::uint32_t n) {
         case 17: a = from_bits(r.next()); b = 0; break;
         case 18: case 20: case 21: a = r.uniform(-2.0f, 2.0f); b = r.uniform(-2.0f, 2.0f); break;
         case 19: a = r.uniform(0.0f, 1.0f); b = r.uniform(0.0f, 1.0f); break;
+        case 22: case 23: case 24: case 25: case 26: case 27: a = r.uniform(-4.0f, 4.0f); b = r.uniform(-4.0f, 4.0f); break;
         default: a = r.wide(); b = r.wide(); break;
         }
         v[2 * i] = a;
@@ -86,6 +89,9 @@ bool reference(std::uint32_t op, float a, float b, float* out) {
     case 0: *out = static_cast<float>(static_cast<double>(a) / static_cast<double>(b)); return true;
     case 1: *out = static_cast<float>(std::sqrt(static_cast<double>(std::fabs(a)))); return true;
     case 6: { volatile float p = a * b; *out = p + b; return true; }
+    // 22: the fused result (one rounding); 23, 24: the unfused one. Third operand as op_parity.hlsl makes it.
+    case 22: *out = std::fma(a, b, from_bits((bits(b) & 0xFFFFFF00u) | (bits(a) & 0xFFu))); return true;
+    case 23: case 24: { volatile float p = a * b; *out = p + from_bits((bits(b) & 0xFFFFFF00u) | (bits(a) & 0xFFu)); return true; }
     default: return false;
     }
 }

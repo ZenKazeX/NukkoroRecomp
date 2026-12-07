@@ -89,5 +89,46 @@ void CSOp(uint3 id : SV_DispatchThreadID)
         r = saturate(a * b);                       // mul_sat
     else if (op == 21u)
         r = saturate((a - b) / max(abs(a) + abs(b) - b, 1e-6));  // div_sat (fog factor shape)
+    else if (op >= 22u && op <= 27u)
+    {
+        // Multiply-add forms (dx11-parity): DXC writes mul(matrix, vector) of a column-major matrix as a chain of
+        // FMad operations; FXC writes the same source as separate mul and add instructions. Third and further
+        // operands are made from a and b by exact bit operations (no rounding before the operation under test).
+        const float c = asfloat((asuint(b) & 0xFFFFFF00u) | (asuint(a) & 0xFFu));
+        const float m0 = asfloat((asuint(a) & 0xFFFF0000u) | ((asuint(b) >> 3) & 0xFFFFu));
+        const float m1 = asfloat((asuint(b) & 0xFFFF0000u) | ((asuint(a) >> 5) & 0xFFFFu));
+        const float m2 = asfloat((asuint(a) & 0xFFFF0000u) | ((asuint(b) >> 7) & 0xFFFFu));
+        const float m3 = asfloat((asuint(b) & 0xFFFF0000u) | ((asuint(a) >> 2) & 0xFFFFu));
+        if (op == 22u)
+            r = mad(a, b, c);                      // the mad instruction / FMad operation on both
+        else if (op == 23u)
+        {
+#if defined(SHADOW_DXIL)
+            r = mad(a, b, c);                      // FMad (what DXC's mul() emits) ...
+#else
+            r = a * b + c;                         // ... against FXC's separate mul, add (what its mul() emits)
+#endif
+        }
+        else if (op == 24u)
+            r = a * b + c;                         // written out on both
+        else if (op == 25u)
+            r = mad(m3, 1.0, mad(m2, c, mad(m1, b, a * m0)));   // DXC's position chain, as mad on both
+        else if (op == 26u)
+        {
+#if defined(SHADOW_DXIL)
+            r = mad(m3, 1.0, mad(m2, c, mad(m1, b, a * m0)));
+#else
+            r = ((a * m0 + b * m1) + c * m2) + m3;  // FXC's mul(column-major matrix, vector)
+#endif
+        }
+        else
+        {
+#if defined(SHADOW_DXIL)
+            r = mad(m3, 1.0, mad(m2, c, mad(m1, b, a * m0)));
+#else
+            r = dot(float4(a, b, c, 1.0), float4(m0, m1, m2, m3));  // dp4 against the FMad chain
+#endif
+        }
+    }
     g_out.Store(i * 4u, asuint(r));
 }
