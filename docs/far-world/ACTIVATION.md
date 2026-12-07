@@ -450,3 +450,113 @@ Results (exe fc4, md5 ce4dbadf, merged with ds-integration 9b8c62b):
 - Speed vs step 19 (md5 3a0a3303), exclusive Westopolis: OFF x10 cycles 60.93 [60.88..61.45] -> 60.97 [60.80..61.53] G;
   ON x5 67.11 [66.99..67.27] -> 66.86 [66.62..67.19] G: inside the spread. Mad Matrix arena peak 439,904 bytes (step 19:
   178,720).
+
+### 10.6 Every far class follows the land; BREAK_BLAST (Westopolis roadblocks; user report 2026-12-03)
+
+Diagnosis: `distance-streaming-re\r9-westopolis-roadblock-popin\REPORT.md`. The "roadblocks" are BREAK_BLAST (0x001C,
+BLASTBREAK.BIN; 6 placements in stg0100 cmn) and ART GADGET records `barricade` / `block`. BREAK_BLAST had no far life
+(not in `kClasses`), so it kept the original 100 x range (400-600 units) under a land drawn to the horizon; the first
+eight classes had 8 x their authored range (2,400-11,200 units for the Westopolis props), still short of the horizon.
+A finite multiple of the authored range is a stand-in for the land's own visibility, so both were pop-in by design.
+
+- **BREAK_BLAST** (VERIFIED in the decompiles): create 0x800ECD2C (new 0x48, task group 0xB), ctor 0x800ED378, vtable
+  0x80525B58, deleting dtor 0x800ED020, update 0x800ECFA0. Constructor: entry transform into +0x30 (0x800ECF14:
+  0x800CA2FC / 0x800CA2BC), state +0x40 = 0, holder +0x38 from BLASTBREAK.BIN (0x800CE7D8), collider and hit callback
+  0x800ECDB0 through 0x801622EC (the same path as ELEC_FIREWALL / ELEC_BIGBLOCK / ART GADGET, held while inert), pose
+  0x800ECEC8. No random draw, effect, sound, task or layout-state write. Update (only while active): state 0 -> 1;
+  state 2 (set by the callback on a class-0x10 attack, score 0x17) -> Slot_Remove 0x8015AB78. Intact: state <= 1; pose
+  never changes. ClassLife {0x800ECD2C, 0x800ED020, 0x48, +0x40 <= 1, holder +0x38, Land, no switch, no re-placement}.
+  Liveness roots 0x800ECD2C / 0x800ED020 added (they are now named by the runtime).
+- **The first eight classes** (ART GADGET (ZONE), ART WORK (ZONE), STICK, SAVEPOINT, DASHPANEL, JUMP_BOARD) move from
+  Authored x8 to Land (R3). ART GADGET (ZONE) entries with a link id keep the original rule (`switch_driven`, unchanged).
+  Without a published host view Land still falls back to `props_scale` x the authored range.
+- **Oracle rule** (`far_world_popin_oracle_tests`): every class with an entity must follow the land; the zero pop-in check
+  counts only entries the Land rule governs (link-held ART GADGET entries are reported but keep the original rule).
+
+Results (exe fcfl2, md5 bf11dae4, branch `rewrite/ds-far-land` from ds-integration a84e827):
+- ctest 35 / 35 (build script now builds `shadow_recomp_generate` in the tests tree: `native_wait_points_retired_reach`
+  had failed on every earlier build of this worktree because `recomp_pruned.csv` was never generated there).
+- Oracle: 11,177 pop-in placements (was 21,670); BREAK_BLAST 0 of 180 (was 180), every moved class 0 except 5 link-held
+  ART GADGET entries; Westopolis BREAK_BLAST 0 of 6 (was 6 of 6, gap 12,967 / 13,734).
+- Gates: original 12 / 12 (E7 / E8 off); modern 10 / 12 with the recorded digests 3180204493e7 / 4700079a19a9.
+  Far World ON = OFF: Westopolis 315 / 315, Final Haunt 119 / 119, `rec-west1` 239 / 239 (3 and 4 jets),
+  `rec-madmatrix1` 469 / 469, `rec-dev1` 199 / 199, `rec-play1` all but the 84 mission pointer lines (as fc4).
+- Hand-over (`rec-west1` 4 jets): BREAK_BLAST 5 activations, 5 seen, 0 missing frames / parts lost / alpha dips / pose
+  jumps; the other classes' figures equal fc4's event for event (the ART GADGET parts-lost count 1,296 is fc4's too).
+  Entities ended by the far range: 0 (fc4: 285 on `rec-west1`, 46 on the Westopolis tape) - one lifetime per entry.
+- Arena peak 1,987,072 bytes (fc4 1,087,424) of 128 MiB, 0 failed allocations.
+- Speed vs fc4, Westopolis tape: OFF x10 equal (61.2-62.8 G both arms); **ON x5 +5.8 % cycles** (67.1-67.7 G ->
+  71.1-71.6 G; game thread 22.4-22.6 s -> 23.8-23.9 s): the cost of ~1,000 inactive props kept and drawn to the horizon.
+
+### 10.7 The r10 round: 23 more far classes, and emitter markers hidden (2026-12-03)
+
+Triage record: `distance-streaming-re\r10-unproven-far-triage\` (BRIEF.md, batch1/2/3_REPORT.md, pickup_REPORT.md: all
+122 "unproven" classes; verdicts FAR_OK / NEEDS_MECHANISM / NO / NONE with addresses). Architecture record:
+`distance-streaming-re\r11-streaming-architecture\REPORT.md` (one root cause: the render state exists only inside the
+gameplay object SetManager builds at range; the dominant remaining blocker is the homing target list 0x801E7E04).
+
+- **Added (Land range):** BRK_OBJ (the Westopolis breakable roadblocks the user saw), FOOTING, SECRET DISK, FIRE_RING,
+  FALL_HIWAY, FALL_LARGE, Fruit, CAGE (switch_link), POP FOOTING, ELEC_PILLAR, CATAPULT, MAGMA GUARD, CLOSE WALL,
+  ELEC_CIRCUIT (switch_link), UNBRK_CONTAINER, DAMAGE BLOCK, ELEC_SMALLPILLAR, CAPTURE_CAGE, MAGMA, MOVE_FOOTING,
+  FootingRoll, PLANE RAIL, ROCKET. Rows and addresses in `kClassLives`. Every create and constructor was scanned four
+  calls deep in the decompiles for random draws, effects, particle starts, sound emitters / requests, target-list
+  registration, switch writes, mission counters, slot removal / kill, WriteMisc / SetAux: none (the scanner caught the
+  known-bad ELEC_WALL, GOALRING, LONGSPRING and FIRE). CAGE and ELEC_CIRCUIT read their link from entry +0x22
+  (0x800CA248), as ELEC_BARRIER.
+- **Place functions now get (object, slot)**: UNBRK_CONTAINER's 0x800FC2C8 re-reads the entry pose into its body (a
+  separate allocation the put-back does not cover); the (object) placements ignore r4.
+- **Trade-offs:** MOVE_FOOTING / FootingRoll / PLANE RAIL keep their pose in a char-info block outside the object's
+  bytes, so only the unmoved state is intact: a moved one is destroyed at the range leave and built afresh far (the
+  original's respawn look, not one lifetime; DEVIATIONS A16). ROCKET's rocket body is made by its first update and
+  still appears at orig_seen. POP FOOTING / CLOSE WALL have a second holder whose timers are not put back (visual only).
+  BREAKWALL is held back: its constructor calls Slot_Remove when its BIN record is missing (0x80208F3C), not proven
+  impossible for every placement.
+- **Emitter markers (all far classes).** A model's first update runs 0x8015FE5C(holder, 0x8016A0E4) -> 0x801673C0 ->
+  RpClumpForAllAtomics(0x80167D28): every atomic whose geometry has the int user data ATTR_PTCL_PTCLCATEGORY,
+  ATTR_PTCL_PTCLID and ATTR_PTCL_PTCLFLAG (none -1, flag bit 2 clear) gets a particle emitter and its render bit
+  (flags byte +2, bit 0x04) set to the static byte 0x805F2B28 (hidden). The original builds and updates the object at
+  orig_seen, so the marker geometry is never seen; an inactive far object never updates and drew it until its
+  activation (hand-over traces fl3: Fruit 32 activations seen, 3 parts drawn far -> 2 from the activation frame, 888
+  frames "parts lost"; ART GADGET 1,296 frames since the first far classes). `hide_emitter_markers` applies the same
+  render bit right after each far construction (no emitter: that stays the first update's job at the activation).
+
+Results of the 23 classes (exe fcfl3, md5 30bbde69): ctest 35 / 35; original gate 12 / 12 (E7 / E8 off); modern 10 / 12
+with the recorded digests 3180204493e7 / 4700079a19a9; Far World ON = OFF on every checkpoint line: Westopolis 315,
+Final Haunt 119, `rec-west1` 239 (3 and 4 jets), `rec-play1` 419 (the 84 mission-pointer lines of earlier builds now
+equal too), `rec-madmatrix1` 469, `rec-dev1` 199. Hand-over: BRK_OBJ 30 activations seen, BREAK_BLAST 5, UNBRK_CONTAINER
+1, MOVE_FOOTING 2: 0 missing frames / alpha dips / pose jumps (Fruit parts: the marker, fixed above). Oracle: 9,630 pop-in
+placements (11,177 at fl2), none of a Land class. Speed vs fl2 (Westopolis, not exclusive of the spike's build): OFF x10
+62.75 -> 62.78 G (equal); ON x5 73.33 [71.87..77.32] -> 75.15 [74.17..76.63] G (+2.5 %, noisy).
+
+Marker fix (exe fcfl4, md5 59031920; ctest 35 / 35 after adding its five data addresses 0x805F2500, 0x805F2B28,
+0x805F5BE0 / E4 / E8 to the liveness roots): `rec-west1` ON (4 jets) 239 / 239 lines equal to OFF; 95 markers hidden; Fruit
+parts lost 888 -> 0 frames, ART GADGET 1,296 -> 92. The 92 remaining frames are 8 objects whose part count falls 2 -> 1 -> 0
+several frames AFTER their activation frame (not on it): the player breaking them (INFERRED: OFF has no draw trace).
+
+### 10.8 Origin poses, the pose guard, ADB tasks, savestates (2026-12-04; HOLDER_ADOPTION.md 8)
+
+- **Motion-driven models are drawn at the world origin when built far** (r12 1-central-city / 3-lethal-highway,
+  VERIFIED): 0x801637C0 skips parts whose record +0x38 bit 0 is set and writes the pose only into the holder's motion
+  list (+0x58, 0x80418328); only the update's holder tick 0x80163394 places them. A **first-pose step** (the pose half
+  of the tick once: 0x80416EF4 per motion node without flag bits 1 / 2, no 0x800159AC, then RwFrameUpdateObjects
+  0x8048827C on the parts with the record bit; after every far construction and in every holder scaffold) is in the
+  code, but it does NOT place these models (VERIFIED: Central City with the guard off still shows the CAGE tower and
+  the springs at the origin, `checks_w2c\ccg0.png`); the missing step is open.
+- **The pose guard** (the safety net, generic): after every far construction, holder scaffold, deactivation and
+  holder put-back, every atomic of the holder (with or without its render bit: the glare layer draws atomics without
+  it) must lie within its model's scaled bound (morph-target sphere x LTM scale + 500) of the entry; a class whose state
+  places it off its entry by data (a `place` function: ELEC_BIGBLOCK waits 1,000 below its entry) fails only when the
+  part sits at the world origin instead. A failure ends the entity, ends every other inactive entity of the class, and
+  stops far life for the class for the run (`pose undefined`, trace `pose_off` / `pose_undefined`). Measured stops:
+  CAGE, FALL_LARGE, ART WORK (Lethal Highway: the motion-driven `skybeams`, glare layer 13), ART GADGET (Final Haunt).
+  `SHADOW_FAR_POSE_GUARD=0` turns it off (measuring only).
+- **TextureChangeMgr ADB task** (latent, r12 3): SetRecord 0x80162EB4 -> 0x8004FA40 makes one stage-lifetime task per
+  source clump (ctor 0x8004F4A8, Task::Task returning to 0x8004F4CC; manager 0x80571C00, de-duplicated by 0x8004FD20,
+  never pruned). A far run made it an entity's orphan, destroyed with the entity while the manager kept it. Now a far
+  run links it under its live parent at once (the stage group, as the original's first SetRecord of that source) and
+  keeps it counted; no far life owns it (`ADB tasks kept`, trace `adb_task`).
+- **Savestates with Far World on** (r12 tool bugs a / b): a load drops every entity / holder record, restarts the far
+  arena's bookkeeping above the restored region's committed bytes (a missing region is mapped again, empty), and the
+  first layout pass after the load salvages the restored arena content: objects the game owns (active far entities,
+  adopted holders' owners) stay, every other arena model leaves the layer worlds; entries get new entities from that
+  pass on (`far_life_hook::state_loaded`, `FarArena::after_load`, `salvage`).

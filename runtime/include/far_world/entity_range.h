@@ -4,8 +4,9 @@
 // ENEMY_SPLIT.md).
 //
 // A layout entry of a far class (far_class() below) has ONE real object of its class, built by the class's own factory
-// and constructor from its own entry when the camera first comes within its far range (props_scale x the authored
-// range), and kept for one continuous lifetime:
+// and constructor from its own entry when the camera first comes within its far range (the land's own visibility:
+// the host horizon and the region gate; props_scale x the authored range without a host view), and kept for one
+// continuous lifetime:
 //  * INACTIVE while the original game would not have the object: its task joins no part of the task tree (no update,
 //    gate or callback runs), its slot is not bound, no collider is registered, no layout state is written, no sound is
 //    requested (gekko/far_life_hook.h). It is drawn: its constructor put the model into its layer world, placed from
@@ -41,7 +42,7 @@ class NativeSetManager;
 namespace gekko::far_world {
 
 struct Config {
-    float props_scale = 8.0f;     // far range of the eligible classes, in multiples of the authored range
+    float props_scale = 8.0f;     // far range without a host view (legacy renderer), x the authored range
     float leave_margin = 0.1f;    // a far life ends beyond far range * (1 + margin) + 50
 };
 void set_config(const Config& config) noexcept;
@@ -62,6 +63,13 @@ bool far_class(std::string_view name) noexcept;
 // props_scale x the authored range, Land = the land's own visibility (host horizon + the region gate, rule R3).
 enum class FarRangeRule : u8 { None, Authored, Land };
 FarRangeRule far_range_rule(std::string_view name) noexcept;
+
+// Holder adoption (design B, docs/far-world/HOLDER_ADOPTION.md): the classes whose model holder is owned by the layout
+// entry while the gameplay object keeps the original lifecycle (the original create at orig_seen, the original
+// destruction at the range leave). The entry's holder is built early by a scaffold far construction (only its model
+// holder is kept) and handed to the original constructor at orig_seen instead of a new one. True for the classes the
+// table enables by default (SHADOW_FAR_HOLDER_CLASSES overrides it at run time; SHADOW_FAR_HOLDER=0 turns B off).
+bool holder_adoption_class(std::string_view name) noexcept;
 
 // Installs the far lives (Far World on). `set` is the native layout manager (its pass is the seam: far lives begin
 // and end around it, orig_seen comes from the range owner's admitted spawns); without it nothing is installed.
@@ -109,6 +117,10 @@ struct Stats {
     // activation, unlinked at each deactivation (ACTIVATION.md section 10.5).
     u64 orphans_linked = 0;
     u64 orphans_unlinked = 0;
+    // TextureChangeMgr ADB tasks a far run made: joined their live (stage-group) parent at once, never an entity's orphan.
+    u64 adb_tasks_kept = 0;
+    // Particle-emitter marker atomics hidden after far constructions (the first update's render bit; ACTIVATION.md 10.7).
+    u64 emitter_markers_hidden = 0;
 };
 const Stats& stats() noexcept;
 

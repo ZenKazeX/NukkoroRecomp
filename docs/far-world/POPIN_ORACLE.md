@@ -36,7 +36,7 @@ listed although it shows nothing - INFERRED).
   22 in Mad Matrix; ELEC_FIREWALL 45 / ELEC_BIGBLOCK 36 in stg0200);
 - Mad Matrix holds its 14 ELEC_BARRIER placements; 44 stages read.
 
-Totals: 44 stages, 26,567 placements, 21,670 pop-in placements (none of a Land class; 21,700 before ELEC_BOMB).
+Totals: 44 stages, 26,567 placements, 11,177 pop-in placements (none of a Land class; 21,670 before ACTIVATION 10.6, 21,700 before ELEC_BOMB).
 
 ## 3. Verdicts (`popin_classes.tsv`)
 
@@ -55,12 +55,12 @@ stands: its constructor 0x801F9CA4 draws the random generator four times (0x8040
 
 | Class | Stages | Placements | Pop-in placements | Gap median / max | Rule | Verdict |
 |---|---|---|---|---|---|---|
-| ART GADGET | 32 | 6769 | 6255 | 18285 / 43225 | authored_x8 | far |
-| ART GADGET ZONE | 12 | 1615 | 1479 | 8266 / 34853 | authored_x8 | far |
-| ART WORK | 19 | 1202 | 1091 | 18351 / 45436 | authored_x8 | far |
+| ART GADGET | 32 | 6769 | 5 (link-held entries, original rule; 6255 before 10.6) | 14411 / 20687 | land | far |
+| ART GADGET ZONE | 12 | 1615 | 0 (was 1479 before ACTIVATION 10.6) | - | land | far |
+| ART WORK | 19 | 1202 | 0 (was 1091 before ACTIVATION 10.6) | - | land | far |
 | SETCOLLISION | 28 | 1020 | 1016 | 22810 / 49153 | original | original |
 | RING | 42 | 990 | 961 | 22461 / 48220 | original | unproven |
-| STICK | 22 | 841 | 841 | 15191 / 41950 | authored_x8 | far |
+| STICK | 22 | 841 | 0 (was 841 before ACTIVATION 10.6) | - | land | far |
 | EGG_PAWN | 13 | 498 | 446 | 318 / 43861 | original | original |
 | BK_SOLDIER | 18 | 402 | 400 | 24032 / 48838 | original | original |
 | MOVE_FOOTING | 20 | 403 | 399 | 24446 / 47023 | original | unproven |
@@ -72,18 +72,18 @@ stands: its constructor 0x801F9CA4 draws the random generator four times (0x8040
 | DOOR | 14 | 264 | 264 | 12862 / 40510 | original | original |
 | Fruit | 10 | 221 | 221 | 15044 / 38127 | original | unproven |
 | BK_WINGLARGE | 11 | 203 | 203 | 19593 / 46080 | original | original |
-| DASHPANEL | 17 | 193 | 193 | 14939 / 42322 | authored_x8 | far |
+| DASHPANEL | 17 | 193 | 0 (was 193 before ACTIVATION 10.6) | - | land | far |
 | CONTAINER | 19 | 191 | 189 | 22146 / 43300 | original | unproven |
 | GUN_SOLDIER | 10 | 187 | 187 | 12676 / 35351 | original | original |
 | GUN_ROBOT | 10 | 182 | 182 | 24465 / 43291 | original | original |
-| BREAK_BLAST | 9 | 180 | 180 | 14126 / 46979 | original | unproven |
+| BREAK_BLAST | 9 | 180 | 0 (was 180 before ACTIVATION 10.6) | - | land | far |
 | ELEC_WALL | 2 | 171 | 171 | 32308 / 40931 | original | unproven |
-| SAVEPOINT | 23 | 166 | 165 | 16404 / 40527 | authored_x8 | far |
+| SAVEPOINT | 23 | 166 | 0 (was 165 before ACTIVATION 10.6) | - | land | far |
 | ELEC_PANEL | 1 | 164 | 164 | 24019 / 39074 | original | unproven |
-| JUMP_BOARD | 19 | 161 | 158 | 18099 / 42194 | authored_x8 | far |
+| JUMP_BOARD | 19 | 161 | 0 (was 158 before ACTIVATION 10.6) | - | land | far |
 | ITEM_BOX | 25 | 152 | 146 | 12867 / 40969 | original | unproven |
 | FOOTING | 3 | 143 | 143 | 22485 / 33043 | original | unproven |
-| ART WORK ZONE | 5 | 159 | 136 | 12949 / 32142 | authored_x8 | far |
+| ART WORK ZONE | 5 | 159 | 0 (was 136 before ACTIVATION 10.6) | - | land | far |
 | SET_VEHICLE | 22 | 132 | 130 | 25226 / 49205 | original | original |
 | BK_GIANT | 6 | 121 | 121 | 30706 / 43456 | original | original |
 | BK_WINGSMALL | 9 | 118 | 118 | 15488 / 30474 | original | original |

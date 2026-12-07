@@ -277,6 +277,20 @@ int main() {
         for (const char* name : {"SPRING", "HINTRING", "RING", "CONTAINER", "ELEC_WALL", "PARTICLE", "an unknown name"})
             require(!gekko::far_world::far_class(name), std::string("(A) far: ") + name);
 
+        // Holder adoption (HOLDER_ADOPTION.md): SPACEGADGET and CONTAINER follow the land with the entry's holder, are no
+        // far class (no entity, no create / destructor activation); ELEC_WALL stays at the original rule (its early
+        // holder has no defined pose).
+        {
+            namespace fw = gekko::far_world;
+            for (const char* name : {"SPACEGADGET", "CONTAINER"})
+                require(fw::holder_adoption_class(name) && fw::far_range_rule(name) == fw::FarRangeRule::Land &&
+                            !fw::far_class(name),
+                        std::string("(A) holder adoption class: ") + name);
+            require(!fw::holder_adoption_class("ELEC_WALL") && fw::far_range_rule("ELEC_WALL") == fw::FarRangeRule::None,
+                    "(A) ELEC_WALL is not a holder adoption class by default");
+            require(!fw::holder_adoption_class("ART GADGET"), "(A) a far class is not a holder adoption class");
+        }
+
         arena_tests();
 
         // (B) + the OFF reference run: Far World off installs nothing; the original spawns at 500.
@@ -383,7 +397,8 @@ int main() {
         // (I) ELEC_BARRIER (switch-aware, far range = the land's): entry 7 at x = 20000, link 6; the eye at 400. It got no
         // entity in (D)-(H): no host view, so its range was 8x the authored one.
         require(gekko::far_world::far_class("ELEC_BARRIER") && gekko::far_world::far_class("ELEC_FIREWALL") &&
-                    gekko::far_world::far_class("ELEC_BIGBLOCK") && gekko::far_world::far_class("ELEC_BOMB"),
+                    gekko::far_world::far_class("ELEC_BIGBLOCK") && gekko::far_world::far_class("ELEC_BOMB") &&
+                    gekko::far_world::far_class("BREAK_BLAST"),
                 "(I) an ELEC far class is not far");
         const u64 spawns_before = gekko::far_world::stats().far_spawns;
         on.pass(400.0f);

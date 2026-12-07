@@ -59,6 +59,12 @@ inline Free free = nullptr;
 using SlotReleased = void (*)(Cpu& cpu, u32 slot, u32 flags_before);
 inline SlotReleased slot_released = nullptr;
 
+// Told by the savestate loader (gekko/savestate.cpp) after a state was restored: the entity range starts its records
+// over (the far arena's bookkeeping, every entity / holder record; the next layout pass salvages what the restored
+// timeline still holds in the arena). Null while Far World is off.
+using StateLoaded = void (*)(Cpu& cpu);
+inline StateLoaded state_loaded = nullptr;
+
 // SHADOW_HEAP_LOG (measurement, both modes): told of every OS heap allocation and free the game itself makes (never
 // an inactive entity's), after it is served. Null otherwise.
 using HeapObserver = void (*)(Cpu& cpu, char kind, u32 size, u32 pointer);

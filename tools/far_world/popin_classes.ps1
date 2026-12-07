@@ -16,7 +16,10 @@ param(
     [string]$Workspace = 'H:\ShadowTheHedgehogDiskGC_Extract',
     [string]$Repo = (Resolve-Path "$PSScriptRoot\..\..").Path,
     [string[]]$FarClasses = @('ART WORK', 'ART WORK ZONE', 'ART GADGET', 'ART GADGET ZONE', 'STICK', 'JUMP_BOARD',
-                              'DASHPANEL', 'SAVEPOINT', 'ELEC_BARRIER', 'ELEC_FIREWALL', 'ELEC_BIGBLOCK', 'ELEC_BOMB')
+                              'DASHPANEL', 'SAVEPOINT', 'ELEC_BARRIER', 'ELEC_FIREWALL', 'ELEC_BIGBLOCK', 'ELEC_BOMB',
+                              'BREAK_BLAST', 'BRK_OBJ',
+                              'FOOTING', 'SECRET DISK', 'FIRE_RING', 'FALL_HIWAY', 'FALL_LARGE', 'Fruit', 'CAGE', 'POP FOOTING', 'ELEC_PILLAR', 'CATAPULT', 'MAGMA GUARD', 'CLOSE WALL', 'ELEC_CIRCUIT', 'UNBRK_CONTAINER',
+                              'DAMAGE BLOCK', 'ELEC_SMALLPILLAR', 'CAPTURE_CAGE', 'MAGMA', 'MOVE_FOOTING', 'FootingRoll', 'PLANE RAIL', 'ROCKET')
 )
 $ErrorActionPreference = 'Stop'
 $factories = Import-Csv -Delimiter "`t" "$Workspace\distance-streaming-re\01-set-objects-ranges\factories.tsv"

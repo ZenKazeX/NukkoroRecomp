@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 
+#include "gekko/far_life_hook.h"
 #include "gekko/guest_memory.h"
 #include "gekko/profiling.h"
 #include "gekko/system.h"
@@ -850,6 +851,8 @@ bool load_state(System& system, const std::filesystem::path& path, std::string* 
             system.gameplay_scheduler()->discard_traversals();
         }
     }
+    // Far World (gekko/far_life_hook.h): the entity range's records belong to the replaced timeline.
+    if (far_life_hook::state_loaded != nullptr) far_life_hook::state_loaded(system.cpu());
     GEKKO_PROFILE_VALUE(blob.size());
     // A load is a discontinuity for every plot and counter slope in every
     // subsystem: this mark is where the in-stage benchmark route begins.

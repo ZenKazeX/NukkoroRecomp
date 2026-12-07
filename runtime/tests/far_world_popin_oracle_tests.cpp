@@ -14,8 +14,8 @@
 // (far / original / unproven / none), evidence. The rule of each class comes from the entity layer itself
 // (far_world::far_range_rule), so the oracle follows the code.
 //
-// Checks: the table's "far" rows are exactly the classes the entity layer gives an entity; no enemy-coupled or local
-// volume class gets one; ZERO pop-in placements for every Land class on every stage; Mad Matrix holds its 14
+// Checks: the table's "far" rows are exactly the classes the entity layer gives an entity, and every one follows the
+// land (Land rule); no enemy-coupled or local volume class gets one; ZERO pop-in placements for every Land class on every stage; Mad Matrix holds its 14
 // ELEC_BARRIER placements. Usage: far_world_popin_oracle_tests <main.dol> <popin_classes.tsv> [rows.tsv]
 #include <algorithm>
 #include <array>
@@ -179,6 +179,10 @@ int main(int argc, char** argv) {
     for (const auto& [id, c] : classes) {
         const bool entity = fw::far_range_rule(c.name) != fw::FarRangeRule::None;
         check(entity == (c.verdict == "far"), "table verdict and entity layer disagree: " + c.name);
+        // Every far class follows the land (ACTIVATION.md 10.6): a finite multiple of the authored range still pops in
+        // under a land drawn to the horizon, so no far class may keep it.
+        if (entity)
+            check(fw::far_range_rule(c.name) == fw::FarRangeRule::Land, "a far class does not follow the land: " + c.name);
         const fw::Category cat = fw::class_category(c.name);
         if (cat == fw::Category::EnemyCoupled || cat == fw::Category::LocalVolume)
             check(!entity && c.verdict == "original", "an enemy-coupled / local class is not original: " + c.name);
@@ -216,7 +220,7 @@ int main(int argc, char** argv) {
             horizons.push_back(far_world::horizon_of(extent, far_world::Vec3{e[0], e[1], e[2]}, 30000.0f));
 
         struct StageClass {
-            std::uint64_t placements = 0, popin = 0, event_enabled = 0;
+            std::uint64_t placements = 0, popin = 0, event_enabled = 0, land_popin = 0;
             std::vector<double> gaps;
         };
         std::map<std::uint16_t, StageClass> per_class;
@@ -243,7 +247,9 @@ int main(int argc, char** argv) {
             }
             fw::FarRangeRule rule = fw::far_range_rule(c.name);
             // ART GADGET (ZONE) entries with a link id keep the original rule (entity_range.cpp switch_driven).
-            if ((c.name == "ART GADGET" || c.name == "ART GADGET ZONE") && e.link != 0u) rule = fw::FarRangeRule::None;
+            if ((c.name == "ART GADGET" || c.name == "ART GADGET ZONE") && e.link != 0u) {
+                rule = fw::FarRangeRule::None;
+            }
             const double authored = 100.0 * e.range;
             double gap = 0.0;
             for (std::size_t k = 0; k < eyes.size(); ++k) {
@@ -260,7 +266,10 @@ int main(int argc, char** argv) {
                 ++popin_total;
                 sc.gaps.push_back(gap);
                 t.gaps.push_back(gap);
-                if (rule == fw::FarRangeRule::Land) ++land_popin;
+                if (rule == fw::FarRangeRule::Land) {
+                    ++land_popin;
+                    ++sc.land_popin;
+                }
             }
         }
         for (auto& [id, sc] : per_class) {
@@ -274,7 +283,7 @@ int main(int argc, char** argv) {
                              static_cast<unsigned long long>(sc.placements), static_cast<unsigned long long>(sc.popin),
                              static_cast<unsigned long long>(sc.event_enabled), median, worst);
             if (fw::far_range_rule(c.name) == fw::FarRangeRule::Land)
-                check(sc.popin == 0u, "a Land class pops in: " + stage + " " + c.name);
+                check(sc.land_popin == 0u, "a Land class pops in: " + stage + " " + c.name);
         }
     }
     if (rows != nullptr) std::fclose(rows);

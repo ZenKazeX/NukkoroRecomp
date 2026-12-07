@@ -40,6 +40,12 @@ public:
     bool open(GuestMemory& memory);
     bool is_open() const noexcept { return memory_ != nullptr; }
 
+    // After a savestate load (docs/far-world/HOLDER_ADOPTION.md 8.5): the load restored (or unmapped) the region with the
+    // saved timeline's bytes. The bookkeeping starts over: a missing region is mapped anew (empty, returns false); a
+    // restored one keeps every byte (objects of the saved timeline may still live there) and the heap continues above
+    // its committed prefix, so nothing of the old content is ever handed out again (returns true).
+    bool after_load(GuestMemory& memory);
+
     // The private stack's top (r1 for a far life's constructor or destructor; 16-byte aligned, back chain 0).
     u32 stack_top() const noexcept { return kBase + kStackBytes - 0x40u; }
 

@@ -31,6 +31,24 @@ bool FarArena::open(GuestMemory& memory) {
     return true;
 }
 
+bool FarArena::after_load(GuestMemory& memory) {
+    const GuestMemory::Region* region = memory.region_at(kBase);
+    if (region == nullptr || region->base != kBase) {
+        memory_ = nullptr;  // the load unmapped it: map it again, empty
+        open(memory);
+        return false;
+    }
+    memory_ = &memory;
+    committed_end_ = kBase + region->committed;
+    top_ = std::max(committed_end_, kBase + kStackBytes);
+    free_.clear();
+    used_.clear();
+    stats_.live_blocks = 0;
+    stats_.live_bytes = 0;
+    stats_.top = top_;
+    return true;
+}
+
 bool FarArena::grow_to(u32 end) {
     if (end <= committed_end_) return true;
     if (end - kBase > kSize) return false;
