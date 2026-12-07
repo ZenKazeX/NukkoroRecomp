@@ -657,8 +657,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
         };
 
         auto add_draw_pass = [&](const PassRecord* pass, const char* name, ResourceId target,
-                                 const TextureDesc& target_desc, Load target_load, bool glare_sources,
-                                 ResourceId glare_tiles = kNoResource) {
+                                 const TextureDesc& target_desc, Load target_load, bool glare_sources) {
             const Load depth_load = first ? Load::Clear : Load::Keep;
             first = false;
             const Camera& camera = pass != nullptr && pass->has_camera ? pass->camera : view.camera;
@@ -690,8 +689,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 name,
                 [&](d3d11::PassBuilder& p) {
                     p.write(target, Access::RenderTarget, target_load);
-                    if (glare_tiles != kNoResource)
-                        p.write(glare_tiles, Access::UnorderedAccess, Load::Keep);
                     if (read_only_depth)
                         p.read(t.depth, Access::DepthRead);
                     else
@@ -718,7 +715,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                         p.read(image, Access::ShaderRead);
                 },
                 [this, pass, &packet, &t, &draws, &skip, &particles, &immediates, &hud_deferred, &light_block,
-                 &bind_block, &bind_ps_texture, light_constants, target, target_desc, glare_sources, glare_tiles,
+                 &bind_block, &bind_ps_texture, light_constants, target, target_desc, glare_sources,
                  read_only_depth, pass_view, pass_view_projection, canvas_placement, canvas_depth, canvas_scissor,
                  full_scissor, pass_snapshots, history, &skin_element, &skin_origin](d3d11::PassContext& c) {
                     if (pass == nullptr)
@@ -727,15 +724,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     ID3D11DeviceContext1* cl = c.context();
                     ID3D11RenderTargetView* rtv = c.rtv(target);
                     ID3D11DepthStencilView* dsv = read_only_depth ? c.dsv_read_only(t.depth) : c.dsv(t.depth);
-                    // TEMPORARY probe (dx11-parity): 1 = the sources by the plain shaders, every tile marked.
-                    const bool tiles = glare_tiles != kNoResource && tiles_probe() != 1u;
-                    if (tiles) {
-                        // G2: the tile marks at u1, after the one render target (glare_tiles.hlsli).
-                        ID3D11UnorderedAccessView* uav = c.uav(glare_tiles);
-                        cl->OMSetRenderTargetsAndUnorderedAccessViews(1, &rtv, dsv, 1, 1, &uav, nullptr);
-                    } else {
-                        cl->OMSetRenderTargets(1, &rtv, dsv);
-                    }
+                    cl->OMSetRenderTargets(1, &rtv, dsv);
                     c.full_viewport(target);
                     cl->RSSetScissorRects(1, &full_scissor);
                     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -769,7 +758,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                                                              ? &packet.particle_batches[draw.particles]
                                                              : nullptr;
                             const Pipeline* pipeline =
-                                mesh_pipeline(Program::Particles, base_recipe, colour.samples, false, tiles, false, false);
+                                mesh_pipeline(Program::Particles, base_recipe, colour.samples, false, false, false);
                             if (batch == nullptr || batch->count == 0 ||
                                 std::size_t{batch->first} + batch->count > packet.particles.size() || pipeline == nullptr) {
                                 skip(pipeline == nullptr ? SkipReason::ParticlePipeline : SkipReason::ParticleBatch, d);
@@ -813,8 +802,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                                 cl->IASetPrimitiveTopology(topology);
                             }
                             cl->DrawInstanced(6, batch->count, 0, 0);
-                            if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
-                                cl->Flush();
                             ++draws;
                             particles += batch->count;
                             continue;
@@ -826,7 +813,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             const bool lines = im != nullptr && (im->topology == Topology::Lines ||
                                                                  im->topology == Topology::LineStrip);
                             const Pipeline* pipeline =
-                                mesh_pipeline(Program::Immediate, base_recipe, colour.samples, lines, tiles, false, false);
+                                mesh_pipeline(Program::Immediate, base_recipe, colour.samples, lines, false, false);
                             if (im == nullptr || pipeline == nullptr || im->vertex_count == 0 ||
                                 std::size_t{im->first_vertex} + im->vertex_count > packet.immediate_vertices.size() ||
                                 std::size_t{im->first_index} + im->index_count > packet.immediate_indices.size()) {
@@ -920,12 +907,8 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             if (im->index_count != 0) {
                                 cl->IASetIndexBuffer(indices.buffer, DXGI_FORMAT_R32_UINT, indices.offset);
                                 cl->DrawIndexed(im->index_count, 0, 0);
-                                if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
-                                    cl->Flush();
                             } else {
                                 cl->Draw(im->vertex_count, 0);
-                                if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
-                                    cl->Flush();
                             }
                             if (on_canvas)
                                 cl->RSSetScissorRects(1, &full_scissor);
@@ -1000,7 +983,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                         auto issue = [&](Program program, const Recipe& recipe, const DrawConstants& block_data,
                                          ID3D11ShaderResourceView* srv, bool plain = false) {
                             const Pipeline* pipeline =
-                                mesh_pipeline(program, recipe, colour.samples, false, tiles, plain, false);
+                                mesh_pipeline(program, recipe, colour.samples, false, plain, false);
                             if (pipeline == nullptr) {
                                 skip(SkipReason::MeshPipeline, d);
                                 return;
@@ -1029,8 +1012,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             bind(pipeline);
                             texture0(srv, block_data.sampler);
                             cl->DrawIndexed(sub.index_count, sub.first_index, 0);
-                            if (tiles_probe() == 3u)  // TEMPORARY probe: the driver's batch ends after every draw
-                                cl->Flush();
                             ++draws;
                         };
                         bool plain = false;
@@ -1081,10 +1062,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                                 issue(Program::Dual, recipe, second, extra_texture->texture.srv.Get());
                             }
                         }
-                    }
-                    if (tiles) {
-                        // The marks' UAV goes before a later pass reads them.
-                        cl->OMSetRenderTargets(0, nullptr, nullptr);
                     }
                 });
         };
@@ -1151,8 +1128,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                                        r[8] = gain_bits;
                                    });
         };
-        auto capture_level_compute = [&](ResourceId resolved_sources, const TextureDesc& level, float gain,
-                                         ResourceId tiles) {
+        auto capture_level_compute = [&](ResourceId resolved_sources, const TextureDesc& level, float gain) {
             TextureDesc partial_desc;
             partial_desc.width = level.width;
             partial_desc.height = height;
@@ -1169,16 +1145,14 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 "glare rows",
                 [&](d3d11::PassBuilder& p) {
                     p.read(resolved_sources, Access::ShaderRead);
-                    if (tiles != kNoResource)
-                        p.read(tiles, Access::ShaderRead);
                     p.write(partial, Access::UnorderedAccess, Load::Discard);
                 },
-                [this, resolved_sources, tiles, partial, w, h, lw, lh, per_group](d3d11::PassContext& c) {
+                [this, resolved_sources, partial, w, h, lw, lh, per_group](d3d11::PassContext& c) {
                     ID3D11DeviceContext1* cl = c.context();
                     cl->CSSetShader(cs_glare_rows_.Get(), nullptr, 0);
                     std::uint32_t root[16] = {};
                     root[0] = kBound;
-                    root[1] = tiles != kNoResource ? kBound : kNoShaderResource;
+                    root[1] = kNoShaderResource;  // no tile marks: every source row is read (glare.hlsl CSGlareRows)
                     root[2] = kBound;
                     root[4] = w;
                     root[5] = h;
@@ -1188,10 +1162,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     set_root(root, true);
                     ID3D11ShaderResourceView* source = c.srv(resolved_sources);
                     cl->CSSetShaderResources(0, 1, &source);
-                    if (tiles != kNoResource) {
-                        ID3D11ShaderResourceView* marks = c.srv(tiles);
-                        cl->CSSetShaderResources(4, 1, &marks);
-                    }
                     ID3D11UnorderedAccessView* uav = c.uav(partial);
                     cl->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
                     cl->Dispatch((lw + per_group - 1) / per_group, (h + 15) / 16, 1);
@@ -1319,79 +1289,24 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 }
             return true;
         };
-        const std::uint32_t tile_columns = (width + 15) / 16, tile_rows = (height + 15) / 16;
-        auto add_tiles_clear = [&]() {
-            TextureDesc tiles_desc;
-            tiles_desc.width = tile_columns;
-            tiles_desc.height = tile_rows;
-            tiles_desc.format = DXGI_FORMAT_R32_UINT;
-            tiles_desc.unordered_access = true;
-            const ResourceId tiles = graph.create_texture("glare tiles", tiles_desc);
-            graph.add_pass(
-                "glare tiles clear", [&](d3d11::PassBuilder& p) { p.write(tiles, Access::UnorderedAccess, Load::Discard); },
-                [this, tiles, tile_columns, tile_rows](d3d11::PassContext& c) {
-                    ID3D11DeviceContext1* cl = c.context();
-                    cl->CSSetShader(cs_glare_tiles_clear_.Get(), nullptr, 0);
-                    std::uint32_t root[16] = {};
-                    root[0] = kBound;
-                    root[1] = tile_columns;
-                    root[2] = tile_rows;
-                    set_root(root, true);
-                    ID3D11UnorderedAccessView* uav = c.uav(tiles);
-                    if (tiles_probe() == 1u) {  // TEMPORARY probe: every tile marked
-                        const UINT ones[4] = {1u, 1u, 1u, 1u};
-                        cl->ClearUnorderedAccessViewUint(uav, ones);
-                        return;
-                    }
-                    cl->CSSetUnorderedAccessViews(2, 1, &uav, nullptr);
-                    cl->Dispatch((tile_columns + 7) / 8, (tile_rows + 7) / 8, 1);
-                });
-            return tiles;
-        };
-        auto add_tile_resolve = [&](ResourceId from, const TextureDesc& from_desc, ResourceId tiles, ResourceId into) {
-            const std::uint32_t samples = from_desc.samples, w = width, h = height;
-            graph.add_pass(
-                "glare resolve",
-                [&](d3d11::PassBuilder& p) {
-                    p.read(from, Access::ShaderRead);
-                    p.read(tiles, Access::ShaderRead);
-                    p.write(into, Access::RenderTarget, Load::Clear);
-                },
-                [this, from, tiles, into, samples, w, h, tile_columns, tile_rows](d3d11::PassContext& c) {
-                    ID3D11DeviceContext1* cl = c.context();
-                    ID3D11RenderTargetView* rtv = c.rtv(into);
-                    cl->OMSetRenderTargets(1, &rtv, nullptr);
-                    c.full_viewport(into);
-                    bind_screen(Screen::ResolveTiles, false);
-                    std::uint32_t root[16] = {};
-                    root[0] = kBound;
-                    root[1] = tile_columns;
-                    root[2] = w;
-                    root[3] = h;
-                    root[4] = kBound;
-                    root[5] = samples;
-                    set_root(root, false);
-                    ID3D11ShaderResourceView* marks = c.srv(tiles);
-                    cl->VSSetShaderResources(4, 1, &marks);
-                    ID3D11ShaderResourceView* source = c.srv(from);
-                    cl->PSSetShaderResources(3, 1, &source);
-                    cl->DrawInstanced(6, tile_columns * tile_rows, 0, 0);
-                });
-        };
-        auto add_glare = [&](const GlareParams& g, ResourceId sources_ms, std::size_t glare_pass, ResourceId tiles) {
+        // The sources are resolved and captured whole. Direct3D 12 marks the 16 x 16 tiles its source draws reach
+        // (shaders/glare_tiles.hlsli, G2) and skips the others; this backend has no tile marks: measured
+        // (pc-engine/dx11-parity RESULT.md), the marking pixel shaders (a UAV write, [earlydepthstencil]) changed what
+        // the blended source draws left in the multisampled 8-bit sources target on Direct3D 11 - with the marks unused,
+        // 1,265 pixels of a 1080p frame had a sample that differed from the same frame drawn by the plain shaders, 0 on
+        // Direct3D 12 - and the marked path was slower here than the whole one (1.73 against 1.56 ms a 1080p render).
+        // The whole resolve is the result the tiles are specified to reproduce.
+        auto add_glare = [&](const GlareParams& g, ResourceId sources_ms, std::size_t glare_pass) {
             TextureDesc single = sources_desc;
             single.samples = 1;
             const ResourceId sources = graph.create_texture("glare sources resolved", single);
-            if (tiles != kNoResource)
-                add_tile_resolve(sources_ms, sources_desc, tiles, sources);
-            else
-                add_resolve("glare resolve", sources_ms, sources_desc, sources);
+            add_resolve("glare resolve", sources_ms, sources_desc, sources);
             const bool compute_capture_fits =
                 width <= 254u * level_a.width && std::uint64_t{width} * height * 255u < (std::uint64_t{1} << 32);
             const bool compute = compute_capture_fits && glare_compute();
             ResourceId a = kNoResource, b = kNoResource;
             if (g.level_a) {
-                a = compute ? capture_level_compute(sources, level_a, g.gain_a, tiles)
+                a = compute ? capture_level_compute(sources, level_a, g.gain_a)
                             : capture_level(sources, level_a, g.gain_a);
                 a = blur(a, level_a, g.taps_a[0], g.spread_a, 0);
                 a = blur(a, level_a, g.taps_a[1], g.spread_a, 1);
@@ -1490,7 +1405,6 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
         };
 
         ResourceId glare_sources = kNoResource;
-        ResourceId glare_source_tiles = kNoResource;
         ResourceId snapshot_texture = kNoResource;
         for (const PassRecord& pass : packet.passes) {
             if (pass.view != v)
@@ -1503,22 +1417,16 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                 if (first)
                     add_scene_pass(nullptr);
                 const bool fresh = glare_sources == kNoResource;
-                if (fresh) {
+                if (fresh)
                     glare_sources = graph.create_texture("glare sources", sources_desc);
-                    if (sources_desc.samples > 1 && glare_tiles())
-                        glare_source_tiles = add_tiles_clear();
-                }
                 add_draw_pass(&pass, "glare sources", glare_sources, sources_desc, fresh ? Load::Clear : Load::Keep,
-                              true, glare_source_tiles);
+                              true);
                 break;
             }
             case PassKind::Glare:
                 if (glare_sources != kNoResource) {
-                    // TEMPORARY probe (dx11-parity): 2 = the marks are written but not used (whole resolve / capture).
-                    add_glare(pass.glare, glare_sources, static_cast<std::size_t>(&pass - packet.passes.data()),
-                              tiles_probe() == 2u ? kNoResource : glare_source_tiles);
+                    add_glare(pass.glare, glare_sources, static_cast<std::size_t>(&pass - packet.passes.data()));
                     glare_sources = kNoResource;
-                    glare_source_tiles = kNoResource;
                 }
                 break;
             case PassKind::Snapshot:
@@ -1757,7 +1665,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                             const ImmediateDraw& im = packet.immediates[draw.immediate];
                             const bool lines = im.topology == Topology::Lines || im.topology == Topology::LineStrip;
                             const Pipeline* pipeline =
-                                mesh_pipeline(Program::Immediate, draw.recipe, 1u, lines, false, false, true);
+                                mesh_pipeline(Program::Immediate, draw.recipe, 1u, lines, false, true);
                             if (pipeline == nullptr || im.vertex_count == 0 ||
                                 std::size_t{im.first_vertex} + im.vertex_count > packet.immediate_vertices.size() ||
                                 std::size_t{im.first_index} + im.index_count > packet.immediate_indices.size())

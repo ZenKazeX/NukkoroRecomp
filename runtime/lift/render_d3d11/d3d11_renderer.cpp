@@ -19,30 +19,23 @@
 
 #include "render11_cs_glare_columns.h"
 #include "render11_cs_glare_rows.h"
-#include "render11_cs_glare_tiles_clear.h"
 #include "render11_cs_skin.h"
 #include "render11_ps_base.h"
-#include "render11_ps_base_tiles.h"
 #include "render11_ps_depth_bits.h"
 #include "render11_ps_dual.h"
-#include "render11_ps_dual_tiles.h"
 #include "render11_ps_environment.h"
-#include "render11_ps_environment_tiles.h"
 #include "render11_ps_glare_blur.h"
 #include "render11_ps_glare_box.h"
 #include "render11_ps_glare_capture.h"
 #include "render11_ps_glare_composite.h"
 #include "render11_ps_glare_merge.h"
 #include "render11_ps_immediate.h"
-#include "render11_ps_immediate_tiles.h"
 #include "render11_ps_particle.h"
-#include "render11_ps_particle_tiles.h"
 #include "render11_ps_resolve.h"
 #include "render11_ps_resolve_glare.h"
 #include "render11_ps_scale.h"
 #include "render11_ps_texture.h"
 #include "render11_vs_fullscreen.h"
-#include "render11_vs_glare_tiles.h"
 #include "render11_vs_immediate.h"
 #include "render11_vs_mesh.h"
 #include "render11_vs_particle.h"
@@ -261,14 +254,12 @@ void D3D11Renderer::destroy() {
     skin_buffer_.Reset();
     skin_capacity_ = 0;
     samplers_.clear();
-    vs_mesh_.Reset(), vs_particle_.Reset(), vs_immediate_.Reset(), vs_fullscreen_.Reset(), vs_glare_tiles_.Reset();
+    vs_mesh_.Reset(), vs_particle_.Reset(), vs_immediate_.Reset(), vs_fullscreen_.Reset();
     ps_base_.Reset(), ps_environment_.Reset(), ps_dual_.Reset(), ps_particle_.Reset(), ps_immediate_.Reset();
-    ps_base_tiles_.Reset(), ps_environment_tiles_.Reset(), ps_dual_tiles_.Reset(), ps_particle_tiles_.Reset(),
-        ps_immediate_tiles_.Reset();
     ps_texture_.Reset(), ps_resolve_.Reset(), ps_scale_.Reset(), ps_depth_bits_.Reset(), ps_glare_capture_.Reset(),
         ps_glare_blur_.Reset(), ps_glare_box_.Reset(), ps_glare_merge_.Reset(), ps_glare_composite_.Reset(),
         ps_resolve_glare_.Reset();
-    cs_glare_rows_.Reset(), cs_glare_columns_.Reset(), cs_glare_tiles_clear_.Reset(), cs_skin_.Reset();
+    cs_glare_rows_.Reset(), cs_glare_columns_.Reset(), cs_skin_.Reset();
     layout_mesh_.Reset(), layout_particle_.Reset(), layout_immediate_.Reset();
     blend_opaque_.Reset(), blend_composite_.Reset(), depth_off_.Reset(), raster_screen_.Reset();
     info_queue_.Reset();
@@ -324,17 +315,11 @@ bool D3D11Renderer::create_shaders(std::string* error) {
     SHADOW_VS(vs_particle_, kRender11VSParticle)
     SHADOW_VS(vs_immediate_, kRender11VSImmediate)
     SHADOW_VS(vs_fullscreen_, kRender11VSFullscreen)
-    SHADOW_VS(vs_glare_tiles_, kRender11VSGlareTiles)
     SHADOW_PS(ps_base_, kRender11PSBase)
     SHADOW_PS(ps_environment_, kRender11PSEnvironment)
     SHADOW_PS(ps_dual_, kRender11PSDual)
     SHADOW_PS(ps_particle_, kRender11PSParticle)
     SHADOW_PS(ps_immediate_, kRender11PSImmediate)
-    SHADOW_PS(ps_base_tiles_, kRender11PSBaseTiles)
-    SHADOW_PS(ps_environment_tiles_, kRender11PSEnvironmentTiles)
-    SHADOW_PS(ps_dual_tiles_, kRender11PSDualTiles)
-    SHADOW_PS(ps_particle_tiles_, kRender11PSParticleTiles)
-    SHADOW_PS(ps_immediate_tiles_, kRender11PSImmediateTiles)
     SHADOW_PS(ps_texture_, kRender11PSTexture)
     SHADOW_PS(ps_resolve_, kRender11PSResolve)
     SHADOW_PS(ps_scale_, kRender11PSScale)
@@ -347,7 +332,6 @@ bool D3D11Renderer::create_shaders(std::string* error) {
     SHADOW_PS(ps_resolve_glare_, kRender11PSResolveGlare)
     SHADOW_CS(cs_glare_rows_, kRender11CSGlareRows)
     SHADOW_CS(cs_glare_columns_, kRender11CSGlareColumns)
-    SHADOW_CS(cs_glare_tiles_clear_, kRender11CSGlareTilesClear)
     SHADOW_CS(cs_skin_, kRender11CSSkin)
 #undef SHADOW_VS
 #undef SHADOW_PS
@@ -948,11 +932,11 @@ void D3D11Renderer::release_scope(Scope scope) {
 // ---- pipelines -----------------------------------------------------------------------------------------------------
 
 const D3D11Renderer::Pipeline* D3D11Renderer::mesh_pipeline(Program program, const Recipe& recipe,
-                                                            std::uint32_t samples, bool lines, bool tiles, bool plain,
+                                                            std::uint32_t samples, bool lines, bool plain,
                                                             bool no_depth) {
     const PipelineKey key{static_cast<std::uint8_t>(program), static_cast<std::uint8_t>(recipe.src),
                           static_cast<std::uint8_t>(recipe.dst), static_cast<std::uint8_t>(recipe.cull),
-                          recipe.depth_test, recipe.depth_write, samples, lines, tiles, plain, no_depth};
+                          recipe.depth_test, recipe.depth_write, samples, lines, plain, no_depth};
     if (last_pipeline_ != nullptr && !(key < last_pipeline_key_) && !(last_pipeline_key_ < key))
         return last_pipeline_;
     if (const auto found = pipelines_.find(key); found != pipelines_.end()) {
@@ -964,17 +948,17 @@ const D3D11Renderer::Pipeline* D3D11Renderer::mesh_pipeline(Program program, con
     p.vs = vs_mesh_.Get();
     p.layout = layout_mesh_.Get();
     switch (program) {
-    case Program::Base: p.ps = tiles ? ps_base_tiles_.Get() : ps_base_.Get(); break;
-    case Program::Environment: p.ps = tiles ? ps_environment_tiles_.Get() : ps_environment_.Get(); break;
-    case Program::Dual: p.ps = tiles ? ps_dual_tiles_.Get() : ps_dual_.Get(); break;
+    case Program::Base: p.ps = ps_base_.Get(); break;
+    case Program::Environment: p.ps = ps_environment_.Get(); break;
+    case Program::Dual: p.ps = ps_dual_.Get(); break;
     case Program::Particles:
         p.vs = vs_particle_.Get();
-        p.ps = tiles ? ps_particle_tiles_.Get() : ps_particle_.Get();
+        p.ps = ps_particle_.Get();
         p.layout = layout_particle_.Get();
         break;
     case Program::Immediate:
         p.vs = vs_immediate_.Get();
-        p.ps = tiles ? ps_immediate_tiles_.Get() : ps_immediate_.Get();
+        p.ps = ps_immediate_.Get();
         p.layout = layout_immediate_.Get();
         break;
     }
@@ -1059,10 +1043,6 @@ void D3D11Renderer::bind_screen(Screen screen, bool composite_blend) {
     case Screen::Under: ps = ps_texture_.Get(); break;
     case Screen::Scale: ps = ps_scale_.Get(); break;
     case Screen::ResolveGlare: ps = ps_resolve_glare_.Get(); break;
-    case Screen::ResolveTiles:
-        vs = vs_glare_tiles_.Get();
-        ps = ps_resolve_.Get();
-        break;
     }
     c->VSSetShader(vs, nullptr, 0);
     c->PSSetShader(ps, nullptr, 0);

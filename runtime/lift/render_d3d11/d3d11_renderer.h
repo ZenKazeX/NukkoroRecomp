@@ -6,7 +6,7 @@
 // Same as Direct3D 12, by construction: the packets, the handles and their lifetimes (generations, scopes, releases
 // deferred to the last packet naming them), the resource worker (textures decoded and meshes converted off the game
 // thread), the frame plan (views, passes in authored order, skinning once per mesh x palette x morph, snapshots,
-// histories, the glare chain with its G1 integer capture and G2 tiles, the B3a composite folded into the resolve,
+// histories, the glare chain with its G1 integer capture, the B3a composite folded into the resolve,
 // fold-under, the deterministic shader resolve, the present scale and the full-resolution HUD), the shaders (one HLSL
 // source; shaders/binding.hlsli), the blend / depth / cull mapping, the exact opaque write and every skip reason.
 //
@@ -195,17 +195,17 @@ private:
 
     enum class Program : std::uint8_t { Base, Environment, Dual, Particles, Immediate };
     enum class Screen : std::uint8_t {
-        GlareCapture, GlareBlur, GlareBox, GlareMerge, GlareComposite, Resolve, DepthBits, Under, Scale, ResolveGlare, ResolveTiles
+        GlareCapture, GlareBlur, GlareBox, GlareMerge, GlareComposite, Resolve, DepthBits, Under, Scale, ResolveGlare
     };
-    enum class Compute : std::uint8_t { GlareRows, GlareColumns, GlareTilesClear, Skin };
+    enum class Compute : std::uint8_t { GlareRows, GlareColumns, Skin };
     struct PipelineKey {
         std::uint8_t program, src, dst, cull;
         bool depth_test, depth_write;
         std::uint32_t samples;
-        bool lines, tiles, plain, no_depth;
+        bool lines, plain, no_depth;
         bool operator<(const PipelineKey& o) const {
-            return std::tie(program, src, dst, cull, depth_test, depth_write, samples, lines, tiles, plain, no_depth) <
-                   std::tie(o.program, o.src, o.dst, o.cull, o.depth_test, o.depth_write, o.samples, o.lines, o.tiles,
+            return std::tie(program, src, dst, cull, depth_test, depth_write, samples, lines, plain, no_depth) <
+                   std::tie(o.program, o.src, o.dst, o.cull, o.depth_test, o.depth_write, o.samples, o.lines,
                             o.plain, o.no_depth);
         }
     };
@@ -292,7 +292,7 @@ private:
     bool create_shaders(std::string* error);
     bool create_samplers(std::uint32_t anisotropy, std::string* error);
     const Pipeline* mesh_pipeline(Program program, const Recipe& recipe, std::uint32_t samples, bool lines,
-                                  bool tiles, bool plain, bool no_depth);
+                                  bool plain, bool no_depth);
     // Binds a mesh pipeline's states (only what changed since the last bind).
     void bind(const Pipeline* pipeline);
     void bind_screen(Screen screen, bool composite_blend);
@@ -320,13 +320,11 @@ private:
     bool tearing_ = false;
 
     // Shaders and their input layouts (made once at create).
-    Com<ID3D11VertexShader> vs_mesh_, vs_particle_, vs_immediate_, vs_fullscreen_, vs_glare_tiles_;
+    Com<ID3D11VertexShader> vs_mesh_, vs_particle_, vs_immediate_, vs_fullscreen_;
     Com<ID3D11PixelShader> ps_base_, ps_environment_, ps_dual_, ps_particle_, ps_immediate_;
-    Com<ID3D11PixelShader> ps_base_tiles_, ps_environment_tiles_, ps_dual_tiles_, ps_particle_tiles_,
-        ps_immediate_tiles_;
     Com<ID3D11PixelShader> ps_texture_, ps_resolve_, ps_scale_, ps_depth_bits_, ps_glare_capture_, ps_glare_blur_,
         ps_glare_box_, ps_glare_merge_, ps_glare_composite_, ps_resolve_glare_;
-    Com<ID3D11ComputeShader> cs_glare_rows_, cs_glare_columns_, cs_glare_tiles_clear_, cs_skin_;
+    Com<ID3D11ComputeShader> cs_glare_rows_, cs_glare_columns_, cs_skin_;
     Com<ID3D11InputLayout> layout_mesh_, layout_particle_, layout_immediate_;
     // Fixed-function states of the screen passes.
     Com<ID3D11BlendState> blend_opaque_, blend_composite_;

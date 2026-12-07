@@ -78,14 +78,6 @@ inline bool exact_alpha_enabled() { static const bool on = env_switch("SHADOW_R2
 inline bool identity_blend_off() { static const bool on = env_switch("SHADOW_R2_IDENTITY_BLEND_OFF", false); return on; }
 inline bool fold_glare_composite() { static const bool on = env_switch("SHADOW_R2_FOLD_GLARE", true); return on; }
 inline bool glare_compute() { static const bool on = env_switch("SHADOW_R2_GLARE_COMPUTE", true); return on; }
-// The glare sources' tile marks (shaders/glare_tiles.hlsli, G2) are OFF by default on Direct3D 11: the sources are
-// resolved and captured whole, which is the result the tiles are specified to reproduce. Measured (pc-engine/dx11-parity
-// PROBLEM_MAP.md 9, per-sample dumps of both APIs): on Direct3D 12 the picture with and without the tiles is the same
-// bits (0 pixels with a differing sample in a 1080p frame); on Direct3D 11 it is not (1,265 pixels, the glare one
-// 16-bit step off over a whole source), because the sources drawn by the tile-marking pixel shaders (a UAV write,
-// [earlydepthstencil]) land differently in the multisampled 8-bit target than the same draws by the plain shaders.
-// SHADOW_R2_GLARE_TILES=1 turns them on (non-shipping builds), for measuring.
-inline bool glare_tiles() { static const bool on = env_switch("SHADOW_R2_GLARE_TILES", false); return on; }
 // Diagnostics, as Direct3D 12's (renderer_d3d12.cpp resolve_low_byte; non-shipping): SHADOW_R2_RESOLVE_LOW_BYTE makes
 // the views' final resolves show the low byte of each 16-bit value: 1 the resolved mean, 2..5 sample 0..3 alone.
 inline std::uint32_t resolve_low_byte() {
@@ -98,14 +90,6 @@ inline std::uint32_t resolve_low_byte() {
     }();
     return on;
 #endif
-}
-// TEMPORARY probe (dx11-parity, removed with the finding): SHADOW_D3D11_TILES_PROBE splits the tile path in two.
-inline std::uint32_t tiles_probe() {
-    static const std::uint32_t on = [] {
-        const char* v = std::getenv("SHADOW_D3D11_TILES_PROBE");
-        return v != nullptr && v[0] >= '1' && v[0] <= '9' ? static_cast<std::uint32_t>(v[0] - '0') : 0u;
-    }();
-    return on;
 }
 inline bool fold_under() {
     static const bool on = [] {
