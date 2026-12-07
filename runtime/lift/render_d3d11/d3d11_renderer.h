@@ -255,9 +255,16 @@ private:
         // Makes sure the next `bytes` of writes fit without renaming the buffer: when they would not, the next write
         // renames it first. A draw's blocks are all written after one reserve, so none of them is renamed away
         // before the draw reads it (a rename makes every block written before it unreadable by later draws).
+        // The generation moves HERE, not at that write: a block cached from before (a light set, the zero palette)
+        // is then rewritten by its owner's generation check before the draw. Moving it only at the next write let a
+        // draw reuse a cached light block, rename the buffer with its own draw block, and read the light set (its
+        // loop counts) from the renamed buffer's undefined memory: the GPU hang (TDR) of W5-rerun.
         void reserve(std::uint32_t bytes) noexcept {
-            if (offset_ + bytes > capacity_)
+            if (!fresh_ && offset_ + bytes > capacity_) {
                 fresh_ = true;
+                ++generation_;
+                advanced_ = true;
+            }
         }
         std::uint64_t generation() const noexcept { return generation_; }
         std::uint32_t used() const noexcept { return offset_; }
@@ -267,7 +274,8 @@ private:
         Com<ID3D11Buffer> buffer_;
         std::uint32_t capacity_ = 0, offset_ = 0;
         std::uint64_t generation_ = 0, overflows_ = 0;
-        bool fresh_ = true;  // the next write renames the buffer
+        bool fresh_ = true;      // the next write renames the buffer
+        bool advanced_ = false;  // reserve() already moved the generation for that rename
     };
 
     // ---- resources ----
