@@ -240,6 +240,21 @@ struct EffectLayerOverlay::Perf {
     bool status_due = true;
     std::size_t columns = 0;
     float history_s = 0.0f;
+    // The graphs' layout. Laid out when the stores are made (kDefaultColumns: what any output of 720 lines or more
+    // gets), so the samples fed before the first picture is drawn are kept; laid out again - and emptied - only when
+    // the output's size gives another column count or the history changes. (Laid out at the first draw instead, every
+    // sample fed before it was wiped: graphs empty, "max 0.000", until new samples came.)
+    static constexpr std::size_t kDefaultColumns = 256;
+    void layout_graphs(std::size_t new_columns, float new_history_s) {
+        if (new_columns == columns && new_history_s == history_s)
+            return;
+        columns = new_columns;
+        history_s = new_history_s;
+        const auto history = static_cast<std::int64_t>(new_history_s * 1e9f);
+        for (perf::ColumnGraph* g : {&g_frame, &g_fps, &g_game, &g_render, &g_gpu})
+            g->configure(new_columns, history);
+        graph_ns = 0;
+    }
     float layout_width = 0.0f;
     std::uint32_t layout_output_height = 0;
     std::vector<render::ImmediateVertex> text_glyphs, text_panels, graph_glyphs, graph_panels, graph_lines;
@@ -332,9 +347,9 @@ void EffectLayerOverlay::set_perf_config(const PerfHudConfig& config) {
     const PerfHudMode mode = config.mode;
     perf_config_ = config;
     perf_config_.mode = PerfHudMode::Off;
-    if (perf_)
-        perf_->columns = 0;  // the graphs are laid out again
     set_perf_mode(mode);
+    if (perf_)  // a new history: the graphs are laid out again (the column count stays until the next draw)
+        perf_->layout_graphs(perf_->columns, perf_config_.history_s);
 }
 
 void EffectLayerOverlay::set_perf_mode(PerfHudMode mode) {
@@ -348,6 +363,7 @@ void EffectLayerOverlay::set_perf_mode(PerfHudMode mode) {
     if (!perf_) {
         perf_ = std::make_unique<Perf>();
         perf_->switched_on_ns = steady_ns();
+        perf_->layout_graphs(Perf::kDefaultColumns, perf_config_.history_s);
     }
     perf_->text_ns = perf_->graph_ns = 0;
     perf_->status_due = true;
@@ -489,15 +505,9 @@ float EffectLayerOverlay::perf_draw(std::int64_t now_ns, float canvas_width, std
 
     // The graphs' columns: one per output pixel across the graph, at most ColumnGraph::kMaxColumns / 2.
     if (graphs) {
-        const std::size_t columns = std::clamp<std::size_t>(static_cast<std::size_t>(graph_w / pixel), 32u, 256u);
-        if (columns != p.columns || cfg.history_s != p.history_s) {
-            p.columns = columns;
-            p.history_s = cfg.history_s;
-            const auto history = static_cast<std::int64_t>(cfg.history_s * 1e9f);
-            for (perf::ColumnGraph* g : {&p.g_frame, &p.g_fps, &p.g_game, &p.g_render, &p.g_gpu})
-                g->configure(columns, history);
-            p.graph_ns = 0;
-        }
+        const std::size_t columns =
+            std::clamp<std::size_t>(static_cast<std::size_t>(graph_w / pixel), 32u, Perf::kDefaultColumns);
+        p.layout_graphs(columns, cfg.history_s);  // nothing unless the output's size or the history changed
     }
     const bool relayout = canvas_width != p.layout_width || output_height != p.layout_output_height;
     p.layout_width = canvas_width;
