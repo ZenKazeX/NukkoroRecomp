@@ -227,6 +227,157 @@ bool run12(const std::vector<char>& cso, std::uint32_t op, const std::vector<flo
     return true;
 }
 
+// sample_pattern.hlsl on D3D11: one pixel of a 4x target of the given quality; the pixel shader writes the positions.
+bool pattern11(const std::vector<char>& vs, const std::vector<char>& ps, UINT quality, float out[9]) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (vs.empty() || ps.empty() ||
+        FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+                                 nullptr, &context)))
+        return false;
+    ComPtr<ID3D11VertexShader> v;
+    ComPtr<ID3D11PixelShader> p;
+    if (FAILED(device->CreateVertexShader(vs.data(), vs.size(), nullptr, &v)) ||
+        FAILED(device->CreatePixelShader(ps.data(), ps.size(), nullptr, &p)))
+        return false;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = 1;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc = {4, quality};
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(device->CreateTexture2D(&td, nullptr, &target)) || FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv)))
+        return false;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 64;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ComPtr<ID3D11Buffer> buffer, staging;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 16;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    D3D11_BUFFER_DESC sd{64, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    if (FAILED(device->CreateBuffer(&bd, nullptr, &buffer)) || FAILED(device->CreateUnorderedAccessView(buffer.Get(), &ud, &uav)) ||
+        FAILED(device->CreateBuffer(&sd, nullptr, &staging)))
+        return false;
+    ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
+    ID3D11UnorderedAccessView* uavs[1] = {uav.Get()};
+    context->OMSetRenderTargetsAndUnorderedAccessViews(1, rtvs, nullptr, 1, 1, uavs, nullptr);
+    const D3D11_VIEWPORT viewport{0, 0, 1, 1, 0, 1};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(v.Get(), nullptr, 0);
+    context->PSSetShader(p.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    context->CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m)))
+        return false;
+    std::memcpy(out, m.pData, 36);
+    context->Unmap(staging.Get(), 0);
+    return true;
+}
+
+// The same on D3D12 (quality 0, as the D3D12 renderer creates its scene targets).
+bool pattern12(const std::vector<char>& vs, const std::vector<char>& ps, float out[9]) {
+    ComPtr<ID3D12Device> device;
+    if (vs.empty() || ps.empty() || FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+        return false;
+    ComPtr<ID3D12RootSignature> root;
+    if (FAILED(device->CreateRootSignature(0, ps.data(), ps.size(), IID_PPV_ARGS(&root))))
+        return false;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = root.Get();
+    pd.VS = {vs.data(), vs.size()};
+    pd.PS = {ps.data(), ps.size()};
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.SampleMask = 0xFFFFFFFFu;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.RasterizerState.MultisampleEnable = TRUE;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    pd.SampleDesc = {4, 0};
+    ComPtr<ID3D12PipelineState> pso;
+    if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
+        return false;
+    D3D12_HEAP_PROPERTIES def{D3D12_HEAP_TYPE_DEFAULT}, rb{D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC td{};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = td.Height = 1;
+    td.DepthOrArraySize = td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc = {4, 0};
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = 64;
+    bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_RESOURCE_DESC rd = bd;
+    bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ComPtr<ID3D12Resource> target, buffer, readback;
+    if (FAILED(device->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&target))) ||
+        FAILED(device->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&buffer))) ||
+        FAILED(device->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))))
+        return false;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
+        return false;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = heap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+    D3D12_COMMAND_QUEUE_DESC qd{};
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))) ||
+        FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
+        FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pso.Get(), IID_PPV_ARGS(&list))))
+        return false;
+    list->SetGraphicsRootSignature(root.Get());
+    list->SetGraphicsRootUnorderedAccessView(0, buffer->GetGPUVirtualAddress());
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    const D3D12_VIEWPORT viewport{0, 0, 1, 1, 0, 1};
+    const D3D12_RECT scissor{0, 0, 1, 1};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->DrawInstanced(3, 1, 0, 0);
+    D3D12_RESOURCE_BARRIER b{};
+    b.Transition.pResource = buffer.Get();
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &b);
+    list->CopyBufferRegion(readback.Get(), 0, buffer.Get(), 0, 64);
+    if (FAILED(list->Close()))
+        return false;
+    ID3D12CommandList* lists[1] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) || FAILED(queue->Signal(fence.Get(), 1)))
+        return false;
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    fence->SetEventOnCompletion(1, event);
+    WaitForSingleObject(event, 10000);
+    CloseHandle(event);
+    void* p = nullptr;
+    if (fence->GetCompletedValue() != 1 || FAILED(readback->Map(0, nullptr, &p)))
+        return false;
+    std::memcpy(out, p, 36);
+    readback->Unmap(0, nullptr);
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -276,5 +427,28 @@ int main(int argc, char** argv) {
                         in[2 * example], in[2 * example + 1], r11[example], bits(r11[example]), r12[example],
                         bits(r12[example]));
     }
+    // The 4x sample pattern of a quality-0 target on each API (and D3D11's standard pattern for comparison).
+    const std::vector<char> vs11 = read_file(dir + "/pattern_vs_11.cso"), ps11 = read_file(dir + "/pattern_ps_11.cso");
+    const std::vector<char> vs12 = read_file(dir + "/pattern_vs_12.cso"), ps12 = read_file(dir + "/pattern_ps_12.cso");
+    float p11[9] = {}, p11s[9] = {}, p12[9] = {};
+    const bool a = pattern11(vs11, ps11, 0u, p11), b = pattern11(vs11, ps11, D3D11_STANDARD_MULTISAMPLE_PATTERN, p11s),
+               c = pattern12(vs12, ps12, p12);
+    auto show = [](const char* name, bool ok, const float* p) {
+        if (!ok) {
+            std::printf("pattern\t%s\tFAILED to run\n", name);
+            return;
+        }
+        std::printf("pattern\t%s\tcount %u", name, bits(p[8]));
+        for (int i = 0; i < 4; ++i)
+            std::printf("\t(%.4f, %.4f)", p[2 * i], p[2 * i + 1]);
+        std::printf("\n");
+    };
+    show("D3D11 quality 0", a, p11);
+    show("D3D11 standard", b, p11s);
+    show("D3D12 quality 0", c, p12);
+    if (a && c)
+        std::printf("pattern\tD3D11 quality 0 %s D3D12 quality 0\n", std::memcmp(p11, p12, 32) == 0 ? "==" : "!=");
+    if (!a || !b || !c)
+        status = 1;
     return status;
 }
