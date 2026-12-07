@@ -295,7 +295,8 @@ private:
                                   bool plain, bool no_depth);
     // Binds a mesh pipeline's states (only what changed since the last bind).
     void bind(const Pipeline* pipeline);
-    void bind_screen(Screen screen, bool composite_blend);
+    // `target_samples`: the sample count of the render target the pass draws into.
+    void bind_screen(Screen screen, bool composite_blend, std::uint32_t target_samples = 1u);
     ID3D11SamplerState* sampler(std::uint32_t index) const {
         return index < samplers_.size() ? samplers_[index].Get() : nullptr;
     }
@@ -329,7 +330,7 @@ private:
     // Fixed-function states of the screen passes.
     Com<ID3D11BlendState> blend_opaque_, blend_composite_;
     Com<ID3D11DepthStencilState> depth_off_;
-    Com<ID3D11RasterizerState> raster_screen_;
+    Com<ID3D11RasterizerState> raster_screen_, raster_screen_multisample_;
     std::vector<Com<ID3D11SamplerState>> samplers_;  // by sampler_table.h index
     std::uint32_t sampler_anisotropy_ = 16;
 

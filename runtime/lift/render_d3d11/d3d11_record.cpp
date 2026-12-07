@@ -581,7 +581,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     ID3D11DeviceContext1* cl = c.context();
                     ID3D11RenderTargetView* rtv = c.rtv(target);
                     cl->OMSetRenderTargets(1, &rtv, nullptr);
-                    bind_screen(Screen::Under, false);
+                    bind_screen(Screen::Under, false, c.desc(target).samples);
                     const D3D11_RECT whole{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
                     ID3D11SamplerState* filter = sampler(point_clamp);
                     cl->PSSetSamplers(0, 1, &filter);
@@ -644,7 +644,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                         const D3D11_RECT scissor{rect.left, rect.top, rect.right, rect.bottom};
                         cl->RSSetScissorRects(1, &scissor);
                     }
-                    bind_screen(Screen::Resolve, false);
+                    bind_screen(Screen::Resolve, false, c.desc(into).samples);
                     std::uint32_t root[16] = {};
                     root[4] = kBound;   // root1.x: the multisampled source (t3)
                     root[5] = samples;  // root1.y
@@ -1373,7 +1373,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     ID3D11RenderTargetView* rtv = c.rtv(t.colour);
                     cl->OMSetRenderTargets(1, &rtv, nullptr);
                     c.full_viewport(t.colour);
-                    bind_screen(Screen::GlareComposite, true);
+                    bind_screen(Screen::GlareComposite, true, c.desc(t.colour).samples);
                     std::uint32_t root[16] = {};
                     root[0] = kBound;
                     root[1] = first_level != kNoResource ? kBound : kNoShaderResource;
@@ -1497,7 +1497,7 @@ bool D3D11Renderer::record(const FramePacket& packet, const Output& output, ID3D
                     ID3D11RenderTargetView* rtv = c.rtv(into);
                     cl->OMSetRenderTargets(1, &rtv, nullptr);
                     c.full_viewport(into);
-                    bind_screen(Screen::ResolveGlare, false);
+                    bind_screen(Screen::ResolveGlare, false, c.desc(into).samples);
                     std::uint32_t root[16] = {};
                     root[0] = kBound;
                     root[1] = g.first != kNoResource ? kBound : kNoShaderResource;

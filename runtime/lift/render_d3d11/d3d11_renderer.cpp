@@ -261,7 +261,7 @@ void D3D11Renderer::destroy() {
         ps_resolve_glare_.Reset();
     cs_glare_rows_.Reset(), cs_glare_columns_.Reset(), cs_skin_.Reset();
     layout_mesh_.Reset(), layout_particle_.Reset(), layout_immediate_.Reset();
-    blend_opaque_.Reset(), blend_composite_.Reset(), depth_off_.Reset(), raster_screen_.Reset();
+    blend_opaque_.Reset(), blend_composite_.Reset(), depth_off_.Reset(), raster_screen_.Reset(), raster_screen_multisample_.Reset();
     info_queue_.Reset();
     context_.Reset();
     device1_.Reset();
@@ -397,6 +397,15 @@ bool D3D11Renderer::create_shaders(std::string* error) {
     raster.ScissorEnable = TRUE;  // D3D12 always scissors
     if (FAILED(hr = d->CreateRasterizerState(&raster, &raster_screen_)))
         return fail(error, "CreateRasterizerState", hr);
+    // A screen pass into a multisampled target (the glare composite into the scene, the views under an overlay, a
+    // resolve folded into an overlay's colour): MultisampleEnable as Direct3D 12's pipelines have it for such a target
+    // (render/pipelines.cpp create_graphics_pipeline) - the mesh pipelines already do. It is not cosmetic: with it
+    // FALSE the driver blends a covering fragment into each stored sample, with it TRUE it writes some 2x2 quads'
+    // edge pixels as the mean of their samples; the glare composite (ONE / ONE over the 4x scene) then left other
+    // samples than Direct3D 12's (pc-engine/dx11-parity PROBLEM_MAP.md 11-12: 525-616 pixels a capture).
+    raster.MultisampleEnable = TRUE;
+    if (FAILED(hr = d->CreateRasterizerState(&raster, &raster_screen_multisample_)))
+        return fail(error, "CreateRasterizerState (multisample)", hr);
     return true;
 }
 
@@ -1027,7 +1036,7 @@ void D3D11Renderer::bind(const Pipeline* p) {
     bound_pipeline_ = p;
 }
 
-void D3D11Renderer::bind_screen(Screen screen, bool composite_blend) {
+void D3D11Renderer::bind_screen(Screen screen, bool composite_blend, std::uint32_t target_samples) {
     ID3D11DeviceContext1* c = context_.Get();
     bound_pipeline_ = nullptr;  // the next mesh draw binds its whole state
     ID3D11PixelShader* ps = nullptr;
@@ -1050,7 +1059,7 @@ void D3D11Renderer::bind_screen(Screen screen, bool composite_blend) {
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->OMSetBlendState(composite_blend ? blend_composite_.Get() : blend_opaque_.Get(), nullptr, 0xFFFFFFFFu);
     c->OMSetDepthStencilState(depth_off_.Get(), 0);
-    c->RSSetState(raster_screen_.Get());
+    c->RSSetState(target_samples > 1u ? raster_screen_multisample_.Get() : raster_screen_.Get());
 }
 
 bool D3D11Renderer::set_root(const std::uint32_t root[16], bool compute) {
