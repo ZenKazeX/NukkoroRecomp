@@ -52,3 +52,22 @@ Plan: `distance-streaming-re\r15-redesign\PLAN.md` 4.5 / 5, `audit-current.md` 2
 
 All heavy runs: job `distance-streaming-re\r15-redesign\jobs\W5-accept.ps1` (summary
 `.build\w5-scratch\SUMMARY.txt`). Window runs: `jobs\HELD_WINDOW_RUNS.md`. Results: section 5 (after the job).
+
+## 5. Results of W5-accept (exe 4b3b1b8, md5 b3496e80; `.build\w5-scratch\SUMMARY.txt`)
+
+- Build + ctest 38 / 38. Original gate (errata off, Far World OFF): default API (DX12) 12 / 12; `--graphics-api dx11`
+  11 / 12, only the Westopolis screenshots md5 (b18ba54f1c5e vs 5ff173d70e8e): <= 0.0042 % of pixels > 1 step
+  (`pix_gate_dx12_vs_dx11.tsv`); the worst (f-2500, 13 px up to 75 steps at 681..685, 274..279) is a ~4 x 5 px dark mark
+  on a light far panel whose texels land differently (same draw, same place; sampling / rounding, not a draw).
+- Far World ON, DX12 = DX11 = fcw3b: Westopolis tape state 8b4bfa465dcd, 315 / 315 checks; Final Haunt a8e7e3d88d33,
+  119 / 119; rec-west1 239 / 239 checks, hand-over trace 37,390 lines equal; boot runs stg0100 / 0201 / 0600 / 0403 state
+  and PCM equal; far entities > 0 everywhere.
+- Pictures 1920x1080 DX12 vs DX11: stg0201 max 1 step; stg0100 max 37, <= 0.0012 % > 1 step; stg0600: one 27-px
+  horizontal run at y 541 (x 1511..1537, the far horizon edge), DX11 9-10 steps darker - an edge row, not a draw;
+  stg0403: 6 isolated pixels (one at 130,301 on a row of lights, 54 steps) - edge / sample pixels. Crops:
+  `.build\w5-scratch\worst_*.png`.
+- rec-west1 DX11 picture run: device lost after 2 captures (0x887A0005). The System log shows a GPU timeout (nvlddmkm 153,
+  LiveKernelEvent 141) at 19:13:51 inside that run; an identical event at 18:22:41 fell inside another session's
+  DX12-only run. Not yet known whether D3D11 causes it: 23e8d6e reports the removal reason; job `W5-rerun.ps1` repeats it.
+- CPU A/B Westopolis x5 Far World ON, DX12 vs DX11: game thread +0.06 % (inside the spread; headless renders only
+  capture / history frames, so this is no render-thread figure).
