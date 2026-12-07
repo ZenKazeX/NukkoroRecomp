@@ -850,7 +850,8 @@ if(WIN32)
     endforeach()
     # The Direct3D 11 backend's shaders (pc-engine/dx11): the same sources compiled by FXC for SM 5.0 with
     # SHADOW_D3D11 (shaders/binding.hlsli: fixed registers instead of heap indices), embedded as kRender11<Entry>.
-    # IEEE strictness (/Gis) and `precise` as for DXC; a warning fails the build.
+    # IEEE strictness (/Gis) and `precise` as for DXC; a warning fails the build. No GLARE_TILES variants, tile
+    # vertex shader or tile clear: the Direct3D 11 backend has no glare tile marks (render_d3d11/d3d11_record.cpp).
     find_program(SHADOW_FXC fxc
         HINTS "$ENV{WindowsSdkVerBinPath}/x64"
               "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
@@ -876,13 +877,6 @@ if(WIN32)
                            "glare|PSResolveGlare|ps_5_0|render11_ps_resolve_glare.h"
                            "glare|CSGlareRows|cs_5_0|render11_cs_glare_rows.h"
                            "glare|CSGlareColumns|cs_5_0|render11_cs_glare_columns.h"
-                           "glare|VSGlareTiles|vs_5_0|render11_vs_glare_tiles.h"
-                           "glare|CSGlareTilesClear|cs_5_0|render11_cs_glare_tiles_clear.h"
-                           "mesh|PSBase|ps_5_0|render11_ps_base_tiles.h|GLARE_TILES"
-                           "mesh|PSEnvironment|ps_5_0|render11_ps_environment_tiles.h|GLARE_TILES"
-                           "mesh|PSDual|ps_5_0|render11_ps_dual_tiles.h|GLARE_TILES"
-                           "particles|PSParticle|ps_5_0|render11_ps_particle_tiles.h|GLARE_TILES"
-                           "immediate|PSImmediate|ps_5_0|render11_ps_immediate_tiles.h|GLARE_TILES"
                            "skinning|CSSkin|cs_5_0|render11_cs_skin.h")
         string(REPLACE "|" ";" parts "${entry}")
         list(GET parts 0 source_name)
