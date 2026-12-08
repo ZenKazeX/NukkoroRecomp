@@ -360,6 +360,32 @@ void test_graphics_api_key() {
           "graphics_api is in no pickup group (start-up only)");
 }
 
+// ---- perf_hud (display.cfg; the performance HUD's switch, picked up by the UI thread) ------------------------------
+void test_perf_hud_key() {
+    const std::filesystem::path cfg = file("display_hud.cfg");
+    write_file(cfg, "vsync=true\n");
+    check(gekko::display_settings_key("perf_hud") != 0u, "perf_hud is a display.cfg key");
+    gekko::DisplaySettingsService service;
+    gekko::DisplaySettings start;
+    check(!start.perf_hud, "the HUD's switch is off by default");
+    service.initialize(start, cfg);
+    gekko::DisplaySettings on = service.current();
+    on.perf_hud = true;
+    check(service.apply(on) && service.take_changes(~0u, nullptr) == gekko::kDisplayOverlayChange,
+          "the switch is picked up by the overlay's owner (the UI thread) only");
+    check(service.save() && read_file(cfg) == "vsync=true\nperf_hud=true\n", "switched on: saved as perf_hud=true");
+    gekko::DisplaySettings off = service.current();
+    off.perf_hud = false;
+    check(service.apply(off) && service.save() && read_file(cfg) == "vsync=true\nperf_hud=false\n",
+          "switched off: the line keeps its place and says false");
+    // [control] a change of another overlay key is the same group, a present key is not.
+    gekko::DisplaySettings vsync = service.current();
+    vsync.vsync = false;
+    service.take_changes(~0u, nullptr);
+    check(service.apply(vsync) && service.take_changes(~0u, nullptr) == gekko::kDisplayPresentChange,
+          "[control] V-Sync is not the overlay's group");
+}
+
 }  // namespace
 
 int main() {
@@ -372,6 +398,7 @@ int main() {
     test_pc_save_semantics();
     test_fullscreen_toggle();
     test_graphics_api_key();
+    test_perf_hud_key();
     std::filesystem::remove_all(g_dir, ec);
     std::printf("options_config_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

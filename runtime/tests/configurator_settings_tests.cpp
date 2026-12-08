@@ -92,7 +92,7 @@ void defaults_are_the_games() {
               d.fullscreen_height == s.fullscreen_height && d.aspect == s.aspect && d.render_scale == s.render_scale &&
               d.msaa == s.msaa && d.anisotropy == s.anisotropy && d.render_rate == s.render_rate && d.vsync == s.vsync &&
               d.frame_interpolation == s.frame_interpolation && d.draw_distance == static_cast<double>(s.draw_distance) &&
-              d.fps_counter == s.fps_counter && d.graphics_api == s.graphics_api,
+              d.fps_counter == s.fps_counter && d.graphics_api == s.graphics_api && d.perf_hud == s.perf_hud,
           "display defaults are the game's (gekko::DisplaySettings)");
     const OptionPrefs o;
     const gekko::PcSettings p;
@@ -236,6 +236,32 @@ void display_graphics_api() {
     check(!read_display("graphics_api = vulkan\n", loaded, &error) && contains(error, "graphics_api"),
           "an unknown graphics API is reported");
     check(!game_display("graphics_api = vulkan\n", game), "(the game refuses it too)");
+}
+
+// perf_hud (the "Performance HUD" switch): read as the game reads it; off (the default) is written as no line, so a
+// game without the HUD still starts with the file.
+void display_perf_hud() {
+    const std::string original = "# display\nvsync=true\n";
+    DisplayPrefs loaded;
+    std::string error;
+    gekko::DisplayConfig game;
+    check(read_display(original, loaded, &error) && !loaded.perf_hud, "no perf_hud line: off");
+    check(write_display(original, loaded, loaded) == original, "off unchanged: no perf_hud line written");
+    DisplayPrefs on = loaded;
+    on.perf_hud = true;
+    const std::string written = write_display(original, loaded, on);
+    check(contains(written, "perf_hud=true\n") && contains(written, "# display\nvsync=true\n"),
+          "on is written as perf_hud=true, the other lines kept");
+    check(game_display(written, game) && game.perf_hud && *game.perf_hud, "the game reads perf_hud=true");
+    DisplayPrefs back;
+    check(read_display(written, back, nullptr) && back == on, "the program reads the switch back");
+    const std::string off = write_display(written, on, loaded);
+    check(off == original, "switched off: the perf_hud line is removed");
+    check(game_display(off, game) && !game.perf_hud, "the game reads no switch");
+    check(game_display("PERF_HUD = 1\n", game) && game.perf_hud && *game.perf_hud, "perf_hud is read in any case");
+    check(!read_display("perf_hud = maybe\n", loaded, &error) && contains(error, "perf_hud"),
+          "[control] a perf_hud that is not a switch is reported");
+    check(!game_display("perf_hud = maybe\n", game), "(the game refuses it too)");
 }
 
 void options_file(const fs::path& dir) {
@@ -401,6 +427,7 @@ int main() {
     defaults_are_the_games();
     display_file();
     display_graphics_api();
+    display_perf_hud();
     options_file(dir);
     controls_file(dir);
     pad_file(dir);

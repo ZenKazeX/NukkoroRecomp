@@ -590,6 +590,12 @@ bool parse_display_file(const std::string& text, DisplayConfig& config, std::str
                 return fail("invalid fps_counter");
             }
             config.fps_counter = on;
+        } else if (key == "perf_hud") {
+            bool on = false;
+            if (!parse_bool(value, &on)) {
+                return fail("invalid perf_hud");
+            }
+            config.perf_hud = on;
         } else if (key == "graphics_api") {
             // gekko/display_geometry.h parse_graphics_api_choice: --graphics-api and SHADOW_GRAPHICS_API read the
             // same values. Writers leave the key out at its default (auto), so a build without it still starts.

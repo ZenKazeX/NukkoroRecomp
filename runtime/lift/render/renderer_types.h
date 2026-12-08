@@ -87,6 +87,22 @@ inline std::uint32_t glare_source_sample_low_byte() noexcept {
 #endif
 }
 
+// The performance HUD's figures of the newest frame (src/gekko/perf_hud.cpp; Renderer::set_frame_costs). Off - the
+// default - a backend times nothing and records no GPU timestamp. On, both backends fill the same fields by the same
+// rules (render/gpu_time.h); a figure a backend has no source for is negative.
+struct FrameCost {
+    double slot_wait_ms = -1.0;   // the wait for the frame slot's fence (Direct3D 12 FrameLoop::begin); D3D11: none (-1)
+    double credit_wait_ms = 0.0;  // the swap chain's latency waitable since the frame before (V-Sync's wait)
+    double present_ms = 0.0;      // the Present call
+    double gpu_ms = 0.0;          // the newest COMPLETED frame's GPU time (read a frame or more after it was recorded)
+    std::uint64_t gpu_completed = 0;  // frames whose GPU time has been read and was valid
+    std::uint64_t gpu_rejected = 0;   // timestamp pairs refused (disjoint clock, reversed, no frequency)
+    std::uint64_t gpu_skipped = 0;    // frames not timed because every query set was still in flight (no stall)
+    bool gpu_timed = false;           // false: the device gave no timestamp queries
+    std::uint32_t render_width = 0, render_height = 0;  // what the scene was rendered at
+    std::uint32_t output_width = 0, output_height = 0;  // the back buffer (a capture: its own size)
+};
+
 struct RendererStats {
     std::uint64_t frames = 0;
     std::uint64_t draws = 0;          // last frame

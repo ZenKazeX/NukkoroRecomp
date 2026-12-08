@@ -36,6 +36,7 @@ enum DisplaySettingsKey : unsigned {
     kKeyGraphicsApi = 1u << 16,
     kKeyFullscreenWidth = 1u << 18,
     kKeyFullscreenHeight = 1u << 19,
+    kKeyPerfHud = 1u << 20,
 };
 
 struct KeyName {
@@ -64,6 +65,7 @@ constexpr KeyName kKeyNames[] = {
     {kKeyDrawDistance, "draw_distance"},
     {kKeyFpsCounter, "fps_counter"},
     {kKeyGraphicsApi, "graphics_api"},
+    {kKeyPerfHud, "perf_hud"},
 };
 
 std::string lower_trimmed(const std::string& text) {
@@ -125,6 +127,7 @@ std::string key_value(unsigned key, const DisplaySettings& s) {
         case kKeyFrameInterpolation: return s.frame_interpolation ? "true" : "false";
         case kKeyDrawDistance: return format_number(static_cast<double>(s.draw_distance));
         case kKeyFpsCounter: return s.fps_counter ? "true" : "false";
+        case kKeyPerfHud: return s.perf_hud ? "true" : "false";
         case kKeyGraphicsApi: return graphics_api_choice_name(s.graphics_api);
         default: return {};
     }
@@ -149,6 +152,7 @@ unsigned changed_keys(const DisplaySettings& a, const DisplaySettings& b) {
     if (a.frame_interpolation != b.frame_interpolation) keys |= kKeyFrameInterpolation;
     if (a.draw_distance != b.draw_distance) keys |= kKeyDrawDistance;
     if (a.fps_counter != b.fps_counter) keys |= kKeyFpsCounter;
+    if (a.perf_hud != b.perf_hud) keys |= kKeyPerfHud;
     if (a.graphics_api != b.graphics_api) keys |= kKeyGraphicsApi;
     return keys;
 }
@@ -161,7 +165,7 @@ unsigned groups_for_keys(unsigned keys) {
         groups |= kDisplayWindowChange;
     if (keys & (kKeyRenderRate | kKeyVsync | kKeyFrameInterpolation | kKeyMsaa | kKeyAnisotropy))
         groups |= kDisplayPresentChange;  // the renderer takes MSAA / filtering at its next frame
-    if (keys & kKeyFpsCounter) groups |= kDisplayOverlayChange;
+    if (keys & (kKeyFpsCounter | kKeyPerfHud)) groups |= kDisplayOverlayChange;
     if (keys & (kKeyAspect | kKeyRenderScale | kKeyDrawDistance | kKeyGameplayAspect))
         groups |= kDisplayGameChange;
     // kKeyGraphicsApi reaches no owner: the renderer takes it at the next start.

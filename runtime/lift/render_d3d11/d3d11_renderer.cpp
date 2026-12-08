@@ -229,6 +229,8 @@ void D3D11Renderer::destroy() {
         context_->ClearState();
         context_->Flush();
     }
+    hud_gpu_.reset();
+    costs_on_ = false;
     back_buffer_rtv_.Reset();
     back_buffer_.Reset();
     if (waitable_ != nullptr)
@@ -1244,6 +1246,16 @@ bool D3D11Renderer::take_credit() {
     // waiting once it is there.
     if (waitable_ == nullptr)
         return true;
+    const auto credit_begin = costs_on_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    struct CreditTime {  // the performance HUD's credit wait (set_frame_costs), on every return below
+        D3D11Renderer& r;
+        std::chrono::steady_clock::time_point begin;
+        ~CreditTime() {
+            if (r.costs_on_)
+                r.credit_wait_pending_ms_ +=
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        }
+    } credit_time{*this, credit_begin};
     present_trace::record(present_trace::Ev::WaitBegin);
     const ULONGLONG deadline = GetTickCount64() + 1000;
     DWORD result = WaitForSingleObjectEx(waitable_, 1000, TRUE);
@@ -1265,6 +1277,48 @@ bool D3D11Renderer::take_credit() {
     while (took && credit_debt_ > 0u && WaitForSingleObjectEx(waitable_, 0, FALSE) == WAIT_OBJECT_0)
         --credit_debt_;
     return took;
+}
+
+void D3D11Renderer::set_frame_costs(bool on) {
+    std::lock_guard<std::mutex> lock(render_mutex_);
+    if (costs_on_ == on)
+        return;
+    costs_on_ = on;
+    cost_ = FrameCost{};
+    credit_wait_pending_ms_ = 0.0;
+    if (on) {
+        hud_gpu_ = std::make_unique<D3D11HudGpuTimer>();
+        if (!device_ || !hud_gpu_->create(device_.Get()))
+            hud_gpu_.reset();
+    } else {
+        hud_gpu_.reset();  // a query still in flight is released by the runtime once the GPU is done with it
+    }
+}
+
+void D3D11Renderer::note_hud_gpu() {
+    cost_.gpu_timed = hud_gpu_ != nullptr;
+    if (hud_gpu_) {
+        const GpuTimeSamples& s = hud_gpu_->samples();
+        cost_.gpu_ms = s.last_ms;
+        cost_.gpu_completed = s.completed;
+        cost_.gpu_rejected = s.rejected;
+        cost_.gpu_skipped = s.skipped;
+    }
+}
+
+bool D3D11Renderer::video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const {
+    if (!device_)
+        return false;
+    Com<IDXGIDevice> dxgi;
+    Com<IDXGIAdapter> adapter;
+    Com<IDXGIAdapter3> adapter3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(device_.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)) ||
+        FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+        return false;
+    *usage_bytes = info.CurrentUsage;
+    *budget_bytes = info.Budget;
+    return true;
 }
 
 bool D3D11Renderer::acquire_frame() {
@@ -1331,7 +1385,18 @@ bool D3D11Renderer::render(const FramePacket& packet, PresentMode mode, std::str
         present_trace::record(present_trace::Ev::FrameFeatures, packet.tick, fill.particles,
                               static_cast<std::uint64_t>(fill.pixels), packet.draws.size());
     }
+    if (costs_on_ && hud_gpu_)
+        hud_gpu_->begin(context_.Get());
     const bool ok = record(packet, output, nullptr, error, commit_history);
+    if (costs_on_) {
+        if (hud_gpu_)
+            hud_gpu_->end(context_.Get());
+        cost_.slot_wait_ms = -1.0;  // no frame-slot fence on Direct3D 11
+        cost_.render_width = output.width;
+        cost_.render_height = output.height;
+        cost_.output_width = swap_width_;
+        cost_.output_height = swap_height_;
+    }
     pool_.end_frame(frame_number_, render::TexturePool::kKeepFrames);
     publish_render_stats();
     if (!ok)
@@ -1347,8 +1412,16 @@ bool D3D11Renderer::render(const FramePacket& packet, PresentMode mode, std::str
     const UINT interval = mode == PresentMode::VSync ? 1 : 0;
     const UINT flags = (mode == PresentMode::Immediate && tearing_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
     present_trace::record(present_trace::Ev::PresentBegin, interval, flags);
+    const auto present_begin = costs_on_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const HRESULT hr = swap_chain_->Present(interval, flags);
     present_trace::record(present_trace::Ev::PresentEnd, static_cast<std::uint32_t>(hr), 0u);
+    if (costs_on_) {
+        cost_.present_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - present_begin).count();
+        cost_.credit_wait_ms = credit_wait_pending_ms_;
+        credit_wait_pending_ms_ = 0.0;
+        note_hud_gpu();
+    }
     if (hr == DXGI_STATUS_OCCLUDED)
         return true;
     if (FAILED(hr)) {
@@ -1419,7 +1492,19 @@ bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
             output.height = render_h;
         }
     }
+    if (costs_on_ && hud_gpu_)
+        hud_gpu_->begin(context_.Get());
     const bool ok = record(packet, output, staging.Get(), error, commit_history);
+    if (costs_on_) {
+        if (hud_gpu_)
+            hud_gpu_->end(context_.Get());
+        cost_.slot_wait_ms = -1.0;
+        cost_.render_width = output.width;
+        cost_.render_height = output.height;
+        cost_.output_width = width;
+        cost_.output_height = height;
+        note_hud_gpu();
+    }
     pool_.end_frame(frame_number_, render::TexturePool::kKeepFrames);
     publish_render_stats();
     if (!ok || rgba == nullptr) {
@@ -1429,6 +1514,10 @@ bool D3D11Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
     }
     D3D11_MAPPED_SUBRESOURCE mapped{};
     const HRESULT hr = context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);  // waits for the GPU
+    if (costs_on_ && hud_gpu_) {  // the capture's own queries are usually finished now: read without waiting
+        hud_gpu_->poll(context_.Get());
+        note_hud_gpu();
+    }
     if (FAILED(hr)) {
         lost("capture map");
         return fail(error, "could not map the capture", hr);

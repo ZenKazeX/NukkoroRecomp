@@ -37,6 +37,8 @@ struct DisplayPrefs {
     bool frame_interpolation = false;
     double draw_distance = 1.0;
     bool fps_counter = false;
+    // The performance HUD (display.cfg perf_hud). Off is written as no line at all (the key removed), as graphics_api.
+    bool perf_hud = false;
     // Read by the game at start only. Auto is written as no line at all (the key removed), so a game build older than
     // the key still starts with the file.
     gekko::GraphicsApiChoice graphics_api = gekko::GraphicsApiChoice::Auto;

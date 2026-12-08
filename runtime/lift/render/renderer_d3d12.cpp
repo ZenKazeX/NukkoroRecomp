@@ -534,6 +534,8 @@ void D3D12Renderer::destroy() {
     uploads_.destroy();
     uploads_visible_ = 0;
     device_.wait_idle();
+    hud_gpu_.reset();
+    costs_on_ = false;
     if (gpu_timer_ != nullptr) {  // every frame is complete now: its rows, then the file
         gpu_timer_->finish();
         gpu_timer_->destroy(device_);
@@ -3611,12 +3613,56 @@ bool D3D12Renderer::take_credit() {
             std::fprintf(stderr, "[render] swap chain credit wait ended without a credit (timeout or failure); owed\n");
         return false;
     };
+    const auto wait_begin = costs_on_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool took = take_one();
     for (; burst_repay_ > 0u; --burst_repay_)
         take_one();
     while (took && credit_debt_ > 0u && swap_chain_.try_take_credit())
         --credit_debt_;
+    if (costs_on_)
+        credit_wait_pending_ms_ +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_begin).count();
     return took;
+}
+
+void D3D12Renderer::set_frame_costs(bool on) {
+    std::lock_guard<std::mutex> lock(render_mutex_);
+    if (costs_on_ == on)
+        return;
+    costs_on_ = on;
+    cost_ = FrameCost{};
+    credit_wait_pending_ms_ = 0.0;
+    if (on) {
+        hud_gpu_ = std::make_unique<HudGpuTimer>();
+        if (!created_ || !hud_gpu_->create(device_.d3d(), device_.direct().get(), options_.frames_in_flight))
+            hud_gpu_.reset();
+    } else if (hud_gpu_) {
+        // Its query heap may still be named by frames on the GPU: let them finish first.
+        device_.direct().wait_idle();
+        hud_gpu_.reset();
+    }
+}
+
+void D3D12Renderer::note_hud_gpu() {
+    cost_.gpu_timed = hud_gpu_ != nullptr;
+    if (hud_gpu_) {
+        const GpuTimeSamples& s = hud_gpu_->samples();
+        cost_.gpu_ms = s.last_ms;
+        cost_.gpu_completed = s.completed;
+        cost_.gpu_rejected = s.rejected;
+        cost_.gpu_skipped = s.skipped;
+    }
+}
+
+bool D3D12Renderer::video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const {
+    Com<IDXGIAdapter3> adapter;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (device_.adapter() == nullptr || FAILED(device_.adapter()->QueryInterface(IID_PPV_ARGS(&adapter))) ||
+        FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+        return false;
+    *usage_bytes = info.CurrentUsage;
+    *budget_bytes = info.Budget;
+    return true;
 }
 
 bool D3D12Renderer::msaa_supported(std::uint32_t samples) const noexcept {
@@ -3777,10 +3823,17 @@ bool D3D12Renderer::render(const FramePacket& packet, PresentMode mode, std::str
         return fail(error, "no back buffer: the last swap chain resize failed");
     D3D12_RESOURCE_STATES after = D3D12_RESOURCE_STATE_PRESENT;
     {
+        const auto slot_begin = costs_on_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const FrameLoop::Frame frame = [this] {
             GEKKO_PROFILE_ZONE("gpu/slot-wait");
             return frames_.begin();
         }();
+        if (costs_on_) {
+            cost_.slot_wait_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - slot_begin).count();
+            if (hud_gpu_)
+                hud_gpu_->begin(frame.list, frame.slot);
+        }
         if (gpu_timer_ != nullptr)
             gpu_timer_->begin_frame(frame.list, frame.slot, frame.number, packet.tick, packet.game_ticks, false);
         Output output;
@@ -3857,6 +3910,14 @@ bool D3D12Renderer::render(const FramePacket& packet, PresentMode mode, std::str
         if (gpu_timer_ != nullptr)
             end_gpu_frame(frame.list);
         make_uploads_visible();  // after recording: it may have waited for resources still being made
+        if (costs_on_) {
+            if (hud_gpu_)
+                hud_gpu_->end(frame.list, frame.slot);
+            cost_.render_width = output.width;
+            cost_.render_height = output.height;
+            cost_.output_width = swap_chain_.width();
+            cost_.output_height = swap_chain_.height();
+        }
         {
             GEKKO_PROFILE_ZONE("gpu/submit");
             init_trace::Scope trace("submit", L"frame", packet.tick);
@@ -3892,7 +3953,16 @@ bool D3D12Renderer::render(const FramePacket& packet, PresentMode mode, std::str
     bool presented = false;
     {
         GEKKO_PROFILE_ZONE("gpu/present");
+        const auto present_begin =
+            costs_on_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         presented = swap_chain_.present(mode, error);
+        if (costs_on_) {
+            cost_.present_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - present_begin).count();
+            cost_.credit_wait_ms = credit_wait_pending_ms_;
+            credit_wait_pending_ms_ = 0.0;
+            note_hud_gpu();
+        }
     }
     if (jit_.running()) {
         // The vblank grid the next jit_wait aims at: DXGI's last shown vblank. None (composed, occluded): no wait.
@@ -3938,6 +4008,8 @@ bool D3D12Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
                                           D3D12_RESOURCE_STATE_COPY_DEST, L"shadow.capture", &capture, error))
         return false;
     const FrameLoop::Frame frame = frames_.begin();
+    if (costs_on_ && hud_gpu_)
+        hud_gpu_->begin(frame.list, frame.slot);
     if (gpu_timer_ != nullptr)
         gpu_timer_->begin_frame(frame.list, frame.slot, frame.number, packet.tick, packet.game_ticks, true);
     Output output;
@@ -3961,12 +4033,24 @@ bool D3D12Renderer::render_to_image(const FramePacket& packet, std::uint32_t wid
     if (gpu_timer_ != nullptr)
         end_gpu_frame(frame.list);
     make_uploads_visible();
+    if (costs_on_ && hud_gpu_)
+        hud_gpu_->end(frame.list, frame.slot);
     const std::uint64_t submitted = frames_.submit();
     if (gpu_timer_ != nullptr)
         gpu_timer_->on_submitted();
     if (memory_trace_ != nullptr)
         memory_trace_->tick(device_, memory_counters());
     device_.direct().wait(submitted);
+    if (costs_on_) {  // the frame is complete: its GPU time now (a capture has no present to wait for)
+        if (hud_gpu_)
+            hud_gpu_->collect(frame.slot);
+        cost_.slot_wait_ms = -1.0;
+        cost_.render_width = output.width;
+        cost_.render_height = output.height;
+        cost_.output_width = width;
+        cost_.output_height = height;
+        note_hud_gpu();
+    }
     pool_.end_frame(frame.number, pool_keep_frames());
     publish_render_stats();
     if (rgba == nullptr)

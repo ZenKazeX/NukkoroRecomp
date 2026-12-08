@@ -44,6 +44,7 @@
 #include "render/resource_worker.h"
 #include "render/swap_chain.h"  // PresentMode
 #include "render_d3d11/d3d11_frame_graph.h"
+#include "render_d3d11/d3d11_hud_gpu_timer.h"
 
 #include <dxgi1_6.h>
 
@@ -108,6 +109,11 @@ public:
     bool render_to_image(const FramePacket& packet, std::uint32_t width, std::uint32_t height,
                          std::vector<std::uint8_t>* rgba, std::string* error, bool commit_history = true);
     void invalidate_histories();
+    // The performance HUD's figures (render/renderer.h set_frame_costs; the rendering thread). The same fields as on
+    // Direct3D 12 by the same rules; the frame-slot wait has no Direct3D 11 counterpart (slot_wait_ms stays -1).
+    void set_frame_costs(bool on);
+    const FrameCost& frame_cost() const noexcept { return cost_; }
+    bool video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const;
 
     Stats stats() const {
         std::lock_guard<std::mutex> lock(table_mutex_);
@@ -361,6 +367,13 @@ private:
     bool frame_acquired_ = false;
     std::uint32_t credit_debt_ = 0;
     bool acquire_back_buffer(std::string* error);
+
+    // The performance HUD's timing (set_frame_costs; the rendering thread's). Off: none of it runs.
+    bool costs_on_ = false;
+    FrameCost cost_;
+    double credit_wait_pending_ms_ = 0.0;
+    std::unique_ptr<D3D11HudGpuTimer> hud_gpu_;
+    void note_hud_gpu();  // cost_'s GPU fields from hud_gpu_
 
     SlotTable<TextureSlot> textures_;
     std::vector<std::uint32_t> free_textures_;

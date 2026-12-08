@@ -116,32 +116,29 @@ bool EffectLayerOverlay::font(render::Renderer& renderer) {
     return static_cast<bool>(font_);
 }
 
-void EffectLayerOverlay::count_frame() {
-    const auto now = std::chrono::steady_clock::now();
-    if (fps_frames_ == 0 && fps_window_start_ == std::chrono::steady_clock::time_point{}) {
-        fps_window_start_ = fps_last_ = now;
-        return;
+void EffectLayerOverlay::put_text(std::vector<render::ImmediateVertex>& out, float x, float y, const char* line,
+                                  std::uint32_t colour, float scale) {
+    const float s = kScale * scale;
+    const float w = kCell * s, h = kRow * s;
+    for (; *line != '\0'; ++line) {
+        const int code = static_cast<unsigned char>(*line);
+        if (code > 32 && code < 128) {
+            const float u0 = static_cast<float>(((code - 32) % kColumns) * kCell) / kAtlasWidth;
+            const float v0 = static_cast<float>(((code - 32) / kColumns) * kRow) / kAtlasHeight;
+            quad(out, x, y, x + w, y + h, colour, u0, v0, u0 + static_cast<float>(kCell) / kAtlasWidth,
+                 v0 + static_cast<float>(kRow) / kAtlasHeight);
+        }
+        x += g_advance * s;
     }
-    const double frame_ms = std::chrono::duration<double, std::milli>(now - fps_last_).count();
-    fps_last_ = now;
-    ++fps_frames_;
-    fps_worst_ms_ = std::max(fps_worst_ms_, frame_ms);
-    const double window_ms = std::chrono::duration<double, std::milli>(now - fps_window_start_).count();
-    if (window_ms < 500.0)
-        return;
-    char line[96];
-    std::snprintf(line, sizeof(line), "%.1f FPS  %.2f ms  (worst %.2f ms)", 1000.0 * fps_frames_ / window_ms,
-                  window_ms / fps_frames_, fps_worst_ms_);
-    fps_text_ = line;
-    fps_window_start_ = now;
-    fps_frames_ = 0;
-    fps_worst_ms_ = 0.0;
 }
+float EffectLayerOverlay::text_advance(float scale) noexcept { return g_advance * kScale * scale; }
+float EffectLayerOverlay::text_line(float scale) noexcept { return kRow * kScale * scale; }
 
 void EffectLayerOverlay::keys(unsigned keys) {
     render::EffectLayerSwitches& switches = render::effect_layer_switches();
+    // Num *: the performance HUD's next mode (off, basic, detailed, engine diagnostics).
     if ((keys & kEffectKeyFps) != 0u)
-        set_fps_counter(!fps_);
+        set_perf_mode(static_cast<PerfHudMode>((static_cast<unsigned>(perf_config_.mode) + 1u) % 4u));
     if ((keys & kEffectKeyMenu) != 0u)
         visible_ = !visible_;
     if (!visible_)
@@ -183,19 +180,36 @@ void EffectLayerOverlay::box(float x0, float y0, float x1, float y1, std::uint32
 }
 
 void EffectLayerOverlay::append(render::FramePacket& packet, render::Renderer& renderer, std::uint32_t output_width,
-                                std::uint32_t output_height) {
+                                std::uint32_t output_height, bool capture) {
     const render::EffectLayerState state = render::effect_layer_switches().state();
-    if (fps_)
-        count_frame();
-    if (!visible_ && state.everything() && !fps_)
+    const bool hud_on = perf_config_.mode != PerfHudMode::Off;
+    // A capture carries the HUD only on request (SHADOW_PERF_HUD_CAPTURES=1); Far World's line whenever it is set.
+    const bool hud = hud_on && (!capture || hud_in_captures_);
+    const bool side = hud_on && static_cast<bool>(side_text_);
+    if (!visible_ && state.everything() && !hud && !side)
         return;
     if (!font(renderer))
         return;
     glyphs_.clear();
     panels_.clear();
+    lines_.clear();
     const float line = kRow * kScale;
     const float x = 24.0f;
     float y = 24.0f;
+    // One view over everything the game drew, its canvas 720 units high in the output's shape.
+    const float aspect = output_width != 0u && output_height != 0u
+                             ? static_cast<float>(output_width) / static_cast<float>(output_height)
+                             : 16.0f / 9.0f;
+    // The HUD first: top left by default (PerfHudConfig::corner); the effect layer lines and Far World's line start
+    // under its panel when it is there.
+    float hud_bottom = 0.0f;
+    if (hud)
+        hud_bottom = perf_draw(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count(),
+                               kCanvasHeight * aspect, output_height);
+    if (hud_bottom > 0.0f && perf_config_.corner == 0)
+        y = hud_bottom + 12.0f;
     if (!visible_ && !state.everything()) {
         const std::string status = "Effects: " + render::effect_layer_switches().describe() + "   (Num / or F6: layer list)";
         box(x - 8.0f, y - 4.0f, x + 8.0f + g_advance * kScale * static_cast<float>(status.size()), y + line + 2.0f,
@@ -225,26 +239,16 @@ void EffectLayerOverlay::append(render::FramePacket& packet, render::Renderer& r
             status += state.isolate ? "  - Num .: show the world" : "  - Num .: hide the world";
         text(x, y, status, kYellow);
     }
-    // One view over everything the game drew, its canvas 720 units high in the output's shape.
-    const float aspect = output_width != 0u && output_height != 0u
-                             ? static_cast<float>(output_width) / static_cast<float>(output_height)
-                             : 16.0f / 9.0f;
-    if (fps_ && side_text_) {
-        // Left side (the performance HUD's side, user 2026-11-25): Far World's telemetry under any status line.
-        const std::string side = side_text_();
-        if (!side.empty()) {
+    if (side) {
+        // Left side (the performance HUD's side, user 2026-11-25): Far World's telemetry under any status line (and
+        // so under the HUD's panel, above).
+        const std::string side_line = side_text_();
+        if (!side_line.empty()) {
             const float sy = y + ((!visible_ && !state.everything()) ? line + 8.0f : 0.0f);
-            box(x - 8.0f, sy - 4.0f, x + 8.0f + g_advance * kScale * static_cast<float>(side.size()), sy + line + 2.0f,
-                rgba(0, 0, 0, 160));
-            text(x, sy, side, kWhite);
+            box(x - 8.0f, sy - 4.0f, x + 8.0f + g_advance * kScale * static_cast<float>(side_line.size()),
+                sy + line + 2.0f, rgba(0, 0, 0, 160));
+            text(x, sy, side_line, kWhite);
         }
-    }
-    if (fps_ && !fps_text_.empty()) {
-        // Top right: the presented frames per second and frame times of the last half second.
-        const float w = g_advance * kScale * static_cast<float>(fps_text_.size());
-        const float fx = kCanvasHeight * aspect - 24.0f - w;
-        box(fx - 8.0f, 20.0f, fx + w + 8.0f, 24.0f + line + 2.0f, rgba(0, 0, 0, 160));
-        text(fx, 24.0f, fps_text_, kWhite);
     }
     render::ViewRecord view;
     view.canvas = render::Canvas{kCanvasHeight * aspect, kCanvasHeight, 0.0f};
@@ -261,11 +265,12 @@ void EffectLayerOverlay::append(render::FramePacket& packet, render::Renderer& r
     recipe.depth_test = false;
     recipe.depth_write = false;
     recipe.cull = render::Cull::None;
-    const auto add = [&](const std::vector<render::ImmediateVertex>& vertices, render::TextureHandle texture) {
+    const auto add = [&](const std::vector<render::ImmediateVertex>& vertices, render::TextureHandle texture,
+                         render::Topology topology = render::Topology::Triangles) {
         if (vertices.empty())
             return;
         render::ImmediateDraw draw;
-        draw.topology = render::Topology::Triangles;
+        draw.topology = topology;
         draw.space = render::Space::Canvas;
         draw.anchor = render::Anchor::Left;
         draw.first_vertex = static_cast<std::uint32_t>(packet.immediate_vertices.size());
@@ -282,6 +287,7 @@ void EffectLayerOverlay::append(render::FramePacket& packet, render::Renderer& r
         ++pass.draw_count;
     };
     add(panels_, render::TextureHandle{});
+    add(lines_, render::TextureHandle{}, render::Topology::Lines);
     add(glyphs_, font_);
     packet.passes.push_back(pass);
 }

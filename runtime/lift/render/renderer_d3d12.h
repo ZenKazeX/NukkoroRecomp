@@ -46,6 +46,7 @@
 #include "render/gpu_device.h"
 #include "render/gpu_memory.h"
 #include "render/gpu_timer.h"
+#include "render/hud_gpu_timer.h"
 #include "render/jit_pacer.h"
 #include "render/packet_stream.h"
 #include "render/renderer_types.h"
@@ -172,6 +173,10 @@ public:
     // Every view's kept history becomes invalid (drawn as missing until the view saves one again): a restored
     // savestate's frames do not continue this process's pictures.
     void invalidate_histories();
+    // The performance HUD's figures (render/renderer.h set_frame_costs; the rendering thread).
+    void set_frame_costs(bool on);
+    const FrameCost& frame_cost() const noexcept { return cost_; }
+    bool video_memory(std::uint64_t* usage_bytes, std::uint64_t* budget_bytes) const;
 
     // ---- introspection --------------------------------------------------------------------------------------------
     // Why a draw was left out. Every skip site in render_frame counts exactly one reason; the first skips of a run
@@ -406,6 +411,12 @@ private:
     void publish_render_stats();
     ResourceWorker worker_;
     std::unique_ptr<GpuTimer> gpu_timer_;  // null unless GEKKO_GPU_TRACE is set (the rendering thread's)
+    // The performance HUD's timing (set_frame_costs; the rendering thread's). Off: none of it runs.
+    bool costs_on_ = false;
+    FrameCost cost_;
+    double credit_wait_pending_ms_ = 0.0;
+    std::unique_ptr<HudGpuTimer> hud_gpu_;
+    void note_hud_gpu();  // cost_'s GPU fields from hud_gpu_
     std::unique_ptr<GpuMemoryTrace> memory_trace_;  // null unless GEKKO_GPU_MEMORY is set (the rendering thread's)
     // The packet stream (render/packet_stream.h): null unless GEKKO_PACKET_RECORD is set; never made in shipping
     // builds (the hooks compile out there). Records what this renderer is asked, for another backend to replay.

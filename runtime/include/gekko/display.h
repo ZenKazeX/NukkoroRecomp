@@ -80,6 +80,9 @@ struct DisplayConfig {
     std::optional<bool> frame_interpolation;
     std::optional<float> draw_distance;
     std::optional<bool> fps_counter;
+    // The performance HUD's switch (perf_hud = true | false; docs/re/independent-frame/PERFORMANCE_HUD.md): on = the
+    // HUD in perf_hud.cfg's mode, or detailed. --perf-hud wins over it. Writers leave the key out while it is off.
+    std::optional<bool> perf_hud;
     // The graphics API (graphics_api = auto | dx12 | dx11; SHADOW_GRAPHICS_API and --graphics-api win over it). Read at
     // start only.
     GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;

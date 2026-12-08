@@ -360,6 +360,9 @@ struct FramePacket {
     std::uint64_t game_ticks = 0;  // the game clock when the game finished the frame (0: not known)
     std::int64_t pushed_ns = 0;    // steady_clock ns when PacketQueue::push took it (gekko/phase_lock.h)
     std::int64_t anchor_shift_ns = 0;  // the phase lock's applied anchor shift when it was pushed (phase_anchor_shift_ns)
+    // The game thread's CPU cycle count when it handed the frame over (render/perf_probe.h); 0: not probed (the
+    // performance HUD is off or not detailed). Host-only: nothing of the game reads it.
+    std::uint64_t game_cpu_cycles = 0;
     Float4 background{0, 0, 0, 1};
     // The aspect of the box the views are shown in, centred in the output with black outside it; 0: the whole output.
     // An in-engine cutscene keeps the 4:3 it was composed for.

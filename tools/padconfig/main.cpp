@@ -1091,8 +1091,13 @@ void define_fields() {
         "motion. It has no effect at 60 per second or less."_w,
         [&] { return d.frame_interpolation ? 1.0 : 0.0; }, [&](double v) { d.frame_interpolation = v != 0.0; });
     add(kFrameRate, Kind::Check, "Frame counter"_w,
-        "Shows the frames per second in the top right corner. In the game, the * key on the number pad switches it."_w,
+        "Shows the frames per second in the top left corner. In the game, the * key on the number pad switches it."_w,
         [&] { return d.fps_counter ? 1.0 : 0.0; }, [&](double v) { d.fps_counter = v != 0.0; });
+    add(kFrameRate, Kind::Check, "Performance HUD"_w,
+        "Shows frame times, CPU and GPU time per frame and their graphs in the top left corner, on Direct3D 12 and "_w
+        "Direct3D 11 alike. It only shows figures: the game runs the same. In the game, the * key on the number pad "_w
+        "steps through its modes."_w,
+        [&] { return d.perf_hud ? 1.0 : 0.0; }, [&](double v) { d.perf_hud = v != 0.0; });
 
     // Sound
     const auto volume = [&](const std::wstring& label, const std::wstring& help, int& value) {
@@ -1614,6 +1619,7 @@ void restore_defaults() {
             g.display.render_rate = d.render_rate;
             g.display.frame_interpolation = d.frame_interpolation;
             g.display.fps_counter = d.fps_counter;
+            g.display.perf_hud = d.perf_hud;
             break;
         case kSound:
             g.options.master_volume = o.master_volume;

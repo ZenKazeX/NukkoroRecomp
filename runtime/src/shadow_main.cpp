@@ -881,6 +881,10 @@ struct Options {
     bool effects_isolate = false;
     bool fps_counter = false;  // --fps-counter: presented FPS over the picture (Num * in the window)
     bool fps_counter_explicit = false;  // given on the command line: display.cfg's fps_counter does not apply
+    // --perf-hud <off|basic|detailed|engine>: the performance HUD's mode at start, over perf_hud.cfg's and display.cfg's
+    // perf_hud switch (docs/re/independent-frame/PERFORMANCE_HUD.md). Empty: the switch / the file's, else off.
+    std::string perf_hud;
+    bool perf_hud_switch = false;  // display.cfg perf_hud (the Settings program's "Performance HUD")
     // The fade-in of models that appear inside the view (gekko/appear_fade.h); 0 turns it off.
     gekko::u32 fade_in_ms = 0;
     // The native health bar IS the health-bar layer; --legacy-health-bar runs
@@ -1525,7 +1529,9 @@ void print_usage() {
                  "  --effects-solo <layer>    Draw only this effect layer (the other effects off)\n"
                  "  --effects-isolate         With --effects-solo: without the world (the effect alone)\n"
                  "  --list-effect-layers      Print the effect layer names and exit\n"
-                 "  --fps-counter             Presented FPS and frame times, top right (Num * toggles it)\n"
+                 "  --fps-counter             The performance HUD's basic line: FPS and frame time, top left\n"
+                 "  --perf-hud <mode>         Performance HUD: off, basic, detailed or engine (Num * steps through them;\n"
+                 "                            perf_hud.cfg beside display.cfg sets its look), DX12 and DX11 alike\n"
                  "  --fade-in-ms <ms>         Fade-in of models appearing in view, 0 (off, the default) to 5000\n"
                  "  --aspect-ratio <w/h>      Custom aspect, e.g. 2.37\n"
                  "  --hud-scale <factor>      HUD element scale, independent of aspect\n"
@@ -2122,6 +2128,7 @@ int run(Options options) {
         options.frame_interpolation = *display.frame_interpolation;
     if (display.draw_distance && !options.draw_distance_explicit) options.draw_distance = *display.draw_distance;
     if (display.fps_counter && !options.fps_counter_explicit) options.fps_counter = *display.fps_counter;
+    if (display.perf_hud) options.perf_hud_switch = *display.perf_hud;
     // The display settings while the game runs (gekko/display_settings.h): the ones in effect now, and the file
     // Alt+Enter and a resized window save them to. Its owners pick changes up in the UI loop and at the host services below.
     {
@@ -2142,6 +2149,7 @@ int run(Options options) {
         settings.frame_interpolation = options.frame_interpolation;
         settings.draw_distance = options.draw_distance;
         settings.fps_counter = options.fps_counter;
+        settings.perf_hud = options.perf_hud_switch;
         // The graphics API (start-up only): --graphics-api > SHADOW_GRAPHICS_API > display.cfg graphics_api > auto. A
         // value the environment spells wrong is ignored with a warning instead of stopping the game.
         std::optional<gekko::GraphicsApiChoice> env_graphics_api;
@@ -3398,6 +3406,14 @@ int run(Options options) {
                                                  &layer_error)) {
                 std::cerr << "ERROR: " << layer_error << " (layers: " << gekko::LiftedRender::effect_layer_names()
                           << ")\n";
+                std::exit(2);
+            }
+            // The performance HUD (both renderers): perf_hud.cfg beside display.cfg, --perf-hud over its mode, the
+            // display.cfg switch; then the old FPS counter's switch (basic while the HUD is otherwise off).
+            if (std::string hud_error;
+                !lifted_render.load_perf_hud((display_cfg_path(options).parent_path() / "perf_hud.cfg").string(),
+                                             options.perf_hud, options.perf_hud_switch, &hud_error)) {
+                std::cerr << "ERROR: " << hud_error << "\n";
                 std::exit(2);
             }
             lifted_render.set_fps_counter(options.fps_counter);
@@ -6420,8 +6436,10 @@ int run(Options options) {
                         frame_interpolation = settings.frame_interpolation;
                         lifted_render.set_independent(frame_interpolation, independent_cap(settings.render_rate));
                     }
-                    if ((changes & gekko::kDisplayOverlayChange) != 0u)
+                    if ((changes & gekko::kDisplayOverlayChange) != 0u) {
                         lifted_render.set_fps_counter(settings.fps_counter);
+                        lifted_render.set_perf_hud_switch(settings.perf_hud);
+                    }
                 }
                 {
                     GEKKO_PROFILE_ZONE("ui/resize");
@@ -9849,6 +9867,10 @@ Options parse_options(int argc, char** argv) {
         if (argument == "--fps-counter") {
             options.fps_counter = true;
             options.fps_counter_explicit = true;
+            continue;
+        }
+        if (argument == "--perf-hud" && index + 1 < argc) {
+            options.perf_hud = argv[++index];
             continue;
         }
         if (argument == "--effects-isolate") {

@@ -924,12 +924,14 @@ if(WIN32)
         runtime/lift/render/gpu_device.cpp
         runtime/lift/render/gpu_memory.cpp
         runtime/lift/render/gpu_timer.cpp
+        runtime/lift/render/hud_gpu_timer.cpp
         runtime/lift/render/jit_pacer.cpp
         runtime/lift/render/pipelines.cpp
         runtime/lift/render/renderer.cpp
         runtime/lift/render/renderer_d3d12.cpp
         runtime/lift/render/unorm_calibration.cpp
         runtime/lift/render_d3d11/d3d11_frame_graph.cpp
+        runtime/lift/render_d3d11/d3d11_hud_gpu_timer.cpp
         runtime/lift/render_d3d11/d3d11_record.cpp
         runtime/lift/render_d3d11/d3d11_renderer.cpp
         runtime/lift/render/resource_worker.cpp
@@ -1389,6 +1391,7 @@ if(SHADOW_RENDER_LIFTED)
         runtime/scaffold/rw_driver/far_edge.cpp  # Far World W-E: guest-resident content drawn to the horizon (docs/far-world/WE_NOTES.md)
         runtime/game/game_owners.cpp
         runtime/src/gekko/effect_layer_overlay.cpp
+        runtime/src/gekko/perf_hud.cpp
         runtime/src/gekko/lifted_render.cpp)
     # runtime/game: the game-level owners (NE-RW1) - functions of the game itself, outside the RenderWare scaffold.
     target_include_directories(shadow_render_lifted PRIVATE runtime/include runtime/scaffold runtime thirdparty/stb)
@@ -2357,6 +2360,29 @@ if(SHADOW_BUILD_TESTS)
         endif()
         add_test(NAME frame_interp_tests COMMAND frame_interp_tests)
         set_tests_properties(frame_interp_tests PROPERTIES TIMEOUT 60 LABELS "lift;render")
+        # The performance HUD (docs/re/independent-frame/PERFORMANCE_HUD.md): its statistics and the GPU-time rules both
+        # renderers share (made-up samples only), then both backends' GPU timers and the HUD's look on WARP.
+        add_executable(perf_stats_tests runtime/tests/perf_stats_tests.cpp)
+        target_include_directories(perf_stats_tests PRIVATE runtime runtime/lift)
+        target_compile_features(perf_stats_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(perf_stats_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET perf_stats_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME perf_stats_tests COMMAND perf_stats_tests)
+        set_tests_properties(perf_stats_tests PROPERTIES TIMEOUT 30 LABELS "lift;render")
+        add_executable(perf_hud_backend_tests runtime/tests/perf_hud_backend_tests.cpp
+            runtime/src/gekko/effect_layer_overlay.cpp runtime/src/gekko/perf_hud.cpp)
+        target_include_directories(perf_hud_backend_tests PRIVATE runtime runtime/include runtime/lift thirdparty/stb)
+        target_link_libraries(perf_hud_backend_tests PRIVATE shadow_render gdi32)
+        target_compile_definitions(perf_hud_backend_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        if(MSVC)
+            target_compile_options(perf_hud_backend_tests PRIVATE /W4 /permissive-)
+            set_property(TARGET perf_hud_backend_tests PROPERTY MSVC_RUNTIME_LIBRARY
+                         "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        add_test(NAME perf_hud_backend_tests COMMAND perf_hud_backend_tests)
+        set_tests_properties(perf_hud_backend_tests PROPERTIES TIMEOUT 180 LABELS "lift;render")
     endif()
 
     # The asset importers; with the game data present every disc file is

@@ -10,6 +10,7 @@
 #include "gekko/gc_addr.h"
 #include "gekko/game_memory_end.h"
 #include "far_world/stage_scene.h"
+#include "render/perf_probe.h"
 #include "rw_driver.h"
 
 namespace gekko::scaffold {
@@ -409,6 +410,8 @@ void RwDriver::submit_frame(Cpu& c) {
         std::fprintf(stderr, "[vi-black] present %llu tick %llu black %d\n",
                      static_cast<unsigned long long>(stats_.frames + 1u),
                      static_cast<unsigned long long>(packet.game_ticks), display_black ? 1 : 0);
+    // The performance HUD's one probe (render/perf_probe.h): a relaxed load and 0 while it is off; host-only.
+    packet.game_cpu_cycles = render::thread_cycles_if_probed();
     if (frame_observer_)
         frame_observer_(packet);
     material_probe_.frame(packet);
