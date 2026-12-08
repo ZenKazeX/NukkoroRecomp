@@ -51,6 +51,7 @@ An unknown key or a bad value stops the game at start with the line number (`dis
 | `draw_distance` | 1 .. 8 | `1` | Object draw distance; 1 = the original game. |
 | `fps_counter` | `true` / `false` | `false` | The performance HUD's basic line (FPS and frame time), top left, while the HUD is otherwise off (Num * steps through the HUD's modes in the window). |
 | `perf_hud` | `true` / `false` | `false` | The performance HUD, top left, on Direct3D 12 and Direct3D 11 alike: frame time, game CPU per tick, render CPU, GPU time and GPU busy, late hand-overs, graphs (docs/re/independent-frame/PERFORMANCE_HUD.md). On = `perf_hud.cfg`'s `mode`, or `detailed`. `--perf-hud <off\|basic\|detailed\|engine>` wins over it. Builds before the key stop on it as an unknown key, so the Settings program writes no line while it is off. |
+| `enhanced_draw_distance` | `true` / `false` | `true` | Enhanced draw distance (Far World, docs/far-world/): the whole stage drawn far, real far objects, no landscape pop-in; gameplay held to the original range. Read at start. `--far-world` / `--no-far-world` win over it; the original-compatibility gate runs with `--no-far-world`. The Settings program writes `false` only. |
 | `gameplay_aspect` | `follow`, `original` (4:3), `W:H` or a number | `follow` | The aspect the game logic's on-screen tests use; `follow` = the picture's. |
 | `graphics_api` | `auto`, `dx12`, `dx11` | `auto` | The graphics API the game draws with, read at start only. `auto` = Direct3D 12, and Direct3D 11 when Direct3D 12 cannot start on this PC. `dx11` = Direct3D 11 only. `dx12` = Direct3D 12; if it cannot start, the game says so on the console and uses Direct3D 11 instead of stopping. The session report's `quality` block shows `graphics_api_requested`, `graphics_api_active` and `graphics_api_fallback` (why they differ). Builds before the key stop on it as an unknown key, so the Settings program writes no line for `auto`. |
 | `hud_scale`, `hud_inset` (also `hud_safe_zone`) | number > 0.05; pixels >= 0 | `1.0`, `0` | Read and accepted; they change nothing in this renderer. |
@@ -138,6 +139,7 @@ gone:
 | Display | Edge smoothing (anti-aliasing) | `display.cfg` | `msaa` | `off`, 2, 4, 8, 16, 32 |
 | Display | Texture sharpness (anisotropic filtering) | `display.cfg` | `anisotropy` | `off`, 2, 4, 8, 16 |
 | Display | Draw distance | `display.cfg` | `draw_distance` | 1 .. 8 |
+| Display | Enhanced draw distance | `display.cfg` | `enhanced_draw_distance` | `false`; on (the default) removes the line |
 | Display | Renderer: three buttons at the top of the page, Automatic, DirectX 12, DirectX 11 (takes effect the next time the game starts) | `display.cfg` | `graphics_api` | `dx12`, `dx11`; Automatic (DirectX 12, falls back to DirectX 11) removes the line |
 | Frame rate | V-Sync | `display.cfg` | `vsync` | `true` / `false` |
 | Frame rate | Frame rate | `display.cfg` | `render_rate` | 30, 60, 75, 90, 120, 144, 165, 240, 360, `unlocked` |

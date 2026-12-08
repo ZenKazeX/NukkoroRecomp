@@ -39,6 +39,9 @@ struct DisplayPrefs {
     bool fps_counter = false;
     // The performance HUD (display.cfg perf_hud). Off is written as no line at all (the key removed), as graphics_api.
     bool perf_hud = false;
+    // Enhanced draw distance (display.cfg enhanced_draw_distance): Far World. On is the game's default (0.0.6) and is written
+    // as no line at all; off is written as false.
+    bool enhanced_draw_distance = true;
     // Read by the game at start only. Auto is written as no line at all (the key removed), so a game build older than
     // the key still starts with the file.
     gekko::GraphicsApiChoice graphics_api = gekko::GraphicsApiChoice::Auto;

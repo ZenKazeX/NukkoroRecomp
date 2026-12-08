@@ -48,6 +48,7 @@
 #include "render/frame_timeline.h"
 #include "render/perf_probe.h"
 #include "src/gekko/effect_layer_overlay.h"
+#include "gekko/effect_layer_keys.h"
 #include "render/packet_queue.h"
 #include "render/present_trace.h"
 #include "gekko/phase_lock.h"
@@ -706,6 +707,12 @@ GraphicsApiChoice LiftedRender::graphics_api_active() const noexcept {
 std::string LiftedRender::graphics_api_fallback() const { return impl_->api_fallback; }
 
 void LiftedRender::effect_layer_keys(unsigned keys) {
+#if defined(GEKKO_SHIPPING)
+    // 0.0.6: the HUD's views are a debug option, so in the player's exe Num * steps through them only while the Settings
+    // program's "Performance HUD" switch (display.cfg perf_hud) is on.
+    if (!impl_->perf_switch_on)
+        keys &= ~static_cast<unsigned>(kEffectKeyFps);
+#endif
     if (keys != 0u)
         impl_->effect_overlay.keys(keys);
 }

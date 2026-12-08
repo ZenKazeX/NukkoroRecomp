@@ -83,6 +83,10 @@ struct DisplayConfig {
     // The performance HUD's switch (perf_hud = true | false; docs/re/independent-frame/PERFORMANCE_HUD.md): on = the
     // HUD in perf_hud.cfg's mode, or detailed. --perf-hud wins over it. Writers leave the key out while it is off.
     std::optional<bool> perf_hud;
+    // Enhanced draw distance (enhanced_draw_distance = true | false): Far World, the whole stage drawn far without pop-in
+    // (docs/far-world/). Unset = on (the player default since 0.0.6). --far-world / --no-far-world win over it. Read at
+    // start only. Writers leave the key out while it is on.
+    std::optional<bool> enhanced_draw_distance;
     // The graphics API (graphics_api = auto | dx12 | dx11; SHADOW_GRAPHICS_API and --graphics-api win over it). Read at
     // start only.
     GraphicsApiChoice graphics_api = GraphicsApiChoice::Auto;

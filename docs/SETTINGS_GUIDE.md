@@ -99,6 +99,7 @@ save: it uses the new settings the next time it starts."
 | **Edge smoothing (anti-aliasing)** | Smooths jagged edges of 3D objects. Higher is smoother but slower. If your graphics card cannot do the chosen level, the game uses the nearest one it can. | Off, 2x, 4x, 8x, 16x, 32x | 4x | `msaa` |
 | **Texture sharpness (anisotropic filtering)** | Keeps ground and wall textures sharp when you see them at an angle. *Off* looks like the original console. | Off, 2x, 4x, 8x, 16x | 16x | `anisotropy` |
 | **Draw distance** | How far away objects are still shown. 1 is the original game. Higher shows more but needs more power. | Slider, 1 to 8 | 1 (original) | `draw_distance` |
+| **Enhanced draw distance** | Shows the whole stage far into the distance, with real far objects and no landscape popping in. Enemies still act only at the original range, so the game plays the same. Takes effect the next time the game starts. | On, Off | On | `enhanced_draw_distance` |
 
 Good to know:
 

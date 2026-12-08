@@ -78,6 +78,7 @@ How the game's window and picture look.
 | **Edge smoothing (anti-aliasing)** | Smooths the jagged edges of 3D objects: Off, 2x, 4x (the usual), 8x, 16x, 32x. Higher is smoother but slower. If your graphics card cannot do the level you chose, the game uses the nearest one it can. |
 | **Texture sharpness (anisotropic filtering)** | Keeps the ground and walls sharp when you see them at an angle: Off, 2x, 4x, 8x, 16x (the usual). *Off* looks like the original console. |
 | **Draw distance** | How far away objects are still shown, from 1 (the original game) to 8. Higher shows more but needs more power. |
+| **Enhanced draw distance** | Shows the whole stage far into the distance, with real far objects and no landscape popping in. The game plays the same. On at first; takes effect the next time the game starts. |
 
 ## Frame rate
 

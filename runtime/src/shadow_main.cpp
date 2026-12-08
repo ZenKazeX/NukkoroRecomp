@@ -870,6 +870,7 @@ struct Options {
     // isolation (WB_NOTES.md); no GameCube far-plane limit in the host renderer, the fog as thin haze (erratum E5)
     // and the event far-plane erratum E6 (WC_NOTES.md). Off: the original game, bit for bit.
     bool far_world = false;
+    bool far_world_explicit = false;  // --far-world / --no-far-world given: display.cfg enhanced_draw_distance does not apply
     // W-A, the world cache's memory (docs/far-world/WA_NOTES.md): geometry the renderer may hold for cached blocks
     // (0 unbounded) and its loader threads.
     std::uint64_t far_world_budget_mb = 512;
@@ -1517,8 +1518,9 @@ void print_usage() {
                  "  --far-world               Far World: the whole stage's landscape built natively in the loading\n"
                  "                            screen and drawn to the horizon, real far objects and enemies (gameplay\n"
                  "                            held to the original range), no far-plane limit, the fog as thin haze\n"
-                 "                            (default off); --far-world-workers <1..16> (default: half the hardware\n"
-                 "                            threads, 2..4); --far-world-budget-mb is accepted and ignored (the\n"
+                 "                            (default on: display.cfg enhanced_draw_distance; --no-far-world turns it\n"
+                 "                            off, the original game); --far-world-workers <1..16> (default: half\n"
+                 "                            the hardware threads, 2..4); --far-world-budget-mb is accepted and ignored (the\n"
                  "                            stage scene has no budget)\n"
                  "  --effects-off <a,b,...>   Effect layers not drawn (glare, lens-flare, motion-blur, fog, ...;\n"
 #if defined(GEKKO_SHIPPING)
@@ -2094,6 +2096,12 @@ int run(Options options) {
         return 0;
     }
 
+    // Enhanced draw distance (0.0.6): Far World is the player default. display.cfg enhanced_draw_distance = false turns it
+    // off (the Settings program's switch); --far-world / --no-far-world win over the file. The original-compatibility
+    // gate runs with --no-far-world (the original game, bit for bit).
+    if (!options.far_world_explicit) {
+        options.far_world = resolve_display_config(options).enhanced_draw_distance.value_or(true);
+    }
     gekko::System system;
     if (options.far_world) {
         // Far World (far_world/far_world.h): set before System::start installs its hooks. The game's heap stays the
@@ -10477,6 +10485,10 @@ Options parse_options(int argc, char** argv) {
             }
         } else if (argument == "--far-world") {
             options.far_world = true;
+            options.far_world_explicit = true;
+        } else if (argument == "--no-far-world") {
+            options.far_world = false;
+            options.far_world_explicit = true;
         } else if (argument == "--frame-interpolation") {
             options.frame_interpolation = true;
             options.frame_interpolation_explicit = true;

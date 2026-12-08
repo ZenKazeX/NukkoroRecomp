@@ -282,6 +282,8 @@ bool read_display(const std::string& text, DisplayPrefs& out, std::string* error
             if (!display_bool(value, &c.fps_counter)) return fail("invalid fps_counter");
         } else if (key == "perf_hud") {
             if (!display_bool(value, &c.perf_hud)) return fail("invalid perf_hud");
+        } else if (key == "enhanced_draw_distance") {
+            if (!display_bool(value, &c.enhanced_draw_distance)) return fail("invalid enhanced_draw_distance");
         } else if (key == "graphics_api") {
             if (!gekko::parse_graphics_api_choice(value, &c.graphics_api))
                 return fail("invalid graphics_api (auto, dx12, dx11)");
@@ -348,6 +350,11 @@ std::string write_display(const std::string& text, const DisplayPrefs& before, c
         // HUD still starts with this file (an unknown key stops it).
         if (!after.perf_hud) removed.push_back("perf_hud");
         else put(true, {"perf_hud"}, spelled(true));
+    }
+    if (before.enhanced_draw_distance != after.enhanced_draw_distance) {
+        // On is the game's default: its line is removed instead of written (a build older than the key starts with the file).
+        if (after.enhanced_draw_distance) removed.push_back("enhanced_draw_distance");
+        else put(true, {"enhanced_draw_distance"}, spelled(false));
     }
     if (before.graphics_api != after.graphics_api) {
         // Automatic is the game's default: its line is removed instead of written, so a game build that does not know
@@ -485,7 +492,7 @@ DisplayPrefs merge(DisplayPrefs out, const DisplayPrefs& before, const DisplayPr
     PADCONFIG_MERGE(fullscreen_width) PADCONFIG_MERGE(fullscreen_height) PADCONFIG_MERGE(aspect)
     PADCONFIG_MERGE(render_scale) PADCONFIG_MERGE(msaa) PADCONFIG_MERGE(anisotropy) PADCONFIG_MERGE(render_rate)
     PADCONFIG_MERGE(vsync) PADCONFIG_MERGE(frame_interpolation) PADCONFIG_MERGE(draw_distance) PADCONFIG_MERGE(fps_counter)
-    PADCONFIG_MERGE(graphics_api) PADCONFIG_MERGE(perf_hud)
+    PADCONFIG_MERGE(graphics_api) PADCONFIG_MERGE(perf_hud) PADCONFIG_MERGE(enhanced_draw_distance)
     return out;
 }
 

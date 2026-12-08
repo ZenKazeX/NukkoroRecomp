@@ -1072,6 +1072,11 @@ void define_fields() {
     g.fields.back().low = 1;
     g.fields.back().high = 8;
     g.fields.back().show = [](double v) { return number_text(v) + (v == 1.0 ? " (original)"_w : L""); };
+    add(kDisplay, Kind::Check, "Enhanced draw distance"_w,
+        "Shows the whole stage far into the distance, with real far objects and no landscape popping in. Enemies still "_w
+        "act only at the original range, so the game plays the same. Off looks like the original console. Takes effect "_w
+        "the next time the game starts."_w,
+        [&] { return d.enhanced_draw_distance ? 1.0 : 0.0; }, [&](double v) { d.enhanced_draw_distance = v != 0.0; });
 
     // Frame rate
     add(kFrameRate, Kind::Check, "V-Sync"_w,
@@ -1091,12 +1096,12 @@ void define_fields() {
         "motion. It has no effect at 60 per second or less."_w,
         [&] { return d.frame_interpolation ? 1.0 : 0.0; }, [&](double v) { d.frame_interpolation = v != 0.0; });
     add(kFrameRate, Kind::Check, "Frame counter"_w,
-        "Shows the frames per second in the top left corner. In the game, the * key on the number pad switches it."_w,
+        "Shows the frames per second in the top left corner."_w,
         [&] { return d.fps_counter ? 1.0 : 0.0; }, [&](double v) { d.fps_counter = v != 0.0; });
     add(kFrameRate, Kind::Check, "Performance HUD"_w,
         "Shows frame times, CPU and GPU time per frame and their graphs in the top left corner, on Direct3D 12 and "_w
-        "Direct3D 11 alike. It only shows figures: the game runs the same. In the game, the * key on the number pad "_w
-        "steps through its modes."_w,
+        "Direct3D 11 alike. It only shows figures: the game runs the same. While it is on, the * key on the number pad "_w
+        "steps through its views in the game."_w,
         [&] { return d.perf_hud ? 1.0 : 0.0; }, [&](double v) { d.perf_hud = v != 0.0; });
 
     // Sound
@@ -1612,6 +1617,7 @@ void restore_defaults() {
             g.display.msaa = d.msaa;
             g.display.anisotropy = d.anisotropy;
             g.display.draw_distance = d.draw_distance;
+            g.display.enhanced_draw_distance = d.enhanced_draw_distance;
             g.display.graphics_api = d.graphics_api;
             break;
         case kFrameRate:
