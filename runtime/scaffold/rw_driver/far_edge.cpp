@@ -1,4 +1,4 @@
-// SCAFFOLDING (R2): Far World W-E - the guest-resident world drawn to the host horizon from the translated RenderWare objects - deleted by R6 with the rest of this layer: a lifted world renderer culls with the host view itself
+// SCAFFOLDING (R2): Far World W-E - the guest-resident world drawn to the host horizon from the translated RenderWare objects - deleted by R6: with the rest of this layer, a lifted world renderer culls with the host view itself
 //
 // docs/far-world/WE_NOTES.md; the seam: far_world/far_edge.h.
 //
