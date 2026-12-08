@@ -2575,6 +2575,13 @@ if(SHADOW_BUILD_TESTS)
     set_tests_properties(native_display_tests PROPERTIES TIMEOUT 60 LABELS "native-runtime")
     if(Python3_Interpreter_FOUND)
         if(TARGET ShadowTheHedgehog)
+            # The test starts both launchers. The reference runner is EXCLUDE_FROM_ALL (never a default target of a
+            # shipping tree; tools/ppcrecomp/test_runtime_configuration.py checks that property), so a plain
+            # "cmake --build" of a tests tree did not make it and the test failed on a missing file. A tree that
+            # registers the test now builds what the test runs: this target is part of the default build and
+            # depends on the runner. The runner itself stays EXCLUDE_FROM_ALL.
+            add_custom_target(shadow_test_programs ALL)
+            add_dependencies(shadow_test_programs ShadowTheHedgehogReference)
             add_test(NAME shipping_platform_selection
                      COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/test_shipping_platform_selection.py
                              --shipping $<TARGET_FILE:ShadowTheHedgehog>
