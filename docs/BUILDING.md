@@ -163,3 +163,16 @@ older renderer, the removed loader modes) cannot build or pass there; docs/RELEA
 Every configure with a preset must repeat `-DSHADOW_RECOMP_DOL`, because the preset's value otherwise replaces the cached one.
 
 `powershell -File installer/tests/Test-Uninstall.ps1` tests the uninstaller on fake installs under `.build/installer-test`.
+
+`powershell -File installer/tests/Test-InstallCore.ps1` tests the installer's logic; `-UpdaterOnly` runs only the checks
+of *Check for updates* (`installer/Updater.psm1`, `installer/Update.ps1`). Those never reach GitHub: a local server
+stands in for it through `NUKKORO_TEST_UPDATE_URL`, which replaces the API address
+(`https://api.github.com/repos/ZenKazeX/NukkoroRecomp/releases/latest`), and serves the release JSON and the setup file
+(newer, same and older versions, drafts, offline, a wrong or missing checksum, a missing asset, redirects, the game
+running).
+
+Releases and *Check for updates*: `dev/Package-Release.ps1 -Version X.Y.Z` writes `installer/version.txt` into the
+package; the install records it in `install-info.json` (`version`, with `disc_folder`) and in the Installed apps entry.
+The updater offers the release GitHub marks as latest (never a draft or prerelease) when its tag `vX.Y.Z` is newer, and
+downloads only its asset `NukkoroRecomp-X.Y.Z-Setup.exe`. Publish the asset under exactly that name; GitHub adds its
+SHA-256 (`digest`) to the API, which the updater checks.

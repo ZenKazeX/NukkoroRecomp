@@ -46,10 +46,11 @@ You do not have to install any of these tools yourself. When Visual Studio's bui
 3. Choose the extracted disc folder, the install location and the shortcuts you want, then start the install. On the
    *Japanese Voices* page you can also choose an extracted Japanese disc, or leave it empty.
 
-The first build takes about 5 to 20 minutes. Afterwards the extracted disc folder is no longer needed, and you can delete
-the build files in `C:\Users\Public\NukkoroRecomp`. Running the setup again on the same folder updates the game and keeps
-your saves. The game is installed as *Shadow the Hedgehog* in the Start menu, with *Settings* and *Mod Manager* beside
-it; an update removes the shortcuts and programs of earlier versions, which had other names (*Shadow the Hedgehog
+The first build takes about 5 to 20 minutes. Afterwards the game does not need the extracted disc folder; keep it if
+you want updates to find it by themselves (an update builds the game again from it). You can delete the build files in
+`C:\Users\Public\NukkoroRecomp`. Running the setup again on the same folder updates the game and keeps your saves. The
+game is installed as *Shadow the Hedgehog* in the Start menu, with *Settings*, *Mod Manager* and *Check for updates*
+beside it; an update removes the shortcuts and programs of earlier versions, which had other names (*Shadow the Hedgehog
 Recompiled*, `ShadowPadConfig.exe`, `ShadowModManager.exe`).
 
 From a copy of this repository, run `Install.cmd` instead. To install from a console:
@@ -163,6 +164,18 @@ mods* in the manager, or start the game with `--no-mods`. `ModManager.exe help` 
 
 Your settings and saves stay in the install folder. Existing GameCube saves from the PAL, North American and Japanese
 releases can be imported with `--memory-card <file>` the first time you start the game.
+
+## Updates
+
+Choose *Check for updates* in the Start menu, or the *Check for updates* button in Settings. It asks GitHub whether a
+newer version is out and shows what is new. *Update* downloads that version's setup, checks it against the checksum
+GitHub publishes for it (a file that does not match is deleted and never started), and opens it with your game folder
+and disc folder already chosen: confirm the update there. Your saves, settings and mods are kept. Close the game,
+Settings and the Mod Manager first; the check tells you if one of them is open.
+
+Nothing is checked in the background, and the game itself never goes online: only *Check for updates* asks GitHub, and
+only when you use it. It sends no information about you or your PC. From a console, `Update.ps1` in the install folder
+does the same (`powershell -ExecutionPolicy Bypass -File Update.ps1`).
 
 ## Uninstall
 

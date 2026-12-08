@@ -36,7 +36,8 @@ The window is called *Settings - Shadow the Hedgehog*.
 - The list on the left shows the pages: *Display*, *Frame rate*, *Sound*, *Language*, *Controller buttons*,
   *Controller options*, *Keyboard and mouse*, *Saving*. Click a page to open it.
 - Under that list are two small lists: *Zoom* and *Theme*. They change how the program itself looks.
-- The bar at the bottom shows a status line and three buttons: *Restore defaults*, *Save* and *Close*.
+- The bar at the bottom shows a status line and three buttons: *Restore defaults*, *Save* and *Close*. A game installed
+  with the setup has a fourth, *Check for updates*.
 - If the window is small or the zoom is large, the page list shows only icons, and the *Zoom* and *Theme* lists move to
   the bottom bar. The page scrolls up and down with the mouse wheel.
 
@@ -83,6 +84,12 @@ save: it uses the new settings the next time it starts."
 - *Restore defaults* only resets the page you are looking at. The other pages keep their values.
 - It does not save. The status line says "This page is back to the game's defaults. Click Save to keep them." Click
   *Save* to keep the defaults, or close and answer *No* to keep what you had.
+
+**Check for updates**
+
+- Opens the *Check for updates* window (the same as the Start menu shortcut) and closes Settings, because an update
+  replaces it. With unsaved changes, it first asks whether to save them, as *Close* does. The README's
+  [Updates](../README.md#updates) section explains what the window does.
 
 ## Display
 
