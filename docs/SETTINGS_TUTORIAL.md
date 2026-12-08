@@ -69,6 +69,7 @@ How the game's window and picture look.
 
 | Setting | What it does |
 |---|---|
+| **Renderer** | Which DirectX version draws the game. *Automatic* (the usual) uses DirectX 12, and DirectX 11 when DirectX 12 cannot start on your PC. Try *DirectX 11* on an older graphics card or if DirectX 12 has problems. It takes effect the next time the game starts. |
 | **Screen mode** | *Window* shows the game in a window. *Full screen* covers the whole screen at the size your desktop uses. *Exclusive full screen* switches the monitor to the size you pick under *Full screen resolution*. In the game, Alt+Enter switches between window and full screen. |
 | **Window size** | The size of the game's window. Pick one from the list, or type your own, such as `1600 x 900` (at least 320 x 240). You can also drag the window's edge in the game. The usual size is 1280 x 720. |
 | **Full screen resolution** | Only for *Exclusive full screen* (it is greyed out otherwise). "The same as the desktop", or one of the sizes your monitor offers. If your monitor cannot show the size you chose, close the game and choose another one here. |
@@ -91,7 +92,11 @@ How smoothly the picture is shown. The game itself always runs at its original s
 | **V-Sync** | Waits for your monitor before showing each picture, so the picture never tears (a line across the picture where two pictures meet). Switch it off only for the lowest delay, or if your monitor has G-Sync or FreeSync. On at first. |
 | **Frame rate** | How many pictures per second are shown: 30, 60 (the usual), 75, 90, 120, 144, 165, 240, 360, or Unlimited. |
 | **Smooth motion (frame interpolation)** | Fills the extra pictures above 60 per second by blending the game's own pictures. It does nothing at 60 per second or less. Off at first. |
-| **Frame counter** | Shows the pictures per second in the top right corner of the game. In the game, the `*` key on the number pad switches it on and off. |
+| **Frame counter** | Shows the pictures per second in the top left corner of the game. Off at first. |
+| **Performance HUD** | Shows frame times, CPU and GPU time per picture and their graphs in the top left corner, with DirectX 12 and DirectX 11 alike. It only shows figures: the game runs the same. Off at first. |
+
+In the game, the `*` key on the number pad steps through the frame counter and the performance HUD: off, the frame
+counter, detailed, engine.
 
 For smoother motion on a fast monitor, choose a frame rate above 60 **and** switch *Smooth motion* on. One without the
 other does not make the motion smoother.

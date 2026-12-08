@@ -90,6 +90,7 @@ save: it uses the new settings the next time it starts."
 
 | Setting | What it does | Choices | Default | Key in `display.cfg` |
 |---|---|---|---|---|
+| **Renderer** | Which DirectX version draws the game. *Automatic* uses DirectX 12, and DirectX 11 when DirectX 12 cannot start on this PC. Try DirectX 11 on an older graphics card or if DirectX 12 has problems. Takes effect the next time the game starts. | Automatic, DirectX 12, DirectX 11 | Automatic | `graphics_api` (`dx12`, `dx11`; no line = Automatic) |
 | **Screen mode** | *Window* shows the game in a window. *Full screen* covers the whole screen at your desktop's resolution. *Exclusive full screen* switches the monitor to the resolution you pick under *Full screen resolution*. | Window, Full screen, Exclusive full screen | Window | `fullscreen`, `exclusive` |
 | **Window size** | The size of the game's window, as width x height. Pick one from the list or type your own, such as `1600 x 900`. | 1280 x 720, 1366 x 768, 1600 x 900, 1920 x 1080, 2560 x 1440, 3840 x 2160, 1024 x 768, 1440 x 1080, or your own (at least 320 x 240, at most 16384 x 16384) | 1280 x 720 | `width`, `height` |
 | **Full screen resolution** | The resolution used by *Exclusive full screen*. It is greyed out for the other two screen modes. | "The same as the desktop", or one of the resolutions your monitor offers | The same as the desktop | `fullscreen_width`, `fullscreen_height` |
