@@ -5042,7 +5042,11 @@ if(SHADOW_BUILD_TESTS)
                                      FIXTURES_SETUP platform_removal_plan)
                 # The runtime's own use of SDK internals (tools/platform/runtime_coupling.py): every use classified,
                 # and no more native -> SDK calls / dispatches than measured (11 on 2026-11-02, 6 after RtGCNFS async retired; lower as removed).
-                set(SHADOW_RUNTIME_SDK_CALLS_RATCHET 2)  # not a cache entry, same reason
+                # Raised 2 -> 4 on 2026-12-08 for release 0.0.6 by the user's decision (pc-engine/ctest-006/RESULT.md):
+                # the land display's recipe (landdisp/land_display.h layer_states) calls the RenderWare GameCube
+                # driver's alpha-compare setter 0x80498F74 and alpha-test mode setter 0x804987C8 through its guest
+                # port, as the original recipe 0x80046D80 does. Lower again when the recipe sets them natively.
+                set(SHADOW_RUNTIME_SDK_CALLS_RATCHET 4)  # not a cache entry, same reason
                 add_test(NAME platform_runtime_coupling
                          COMMAND "${Python3_EXECUTABLE}" -B
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/platform/runtime_coupling.py"

@@ -1,6 +1,9 @@
 {
  "max_translated": 37738,
- "max_cpu_signature": 5272,
- "max_guest_machine_bytes": 87213392,
- "comment": "Ratchets of tools/native/verify_native_runtime.py: the linked image may not exceed these. Lowered with --write-ratchet after a migration step; never raised to make a build pass."
+ "max_cpu_signature": 5935,
+ "max_guest_machine_bytes": 87504912,
+ "comment": "Ratchets of tools/native/verify_native_runtime.py: the linked image may not exceed these. Lowered with --write-ratchet after a migration step; never raised to make a build pass.",
+ "raised": [
+  "2026-12-08, release 0.0.6, by the user's decision (pc-engine/ctest-006/RESULT.md): max_cpu_signature 5272 -> 5935 and max_guest_machine_bytes 87213392 -> 87504912, the values measured on the 0.0.6 release image. The image gained features that are native owners on guest state: Far World (entity range, far edge, far arena), the distance / streaming rewrite (stage-load, land-stream, land-display, set-manager, fog, I/O owners, stage switches) and EXIT in the main menu. 180,720 of the bytes are objects that were in the image's host class before and are now classed as what they are."
+ ]
 }
