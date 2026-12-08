@@ -5,7 +5,14 @@
     "execution environment (translated code, the emulated CPU / memory, console OS and hardware models, and native",
     "bodies that serve translated callers on guest registers and guest memory). The classification of an object is a",
     "reading aid; the tool's Cpu& signature count is measured per object independently of it.",
-    "Classified 2026-11-17 from the link map of cpu/opt4 (object names only); refine when an object is read."
+    "Classified 2026-11-17 from the link map of cpu/opt4 (object names only); refine when an object is read.",
+    "2026-12-08 (release 0.0.6, Far World and the distance / streaming rewrite), each object's source read:",
+    "shadow_far_world, shadow_stageload and shadow_landstream are native game code with native storage (no gekko/",
+    "header, no Cpu, no guest memory; they are listed object by object so that a new one is read before it is",
+    "classed). The objects of those rewrites that live in shadow_runtime and serve translated callers on guest",
+    "registers and guest memory (entity_range, guest_owners, io_callers, ds_asyncio, landdisp's owners / install,",
+    "main_menu_exit, the far-edge seam) are native_owners_on_guest_state, and far_arena (a region of the guest",
+    "window) is guest_memory: before this they fell into the shadow_runtime:* catch-all of host_platform_and_app."
   ],
   "classes": [
     { "name": "translated_guest_code", "guest_machine": true, "objects": ["shadow_recomp:*"] },
@@ -15,7 +22,8 @@
         "shadow_runtime:native_link_groups.obj", "shadow_runtime:measure_probes.obj", "shadow_runtime:savestate.obj" ] },
     { "name": "guest_memory", "guest_machine": true, "objects": [
         "shadow_runtime:flat_memory.obj", "shadow_runtime:guest_memory.obj", "shadow_runtime:guest_watch.obj",
-        "shadow_runtime:game_memory.obj", "shadow_runtime:heap_census.obj", "shadow_native_memory:*" ] },
+        "shadow_runtime:game_memory.obj", "shadow_runtime:heap_census.obj", "shadow_native_memory:*",
+        "shadow_runtime:far_arena.obj" ] },
     { "name": "console_os_and_hardware", "guest_machine": true, "objects": [
         "shadow_runtime:native_boot.obj", "shadow_runtime:native_bootstrap.obj", "shadow_runtime:native_ipl.obj",
         "shadow_runtime:native_reset.obj", "shadow_runtime:native_trk.obj", "shadow_runtime:native_interrupts.obj",
@@ -29,13 +37,22 @@
         "shadow_runtime:native_*.obj", "shadow_runtime:*_intrinsic.obj", "shadow_runtime:chara_colli_bone.obj",
         "shadow_runtime:system.obj", "shadow_runtime:gameplay_scheduler.obj", "shadow_runtime:gameplay_camera.obj",
         "shadow_runtime:camera.obj", "shadow_runtime:game_errata.obj", "shadow_runtime:prs_ahead.obj",
-        "shadow_runtime:sound_arena.obj", "shadow_runtime:health_bar.obj", "shadow_runtime:menu_backgrounds.obj" ] },
+        "shadow_runtime:sound_arena.obj", "shadow_runtime:health_bar.obj", "shadow_runtime:menu_backgrounds.obj",
+        "shadow_runtime:entity_range.obj", "shadow_runtime:far_edge.obj", "shadow_runtime:guest_owners.obj",
+        "shadow_runtime:io_callers.obj", "shadow_runtime:ds_asyncio.obj", "shadow_runtime:owners.obj",
+        "shadow_runtime:install.obj", "shadow_runtime:main_menu_exit.obj" ] },
     { "name": "converted_waves_on_guest_state", "guest_machine": true, "objects": [
         "shadow_runtime:wave_*.obj", "shadow_runtime:converted_install.obj" ] },
     { "name": "renderer_lifted_from_rw", "guest_machine": false, "objects": ["shadow_render_lifted:*", "shadow_rwim:*"] },
     { "name": "renderer_d3d12", "guest_machine": false, "objects": ["shadow_render:*", "shadow_d3d12ma:*", "shadow_runtime:plume_present.obj"] },
     { "name": "native_game_libraries", "guest_machine": false, "objects": [
-        "shadow_lift:*", "shadow_motion:*", "shadow_msl:*", "shadow_assets:*", "shadow_mods:*" ] },
+        "shadow_lift:*", "shadow_motion:*", "shadow_msl:*", "shadow_assets:*", "shadow_mods:*",
+        "shadow_far_world:backdrop_class.obj", "shadow_far_world:patterns.obj", "shadow_far_world:region_vis.obj",
+        "shadow_far_world:scene_memory.obj", "shadow_far_world:spaces.obj", "shadow_far_world:stage_scene.obj",
+        "shadow_far_world:visibility_service.obj", "shadow_far_world:void_zones.obj",
+        "shadow_far_world:world_collision.obj",
+        "shadow_stageload:stage_switches.obj", "shadow_stageload:stage_table.obj",
+        "shadow_landstream:bdt.obj", "shadow_landstream:block_manage.obj" ] },
     { "name": "host_platform_and_app", "guest_machine": false, "objects": [
         "shadow_runtime:*", "shadow_main.obj", "host_isa_gate.obj" ] },
     { "name": "toolchain_and_system", "guest_machine": false, "objects": [
