@@ -10,8 +10,20 @@
 //   0. calibration: three runs that stop at once (entry = the untranslated sentinel: the dispatcher and the
 //      stop path every shape run ends with); the smallest painted depth is the job's `painted_baseline`
 //   1. warm-up run:  `warm` iterations (absorbs first-use paths); probe watermark D0
-//   2. quarter run:  `iterations` / 4 iterations (N); painted depth P1
-//   3. main run:     `iterations` iterations (4N); probe watermark D1, painted depth P4, committed stack C1
+//   2. quarter runs: `iterations` / 4 iterations (N), three times; painted depth P1 = the shallowest of the three
+//   3. main runs:    `iterations` iterations (4N), three times; probe watermark D1, painted depth P4 = the
+//                    shallowest of the three, committed stack C1
+// Why the N and 4N runs are repeated (as the calibration always was): a run's painted depth is the loop's depth
+// OR the depth of Cpu::run's own fixed work around it, whichever is deeper, and that fixed work allocates (the
+// stop report's text). The host allocator now and then serves one allocation on a deeper path of its own (the NT
+// heap committing its next page inside RtlAllocateHeap: 296 B below the stop path, measured 2026-12-08). Which run
+// of the process meets it follows from the process's heap at start - the length of its command line and of its
+// environment - not from guest iterations: about 5 of 256 environment sizes put it into the one main run, and
+// the N-against-4N comparison then reported a bounded loop as growing (hle_xrec_*, whose loop is shallower than
+// the stop path, so nothing hides the excursion). A host frame the translated loop keeps per iteration is kept in
+// every repetition, because the loop is deterministic; an excursion of the host allocator is not. So each depth
+// is the shallowest of three identical runs. Every other criterion (status, probe watermark, committed stack,
+// window saturation) is applied to every repetition; the record lists them all ("quarter_runs", "main_runs").
 // Every run is measured by STACK PAINTING (all samplers, every shape): the kPaintBytes below the run's frame
 // are filled with a pattern right before Cpu::run and the lowest word the run overwrote gives the deepest host
 // stack it reached (difftest_driver.cpp's method). Painting needs no host call inside the loop, so it measures
@@ -90,6 +102,9 @@ constexpr std::size_t kCheckpointCount = sizeof(kCheckpoints) / sizeof(kCheckpoi
 constexpr std::size_t kPaintBytes = 256u * 1024u;
 constexpr u64 kPaint = 0xD1FF7E57C0DE5EEDull;
 constexpr int kCalibrationRuns = 3;
+// Repetitions of the N run and of the 4N run (the file comment says why); the painted depth of each is the
+// shallowest repetition's.
+constexpr int kMeasuredRuns = 3;
 
 struct Measure {
     u64 samples = 0;
@@ -133,8 +148,8 @@ struct Job {
     RecompiledCode* code = nullptr;
     RunResult calibration[kCalibrationRuns];
     RunResult warm_result;
-    RunResult quarter_result;   // iterations / 4 (N); the main run is 4N
-    RunResult main_result;
+    RunResult quarter_results[kMeasuredRuns];   // iterations / 4 (N); the main runs are 4N
+    RunResult main_results[kMeasuredRuns];
     bool guard_before = false;
     bool guard_after = false;
 };
@@ -402,8 +417,8 @@ void job_thread(void* arg) {
     job.guard_before = f1c::guard_page_below_limit();
     for (RunResult& calibration : job.calibration) run_shape(job, 0u, calibration, true);
     run_shape(job, job.warm, job.warm_result);
-    run_shape(job, job.iterations / 4u, job.quarter_result);
-    run_shape(job, job.iterations, job.main_result);
+    for (RunResult& quarter : job.quarter_results) run_shape(job, job.iterations / 4u, quarter);
+    for (RunResult& main_run : job.main_results) run_shape(job, job.iterations, main_run);
     job.guard_after = f1c::guard_page_below_limit();
 }
 
@@ -443,6 +458,21 @@ std::string result_json(const RunResult& r, bool sampled) {
         j += b;
     }
     return j + "]}";
+}
+
+// The repetition with the shallowest painted depth (the first of equals): the run no host-side excursion deepened.
+const RunResult& shallowest(const RunResult (&runs)[kMeasuredRuns]) {
+    const RunResult* best = &runs[0];
+    for (const RunResult& run : runs) {
+        if (run.painted_depth < best->painted_depth) best = &run;
+    }
+    return *best;
+}
+
+std::string results_json(const RunResult (&runs)[kMeasuredRuns], bool sampled) {
+    std::string j = "[";
+    for (int k = 0; k < kMeasuredRuns; ++k) j += (k ? "," : "") + result_json(runs[k], sampled);
+    return j + "]";
 }
 
 }  // namespace
@@ -535,8 +565,10 @@ int main(int argc, char** argv) {
             << (baseline == ~0ull ? std::string("null") : std::to_string(baseline))
             << ",\"calibration_depths\":" << depths << "],\"calibration_status\":" << statuses << "]"
             << ",\"warm_run\":" << result_json(job.warm_result, job.probe)
-            << ",\"quarter_run\":" << result_json(job.quarter_result, job.probe)
-            << ",\"main_run\":" << result_json(job.main_result, job.probe) << "}\n";
+            << ",\"quarter_run\":" << result_json(shallowest(job.quarter_results), job.probe)
+            << ",\"main_run\":" << result_json(shallowest(job.main_results), job.probe)
+            << ",\"quarter_runs\":" << results_json(job.quarter_results, job.probe)
+            << ",\"main_runs\":" << results_json(job.main_results, job.probe) << "}\n";
         out.flush();
         ++ran;
     }

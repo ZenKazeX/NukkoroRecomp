@@ -3,8 +3,10 @@
 For every loop shape x MSR[EE] in {0, 1} x sampler in {tick1, none}, runs the stack driver (a fresh process per
 job, so a host crash is a reported result, not a lost run), entered through Cpu::run() (native time: no
 instruction budget exists). The fixture driver (f1c_stack_driver, --generated given) runs, on one thread:
-three calibration runs that stop at once, 1,000 warm-up iterations, N = iterations / 4 (250,000) and
-4N = iterations (1,000,000), every run with the host stack PAINTED below its frame; the production-object
+three calibration runs that stop at once, 1,000 warm-up iterations, then N = iterations / 4 (250,000) three
+times and 4N = iterations (1,000,000) three times, every run with the host stack PAINTED below its frame (the
+painted depth of N and of 4N is the shallowest of its three runs: a frame the loop keeps is in all three, an
+excursion of the host allocator inside Cpu::run's stop path is not - f1c_stack_driver.cpp); the production-object
 driver (f1c_game_stack_driver, no --generated) runs the warm-up and the main run, sampled by its probe callee
 on every iteration.
 
@@ -25,7 +27,9 @@ Pass criterion, per job - the host stack depth does not grow with guest iteratio
   all      the thread's committed stack (NT_TIB StackLimit, measured after painting, so it sees growth
            beyond the paint window) grows by at most 8 KiB over the main run, the guard page is still below
            the committed stack, every run ended where the production dispatcher stops (the untranslated
-           sentinel) with r3 == its iteration count and r1 restored.
+           sentinel) with r3 == its iteration count and r1 restored. These, the probe watermark and the
+           paint-window saturation are required of EVERY repetition of the N and 4N runs, not of the
+           shallowest only.
 
 For an unbounded job the report gives bytes per iteration (probe checkpoints 1k..1M, or the painted growth
 from N to 4N), the iteration at which the production game thread's 16 MiB reserve would overflow, and the
@@ -160,20 +164,29 @@ def evaluate(job: dict, iterations: int, shape_meta: dict, painting_required: bo
         verdict["reasons"].append("the driver reports no painted N / 4N runs (the fixture driver must paint every run)")
     if rec["thread_exit"] != "0x00000000":
         verdict["reasons"].append(f"guest thread died with host exception {rec['thread_exit']}")
-    runs = [name for name in ("warm_run", "quarter_run", "main_run") if name in rec]
+    # The fixture driver repeats the N and the 4N run ("quarter_runs", "main_runs"); "quarter_run" / "main_run" are
+    # the repetitions with the shallowest painted depth. The game driver has one main run and no painted runs.
+    repeated = "quarter_runs" in rec and "main_runs" in rec
+    if painting_required and not (repeated and len(rec["quarter_runs"]) >= 2 and len(rec["main_runs"]) >= 2):
+        verdict["reasons"].append("the driver reports no repeated N / 4N runs (the fixture driver must repeat them: "
+                                  "one run's painted depth cannot tell the loop from a host-side excursion)")
+    quarters = rec["quarter_runs"] if repeated else ([rec["quarter_run"]] if "quarter_run" in rec else [])
+    mains = rec["main_runs"] if repeated else [rec["main_run"]]
+    every = ([("warm_run", rec["warm_run"])] + [(f"quarter_run[{k}]", r) for k, r in enumerate(quarters)] +
+             [(f"main_run[{k}]", r) for k, r in enumerate(mains)])
     # "no-sample-point" in every run of a proven sample-free shape: the loop makes no host call, so no probe
     # exists in it and the painted depth measures it instead. Anywhere else - another shape, a run without the
     # painted measurement, or a shape sampled in some runs only - it is a failure.
     unsampled = (job["sampler"] in SAMPLED and painted and sample_free(shape_meta) and
-                 all(rec[name]["status"] == "no-sample-point" for name in runs))
-    for name in runs:
-        status = rec[name]["status"]
+                 all(run["status"] == "no-sample-point" for _, run in every))
+    for name, run in every:
+        status = run["status"]
         if status != "ok" and not (unsampled and status == "no-sample-point"):
-            verdict["reasons"].append(f"{name}: {status} ({rec[name]['stop_detail'][:120]})")
+            verdict["reasons"].append(f"{name}: {status} ({run['stop_detail'][:120]})")
     if not rec["guard_after"]:
         verdict["reasons"].append("stack guard page missing below the committed stack after the run")
     warm, main = rec["warm_run"], rec["main_run"]
-    commit_growth = main["commit_after"] - main["commit_before"]
+    commit_growth = max(run["commit_after"] - run["commit_before"] for run in mains)   # the worst repetition
     verdict["commit_growth"] = commit_growth
     if commit_growth > COMMIT_SLACK:
         verdict["reasons"].append(f"committed host stack grew {commit_growth} bytes over {iterations} iterations")
@@ -182,12 +195,14 @@ def evaluate(job: dict, iterations: int, shape_meta: dict, painting_required: bo
         verdict["watermark"] = "no sample point: the loop makes no host call (measured by painting)"
     elif job["sampler"] in SAMPLED:
         verdict["watermark_warm"] = warm["max_depth"]
-        verdict["watermark_main"] = main["max_depth"]
-        growth = main["max_depth"] - warm["max_depth"]
+        # every repetition's watermark must equal the warm-up's: the one that differs most is reported
+        watermark = max((run["max_depth"] for run in mains), key=lambda depth: abs(depth - warm["max_depth"]))
+        verdict["watermark_main"] = watermark
+        growth = watermark - warm["max_depth"]
         verdict["watermark_growth"] = growth
         if growth != 0:
             verdict["reasons"].append(f"host stack watermark {warm['max_depth']} B after {rec['warm']} iterations, "
-                                      f"{main['max_depth']} B after {iterations}")
+                                      f"{watermark} B after {iterations}")
         cps = {c[0]: c[1] for c in main["checkpoints"]}
         if 1000 in cps and iterations in cps:
             bpi = (cps[iterations] - cps[1000]) / (iterations - 1000)
@@ -195,25 +210,30 @@ def evaluate(job: dict, iterations: int, shape_meta: dict, painting_required: bo
             bpi = growth / max(1, iterations - rec["warm"])
         verdict["checkpoints"] = main["checkpoints"]
     if painted:
-        quarter = rec["quarter_run"]
         baseline = rec.get("painted_baseline")
         verdict["painted_baseline"] = baseline
-        verdict["painted_quarter"] = quarter["painted_depth"]
-        verdict["painted_main"] = main["painted_depth"]
-        saturated = [name for name in runs if rec[name].get("painted_saturated")]
+        # The depth of N and of 4N: the shallowest repetition (the module docstring says why). All are reported.
+        verdict["painted_quarter_runs"] = [run["painted_depth"] for run in quarters]
+        verdict["painted_main_runs"] = [run["painted_depth"] for run in mains]
+        painted_quarter, painted_main = min(verdict["painted_quarter_runs"]), min(verdict["painted_main_runs"])
+        verdict["painted_quarter"] = painted_quarter
+        verdict["painted_main"] = painted_main
+        saturated = [name for name, run in every if run.get("painted_saturated")]
         if saturated:
             verdict["reasons"].append(f"the host stack overwrote the whole {rec['paint_window']}-byte paint window in "
                                       f"{saturated}")
-        painted_growth = main["painted_depth"] - quarter["painted_depth"]
+        painted_growth = painted_main - painted_quarter
         verdict["painted_growth"] = painted_growth
         quarter_iterations = iterations // 4
         if abs(painted_growth) > PAINT_SLACK:
-            verdict["reasons"].append(f"painted host stack {quarter['painted_depth']} B after {quarter_iterations} "
-                                      f"iterations, {main['painted_depth']} B after {iterations} (slack {PAINT_SLACK})")
+            verdict["reasons"].append(f"painted host stack {painted_quarter} B after {quarter_iterations} "
+                                      f"iterations, {painted_main} B after {iterations} (slack {PAINT_SLACK}; "
+                                      f"shallowest of {verdict['painted_quarter_runs']} and of "
+                                      f"{verdict['painted_main_runs']})")
         if baseline is None:
             verdict["reasons"].append(f"no calibration run stopped as expected: {rec.get('calibration_status')}")
         else:
-            own = main["painted_depth"] - baseline
+            own = painted_main - baseline
             verdict["painted_above_baseline"] = own
             if own > HOST_STACK_BOUND:
                 verdict["reasons"].append(f"painted host stack {own} B below the stop-at-once depth, bound "
