@@ -1582,7 +1582,8 @@ void print_usage() {
                  "                            tick and run on (repeatable; headless)\n"
                  "  --capture-at-tick <ticks>:<file>  Write the first frame finished at or after\n"
                  "                            that game tick (headless; <file>.capture.json names it);\n"
-                 "                            --stop-after-capture ends the run once it is written\n"
+                 "                            --stop-after-capture ends the run once it is written,\n"
+                 "                            at the first boundary 8 frames after that tick\n"
                  "  --native-boot-contract-dir <new-dir>\n"
                  "                            Observe cold-boot CPU/device/memory fragments;\n"
                  "                            diagnostic only, incomplete and not resumable\n"
@@ -7188,6 +7189,7 @@ int run(Options options) {
         bool watch_arm_pending = false;
         gekko::u64 mid_save_request_tick = 0;
         bool capture_armed = false;
+        bool capture_stop_waited = false;
         gekko::u64 capture_baseline = 0;
         std::filesystem::path capture_expected;
         if (options.capture_at_tick) {
@@ -7284,11 +7286,33 @@ int run(Options options) {
                         mid_save_request_tick = game_ticks;
                         system.request_stop_between_traversals(gekko::StopReason::HostRequest, "save-state-at-tick");
                     }
-                    // --stop-after-capture: the frame is written - the run ends at the next boundary.
-                    if (options.stop_after_capture && capture_armed && !budget_reached &&
-                        dev_capture_result().written > capture_baseline) {
-                        budget_reached = true;
-                        system.request_stop_between_traversals(gekko::StopReason::HostRequest, "capture written");
+                    // --stop-after-capture: the run ends at a fixed boundary, the first host service at or after
+                    // the wanted tick plus eight frames; there the game thread waits for the writer (the frame was
+                    // handed over frames earlier, as the dev link's run-to-tick does). Ending at the boundary where
+                    // the writer thread happened to be seen done made the end tick, and so the state report, depend
+                    // on that thread's speed (two runs of one stock stage ended one frame apart). Should no frame be
+                    // written by then (a long load without frames), the run ends where the writer is seen done.
+                    if (options.stop_after_capture && capture_armed && !budget_reached) {
+                        constexpr gekko::u64 kStopAfterCaptureMargin = 8u * 675000u;  // eight 60 Hz frames
+                        if (!capture_stop_waited &&
+                            game_ticks >= options.capture_at_tick->first + kStopAfterCaptureMargin) {
+                            capture_stop_waited = true;
+                            for (int wait = 0; wait < 6000 && dev_capture_result().written <= capture_baseline;
+                                 ++wait) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            }
+                            if (dev_capture_result().written > capture_baseline) {
+                                budget_reached = true;
+                                system.request_stop_between_traversals(gekko::StopReason::HostRequest,
+                                                                       "capture written");
+                            } else {
+                                std::cerr << "[capture-at-tick] no frame written 8 frames after the wanted tick;"
+                                             " the run ends where the writer is seen done\n";
+                            }
+                        } else if (capture_stop_waited && dev_capture_result().written > capture_baseline) {
+                            budget_reached = true;
+                            system.request_stop_between_traversals(gekko::StopReason::HostRequest, "capture written");
+                        }
                     }
                     if (ledger.enabled) {
                         const gekko::Cpu& cpu = system.cpu();
