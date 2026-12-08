@@ -1,25 +1,24 @@
-// SCAFFOLDING (R2): the Far World world cache's guest reads and its draws in the land layers' frame slots - deleted by R5: the land display's lift draws the cache's blocks itself
+// SCAFFOLDING (R2): the Far World Stage Scene's guest reads and its draws in the land layers' frame slots - deleted by R5: the land display's lift draws the scene's blocks itself
 //
-// Far World W-A (docs/far-world/ARCHITECTURE.md 2.1, 2.6; design as built: docs/far-world/WA_NOTES.md).
+// Far World Stage Scene (r15 Visibility Layer W1: PLAN.md 4.1 / 4.4, docs/visibility-layer/W1_NOTES.md; before it the
+// W-A world cache, docs/far-world/WA_NOTES.md).
 //
-// The world cache (runtime/src/far_world/world_cache.h) is host-only. This file is its link to the running game:
-//   * once per frame (submit_frame) it READS the guest's land state - TBlockManage's BDT, its two mask buffers and
-//     readiness latch, the land manager's 32 slots - and hands the cache those values with the frame's cameras;
-//   * after each LandDispManager execute (gekko/far_world_hook.h) it draws the cache's blocks of that display layer
+// The Stage Scene (runtime/src/far_world/stage_scene.h) and the Visibility Service (visibility_service.h) are
+// host-only. This file is their link to the running game:
+//   * the stage identity (TBlockManage's BDT and readiness latch) is read once per frame (submit_frame) and again at
+//     the first land layer of a pass when TBlockManage or its BDT changed: a new stage's scene is queued at once and
+//     completed (the barrier) before the first layer of the stage is drawn;
+//   * once per pass over the layers it READS the guest's land state - the two mask buffers, the land manager's 32
+//     slots, BlockChange's overrides, BuildMask's point - and hands those values to the Visibility Service (the eye);
+//   * after each LandDispManager execute (gekko/far_world_hook.h) it draws the scene's blocks of that display layer
 //     into the in-stage camera's pass with the layer's own render states (0x80046D80's rules, as layer_recipe), so
-//     the cached blocks take the same slot of the frame as the guest's own blocks of that layer (opaque before
-//     translucent, the glare layers inside the glare window).
-// Which blocks: every resident cached block the guest does not draw itself (resident AND in its current mask,
-// 0x800471BC's rule); a block's region-backdrop layers (far_world/backdrop_class.h, by geometry, not by tag: every
-// layer of a backdrop block, the _N_ / _D_ worlds that stand away from their own BDT region, and their far glow) only
-// while the block is in the guest's current mask - they are the designers' region skylines, which the original never
-// shows two of at once (distance-streaming-re/04 12(d)4; 03 15(d); r2-06 1.4-1.5). Local _N_ / _D_ details (GUN
-// Fortress lamps and panels, Death Ruins ledges) are real scenery and draw like any other layer.
-// On top of that, the region rule (far_world/region_vis.h, docs/far-world/REGION_VIS.md): the BDT boxes are also an
-// exclusion map. A block outside the guest's current mask (the eye region: player 0's point and the BlockChange
-// overrides, the original's own input) draws none of its triangles that lie in the region of a block it is never shown
-// together with, when that block is in the current mask (V1, V2: Mad Matrix's hub tower inside the corridor arena); a
-// block BlockChange forces out of the mask is not drawn by the host either (V3). Nothing here writes guest memory.
+//     the scene's blocks take the same slot of the frame as the guest's own blocks of that layer (opaque before
+//     translucent, the glare layers inside the glare window), through the API-neutral FramePacket builder.
+// Which blocks: every scene block the guest does not draw itself (slot state 5 AND in its current mask, 0x800471BC's
+// rule) - including a block of the current mask whose layer worlds the guest has loaded but which waits for its COLI
+// (slot state 4), and every block outside the masks - that the host view holds (far_render.h classify_sphere: the
+// displayed frustum to the stage horizon, never the guest's eased far plane: RC5) and that the Visibility Service's
+// region query shows (V1-V8, V10a: docs/far-world/REGION_VIS.md). Nothing here writes guest memory.
 
 #include <algorithm>
 #include <array>
@@ -32,7 +31,8 @@
 #include <vector>
 
 #include "assets/texture_dictionary.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
+#include "far_world/visibility_service.h"
 #include "gekko/cpu.h"
 #include "gekko/far_world_hook.h"
 #include "gekko/game_errata.h"
@@ -82,15 +82,13 @@ bool g_far_world_xray = false;
 // these blocks / layers - to find which far content a picture shows.
 std::bitset<168> g_skip_blocks;
 u32 g_skip_layers = 0;
-// SHADOW_FAR_WORLD_REGION (docs/far-world/REGION_VIS.md): 1 (default) the region rule; 0 off (step 14's drawing, for
-// comparisons); "show" (diagnostics) the triangles the rule withholds are drawn anyway, in magenta, without depth test.
+// SHADOW_FAR_WORLD_REGION (docs/far-world/REGION_VIS.md): 1 (default) the region rules; 0 off (step 14's drawing, for
+// comparisons); "show" (diagnostics) the triangles the rules withhold are drawn anyway, in magenta, without depth test.
+// SHADOW_FAR_WORLD_V7=0 / SHADOW_FAR_WORLD_V8=0 (comparisons): without V7 / V8 (the stage's space map is then not
+// computed either). The rules themselves are the Visibility Service's (far_world/visibility_service.h).
 enum class RegionMode { Off, On, Show };
 RegionMode g_region_mode = RegionMode::On;
-// SHADOW_FAR_WORLD_V7=0 (comparisons): without rule V7 "never nearer than the original" (REGION_VIS.md 4b); it is on
-// whenever the region rule is (SHADOW_FAR_WORLD_REGION=0 turns every rule off).
 bool g_near_rule = true;
-// SHADOW_FAR_WORLD_V8=0 (comparisons): without rule V8b "separate spaces" (REGION_VIS.md 4f, far_world/spaces.h); it is on
-// whenever the region rule is (the stage's space map is then not computed either).
 bool g_space_rule = true;
 constexpr u32 kTbmOverride = 0x2E8u;  // s32[168]: 1 force in, 2 force out (BlockChange, consumed per build)
 // BuildMask's point (0x8003A8D4): TBlockManage +0x3C (f32[3]*) when set, else player 0's position, 0x80010244(
@@ -158,7 +156,7 @@ bool point_land_shown_trampoline(const float* point) {
 
 void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<bool(const std::string&)> exists,
                              std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read) {
-    if (!config.enabled || world_cache_)
+    if (!config.enabled || scene_)
         return;
     if (const char* v8 = std::getenv("SHADOW_FAR_WORLD_V8"))
         g_space_rule = v8[0] != '0';
@@ -168,7 +166,6 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     ::far_world::Options options;
     options.enabled = true;
     options.spaces = g_space_rule;
-    options.geometry_budget = config.geometry_budget;
     options.workers = config.workers;
     ::far_world::Sources sources;
     sources.exists = std::move(exists);
@@ -218,7 +215,8 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     sink.release_texture = [this](std::uint32_t texture) {
         renderer_.release(render::TextureHandle{texture}, stats_.frames);
     };
-    world_cache_ = std::make_unique<::far_world::WorldCache>(options, std::move(sources), std::move(sink));
+    scene_ = std::make_unique<::far_world::StageScene>(options, std::move(sources), std::move(sink));
+    vis_ = std::make_unique<::far_world::VisibilityService>();
     gekko::far_world_hook::land_layer_drawn = &land_layer_trampoline;
     gekko::far_world_hook::mask_overrides = &mask_overrides_trampoline;
     gekko::far_world_hook::mask_point = &mask_point_trampoline;
@@ -250,25 +248,78 @@ void RwDriver::set_far_world_cache(const FarWorldConfig& config, std::function<b
     }
     if (const char* layers = std::getenv("SHADOW_FAR_WORLD_SKIP_LAYERS"))
         g_skip_layers = static_cast<u32>(std::strtoul(layers, nullptr, 0));
-    std::fprintf(stderr, "[far-world] on: world cache, geometry budget %.0f MiB, %u loader thread(s), region rule %s, "
-                         "V7 %s, V8 %s\n",
-                 static_cast<double>(config.geometry_budget) / 1048576.0, std::max(1u, config.workers),
+    ::far_world::VisibilityConfig vc;
+    vc.region = g_region_mode != RegionMode::Off;
+    vc.near_rule = g_near_rule;
+    vc.space_rule = g_space_rule;
+    vis_->configure(vc);
+    std::fprintf(stderr, "[far-world] on: stage scene (whole stage built in the loading screen, no eviction), %u "
+                         "worker thread(s), region rules %s, V7 %s, V8 %s\n",
+                 scene_->workers(),
                  g_region_mode == RegionMode::Off ? "off" : g_region_mode == RegionMode::Show ? "show" : "on",
                  g_region_mode != RegionMode::Off && g_near_rule ? "on" : "off",
                  g_region_mode != RegionMode::Off && g_space_rule ? "on" : "off");
+}
+
+// The guest's stage identity (TBlockManage, its BDT and the BDT's name and records; the readiness latch), handed to
+// the Stage Scene: a new stage's build is queued at once (and completed before its first land layer is drawn).
+void RwDriver::far_world_sync_stage(Cpu& c) {
+    ::far_world::FrameInput input;
+    input.frame = stats_.frames;
+    const u32 tbm = c.mem_read32(kBlockManageRegistry);
+    const u32 bdt = tbm != 0u ? c.mem_read32(tbm + kTbmBdt) : 0u;
+    if (tbm != 0u && bdt != 0u) {
+        const u32 count = std::min<u32>(c.mem_read32(bdt + kBdtCount), static_cast<u32>(::far_world::kMaxBlocks));
+        char name[kBdtNameBytes + 1u] = {};
+        for (u32 i = 0; i < kBdtNameBytes; ++i) {
+            name[i] = static_cast<char>(c.mem_read8(bdt + kBdtName + i));
+            if (name[i] == '\0')
+                break;
+        }
+        if (tbm != fw_.tbm || bdt != fw_.bdt || count != fw_.records || fw_.stage != name) {
+            fw_.override_tap = false;  // the owner's hook reports the new TBlockManage from its next build
+            fw_.forced_out.reset();
+            vis_->reset();               // a new stage identity: no region gate until its masks are read
+            fw_.point_tap = false;
+            fw_.has_mask_point = false;
+            fw_.tbm = tbm;
+            fw_.bdt = bdt;
+            fw_.records = count;
+            fw_.stage = name;
+            fw_.boxes.clear();
+            for (u32 r = 0; r < count; ++r) {
+                const u32 rec = bdt + kBdtRecords + kBdtRecordStride * r;
+                ::far_world::Box box;
+                for (u32 k = 0; k < 3u; ++k) {
+                    box.lo[k] = read_f32(c, rec + 4u + 4u * k);
+                    box.hi[k] = read_f32(c, rec + 0x10u + 4u * k);
+                }
+                fw_.boxes.push_back({static_cast<int>(c.mem_read32(rec)), box});
+            }
+        }
+        input.has_stage = !fw_.stage.empty();
+        input.stage = fw_.stage;
+        input.records = fw_.boxes;
+        input.stage_ready = c.mem_read8(tbm + kTbmReadyLatch) != 0u;
+    } else {
+        fw_.tbm = fw_.bdt = fw_.records = 0u;
+        fw_.stage.clear();
+    }
+    scene_->update(input);
 }
 
 // The guest's masks and resident slots, once per pass over the layers (the guest's land draw reads them the same way
 // at its draw: 0x800471BC, 0x8003AA58 mode 1).
 void RwDriver::far_world_read_guest(Cpu& c) {
     fw_.masks_read = true;
-    fw_.region_gate_ready = true;
     fw_.current_mask.reset();
     fw_.either_mask.reset();
     fw_.guest_drawn.reset();
     const u32 tbm = c.mem_read32(kBlockManageRegistry);
-    if (tbm == 0u)
+    if (tbm == 0u) {
+        vis_->begin_pass_without_stage();
         return;
+    }
     const u32 current = c.mem_read32(tbm + kTbmCurrentBuffer) != 0u ? 1u : 0u;
     for (u32 b = 0; b < ::far_world::kMaxBlocks; ++b) {
         const bool in0 = c.mem_read16(tbm + kTbmMasks + 2u * b) != 0u;
@@ -317,55 +368,20 @@ void RwDriver::far_world_read_guest(Cpu& c) {
         }
     }
     far_world_read_patterns(c);
-    // V8b (far_world/spaces.h): the stage's space map (waited for once, at the stage's first pass), the space bits the
-    // mask point withholds, and each loaded block's space code (from its geometry's nearest own boxes).
-    fw_.space_withhold = 0u;
-    fw_.passage.reset();
-    if (world_cache_ && world_cache_->has_stage() && g_space_rule && g_region_mode != RegionMode::Off) {
-        const ::far_world::SpaceMap* spaces = world_cache_->spaces(world_cache_->stage());
-        fw_.passage = spaces != nullptr ? spaces->passage : std::bitset<168>{};
-        if (spaces != nullptr && spaces->active) {
-            if (fw_.has_mask_point)
-                fw_.space_withhold = ::far_world::eye_withholds(*spaces, fw_.mask_point);
-            for (::far_world::BlockInfo& b : world_cache_->blocks())
-                if (!b.space_coded && b.own_used != 0u) {
-                    b.space_code = ::far_world::block_space_code(*spaces, b.id, b.own_used);
-                    b.space_coded = true;
-                }
-        }
-    }
-    // The eye's regions: the current mask without its backdrop-only blocks (a backdrop block's boxes say where its
-    // skyline is shown from, not where land is: far_world/region_vis.h "eye_regions").
-    fw_.eye_regions = fw_.current_mask;
-    if (world_cache_)
-        for (const ::far_world::BlockInfo& b : world_cache_->blocks())
-            if (b.classified && b.backdrop_only && b.id >= 0 && b.id < ::far_world::kMaxBlocks)
-                fw_.eye_regions.reset(static_cast<std::size_t>(b.id));
-    // V5: the blocks co-located with an eye region (far_world/region_vis.h): B reaches into the eye region C, and C's
-    // scene lies inside B's. Both are known from their first load (C, in the current mask, loads first).
-    fw_.colocated.reset();
-    if (world_cache_ && g_region_mode != RegionMode::Off && fw_.eye_regions.any()) {
-        std::array<const ::far_world::BlockInfo*, ::far_world::kMaxBlocks> by_id{};
-        for (const ::far_world::BlockInfo& b : world_cache_->blocks())
-            if (b.id >= 0 && b.id < ::far_world::kMaxBlocks)
-                by_id[static_cast<std::size_t>(b.id)] = &b;
-        for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
-            if (!b.has_scene_bounds || b.id < 0 || b.id >= ::far_world::kMaxBlocks ||
-                fw_.current_mask.test(static_cast<std::size_t>(b.id)))
-                continue;
-            const std::bitset<168> candidates = b.scene_foreign & fw_.eye_regions;
-            if (candidates.none())
-                continue;
-            for (std::size_t c = 0; c < candidates.size(); ++c) {
-                if (!candidates.test(c) || by_id[c] == nullptr || !by_id[c]->has_scene_bounds)
-                    continue;
-                if (::far_world::colocated(b.scene_bounds, b.scene_foreign, static_cast<int>(c), by_id[c]->scene_bounds)) {
-                    fw_.colocated.set(static_cast<std::size_t>(b.id));
-                    break;
-                }
-            }
-        }
-    }
+    // The eye of this pass for the Visibility Service (its region rules: V1-V8). The stage's space map is the scene's
+    // (complete before the first pass of the stage).
+    ::far_world::EyeInput eye;
+    eye.current_mask = fw_.current_mask;
+    eye.forced_out = fw_.forced_out;
+    eye.has_point = fw_.has_mask_point;
+    for (int k = 0; k < 3; ++k)
+        eye.point[k] = fw_.mask_point[k];
+    // A read at the frame's end while the new stage's build still runs (no land layer drawn yet) does not wait for it:
+    // nothing is drawn by this eye, and the first land layer of the stage completes the scene and reads again.
+    const ::far_world::SpaceMap* spaces = nullptr;
+    if (scene_ && scene_->has_stage() && scene_->ready() && g_space_rule && g_region_mode != RegionMode::Off)
+        spaces = scene_->spaces(scene_->stage());
+    vis_->begin_pass(eye, scene_.get(), spaces);
 }
 
 void RwDriver::far_world_read_patterns(Cpu& c) {
@@ -379,7 +395,7 @@ void RwDriver::far_world_read_patterns(Cpu& c) {
             nodes.push_back(adb);
         node = c.mem_read32(node);
     }
-    const std::uint64_t textures = world_cache_ ? world_cache_->telemetry().textures : 0u;
+    const std::uint64_t textures = scene_ ? scene_->telemetry().textures : 0u;
     if (nodes == fw_.adb_nodes && textures == fw_.adb_textures)
         return;
     if (nodes != fw_.adb_nodes) {
@@ -407,9 +423,9 @@ void RwDriver::far_world_read_patterns(Cpu& c) {
         FarWorldFrame::AdbFrames& f = fw_.adb_frames[i];
         std::uint32_t handle = 0u;
         bool alpha = false;
-        f.usable = world_cache_ && !a.frames.empty() && world_cache_->find_texture(a.name, &handle, &alpha);
+        f.usable = scene_ && !a.frames.empty() && scene_->find_texture(a.name, &handle, &alpha);
         for (std::size_t k = 0; k < a.frames.size() && f.usable; ++k) {
-            f.usable = world_cache_->find_texture(::far_world::pattern_frame_name(a, static_cast<std::int32_t>(k)),
+            f.usable = scene_->find_texture(::far_world::pattern_frame_name(a, static_cast<std::int32_t>(k)),
                                                   &handle, &alpha);
             f.handles.push_back(handle);
             f.alpha.push_back(alpha ? 1u : 0u);
@@ -495,6 +511,7 @@ void RwDriver::far_world_mask_overrides(const s32* overrides, u32 count) {
     for (u32 b = 0; b < count && b < ::far_world::kMaxBlocks; ++b)
         if (overrides[b] == 2)
             fw_.forced_out.set(b);
+    vis_->set_forced_out(fw_.forced_out);  // the point query reads them from now on, as it always did
 }
 
 void RwDriver::far_world_mask_point(const float* point) {
@@ -507,32 +524,31 @@ void RwDriver::far_world_mask_point(const float* point) {
 }
 
 bool RwDriver::far_world_point_land_shown(const float* point) const {
-    // Far-class range R3 (gekko/far_world_hook.h point_land_shown), from the last pass's masks (far_world_read_guest).
-    if (!world_cache_ || !fw_.region_gate_ready || g_region_mode == RegionMode::Off)
+    // Far-class range R3 (gekko/far_world_hook.h point_land_shown): the Visibility Service's region query for a point,
+    // from the last pass's eye (far_world_read_guest) and the latest BlockChange overrides.
+    if (!scene_)
         return true;
-    bool boxed = false;
-    for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
-        if (b.id < 0 || b.id >= ::far_world::kMaxBlocks || b.stage_wide || (b.classified && b.backdrop_only))
-            continue;
-        bool holds = false;
-        for (const ::far_world::Box& box : b.boxes)
-            if (::far_world::point_in_box(box, point)) {
-                holds = true;
-                break;
-            }
-        if (!holds)
-            continue;
-        boxed = true;
-        const auto id = static_cast<std::size_t>(b.id);
-        if (fw_.current_mask.test(id) || (!fw_.forced_out.test(id) && !fw_.colocated.test(id)))
-            return true;
-    }
-    return !boxed;
+    return vis_->point(point) == ::far_world::RegionRule::Shown;
 }
 
 void RwDriver::far_world_layer_drawn(Cpu& c, u32 task, bool before) {
-    if (!world_cache_ || !world_cache_->has_stage())
+    if (!scene_)
         return;
+    {
+        // A stage whose BDT appeared this frame (the frame end has not seen it yet): its scene is queued now and
+        // completed below, before any of its land is drawn. The same stage with a rebuilt TBlockManage (restart,
+        // continue) keeps its scene; the frame end takes its identity over as before.
+        const u32 tbm = c.mem_read32(kBlockManageRegistry);
+        const u32 bdt = tbm != 0u ? c.mem_read32(tbm + kTbmBdt) : 0u;
+        if (bdt != 0u && (tbm != fw_.tbm || bdt != fw_.bdt) &&
+            guest_name(c, bdt + kBdtName, kBdtNameBytes) != scene_->stage())
+            far_world_sync_stage(c);
+    }
+    if (!scene_->has_stage())
+        return;
+    // The barrier (stage_scene.h): the stage's whole scene is built before its first land layer is drawn. A no-op
+    // once it is complete.
+    scene_->complete();
     const u32 layer_word = c.mem_read32(task + kLandTaskLayer);
     if (layer_word >= static_cast<u32>(::far_world::kLayerCount))
         return;
@@ -628,18 +644,21 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         r = layer_recipe(c, layer, &layer_cutoff);
         cutoff = layer_cutoff;
     }
-    // V10a (REGION_VIS.md 4e): an unfogged additive layer (_G_, _K_: destination factor One, no fog flag) is scaled by
-    // 1 - w beyond the guest's far plane, as a black fog that is 0 inside the far plane and w beyond it (the haze part
-    // is 0: cap 0) - in a black-void zone the glare does not float in the void; w = 0 elsewhere leaves it untouched.
-    if (!r.fog && r.dst == render::Blend::One && e5_valid_ && e5_.void_weight() > 0.0f && e5_fog_far_ > 0.0f) {
+    // V10a (REGION_VIS.md 4e; the Visibility Service's land_void): an unfogged additive layer (_G_, _K_: destination
+    // factor One, no fog flag) is scaled by 1 - w beyond the guest's far plane, as a black fog that is 0 inside the far
+    // plane and w beyond it (the haze part is 0: cap 0) - in a black-void zone the glare does not float in the void;
+    // w = 0 elsewhere leaves it untouched. The weight is read here, at the layer's draw (the fog erratum's run comes
+    // between the land levels).
+    vis_->set_void(e5_valid_ ? e5_.void_weight() : 0.0f, e5_fog_far_);
+    if (const ::far_world::VoidScale vs = vis_->land_void(r.fog, r.dst == render::Blend::One); vs.weight > 0.0f) {
         r.fog = true;
         r.fog_mode = render::kFogCapped;
         r.fog_colour = render::Float4{0.0f, 0.0f, 0.0f, 0.0f};
         r.fog_start = 0.0f;
         r.fog_end = 1.0f;
-        r.void_weight = std::min(e5_.void_weight(), 1.0f);
-        r.void_start = e5_fog_far_;
-        r.void_end = e5_fog_far_ * 1.0001f;
+        r.void_weight = vs.weight;
+        r.void_start = vs.start;
+        r.void_end = vs.start * 1.0001f;
         ++fw_.void_scaled_layers;
     }
     const ::far_world::Camera view =
@@ -647,38 +666,43 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
     ::far_world::HostView host_view;
     if (!::far_world::view(static_cast<unsigned>(bracket_view_), &host_view) || host_view.frame != stats_.frames)
         host_view.valid = false;
-    // The candidates: resident, holding this layer, not drawn by the guest, allowed by the skyline rule, in view.
+    // The candidates: built, holding this layer, not drawn by the guest, shown by the region query, in the host view.
     struct Candidate {
         ::far_world::BlockInfo* block;
         float distance;
+        ::far_world::RegionRule rule;  // Shown, or (diagnostics "show" mode) the whole-layer rule that withholds it
     };
     std::vector<Candidate> candidates;
-    for (::far_world::BlockInfo& b : world_cache_->blocks()) {
+    const bool show_mode = g_region_mode == RegionMode::Show;
+    for (::far_world::BlockInfo& b : scene_->blocks()) {
         if (b.state != ::far_world::BlockState::Resident || b.id < 0 || b.id >= ::far_world::kMaxBlocks)
             continue;
         const ::far_world::ResidentLayer& rl = b.layers[static_cast<std::size_t>(layer)];
         if (rl.mesh == 0u)
             continue;
         const auto id = static_cast<std::size_t>(b.id);
+        // The guest draws it itself (slot state 5 AND current mask: 0x800471BC); W-E extends that draw to the horizon.
         if (fw_.guest_drawn.test(id) && !g_far_world_all)
             continue;
-        // A region backdrop (far_world/backdrop_class.h: decided from the block's geometry, not its layer tag) only
-        // while its block is in the guest's current mask; a local _N_ / _D_ detail is real scenery and draws like any
-        // other layer (distance-streaming-re/r2-06 1.5).
-        if (b.layer_class[static_cast<std::size_t>(layer)] == ::far_world::LayerClass::Backdrop &&
-            !fw_.current_mask.test(id))
-            continue;
-        // V3: a block BlockChange forces out of the mask the guest draws by is out for the host too.
         if (g_skip_blocks.test(id) || (g_skip_layers & (1u << layer)) != 0u)
             continue;
-        if (fw_.forced_out.test(id) && g_region_mode != RegionMode::Off) {
-            ++fw_.forced_out_blocks;
-            continue;
+        // The region query (far_world/visibility_service.h): V4 region backdrops, V3 force-outs, V5 co-located areas,
+        // V8b / V8c separate spaces.
+        const ::far_world::RegionRule rule = vis_->land_layer(b, layer);
+        if (rule != ::far_world::RegionRule::Shown) {
+            if (rule == ::far_world::RegionRule::ForcedOut)
+                ++fw_.forced_out_blocks;
+            else if (rule == ::far_world::RegionRule::Colocated)
+                ++fw_.colocated_hidden;
+            else if (rule == ::far_world::RegionRule::OtherSpace || rule == ::far_world::RegionRule::Passage)
+                ++fw_.space_hidden;
+            if (!show_mode || !::far_world::region_rule_showable(rule))
+                continue;
         }
-        // W-C's host view of this viewport (far_world/far_render.h, published by this bracket's camera_begin): the
+        // RC5: W-C's host view of this viewport (far_world/far_render.h, published by this bracket's camera_begin): the
         // displayed frustum, the horizon (the stage's farthest corner: it never rejects a block of the stage) and a
-        // one-pixel size cull. Without a published view (it is published only with Far World's renderer side on) the
-        // cache's own test: the same planes widened 10 %, the same one-pixel diameter.
+        // one-pixel size cull - never the guest's eased far plane. Without a published view (it is published only with
+        // Far World's renderer side on) the scene's own test: the same planes widened 10 %, the same one-pixel diameter.
         if (host_view.valid) {
             if (::far_world::classify_sphere(host_view, ::far_world::Vec3{rl.centre[0], rl.centre[1], rl.centre[2]},
                                              rl.radius) != ::far_world::Visibility::Visible)
@@ -690,7 +714,7 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         }
         const float d[3] = {rl.centre[0] - view.position[0], rl.centre[1] - view.position[1],
                             rl.centre[2] - view.position[2]};
-        candidates.push_back({&b, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]});
+        candidates.push_back({&b, d[0] * d[0] + d[1] * d[1] + d[2] * d[2], rule});
     }
     if (candidates.empty())
         return;
@@ -713,48 +737,24 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
         const bool prelit = (rl.world_format & 0x08u) != 0u;
         const bool modulate = (rl.world_format & 0x40u) != 0u;
         const bool second_uv = (rl.world_format & 0x80u) != 0u;  // kGeometryTextured2: the dual pass reads UV1
-        // V1 / V2: the eye region (the current mask) withholds the triangles of this block that lie in the region of
-        // a block it is never shown with (far_world/region_vis.h). A block of the current mask itself (drawn here only
-        // while the guest has not loaded it) is shown whole, as the original shows it.
-        const bool outside_mask = !fw_.current_mask.test(static_cast<std::size_t>(b.id));
-        const bool region_applies = g_region_mode != RegionMode::Off && outside_mask;
-        // V5: a block co-located with the eye region does not exist from here (the whole layer is withheld).
-        const bool colocated = region_applies && fw_.colocated.test(static_cast<std::size_t>(b.id));
-        if (colocated) {
-            ++fw_.colocated_hidden;
-            if (g_region_mode != RegionMode::Show)
-                continue;
-        }
-        // V8b (far_world/spaces.h): a block of a space separated from the eye's does not exist from here (the whole
-        // layer is withheld), as the original never has the two spaces in one mask.
-        // V8c: a passage block (every region box free of active collision: a ride's tube) only from its own boxes, i.e.
-        // while it is in the current mask - the original shows it from nowhere else.
-        const bool spaced = region_applies && ((fw_.space_withhold != 0u &&
-                                                ::far_world::space_hides(b.space_code, fw_.space_withhold)) ||
-                                               fw_.passage.test(static_cast<std::size_t>(b.id)));
-        if (spaced) {
-            ++fw_.space_hidden;
-            if (g_region_mode != RegionMode::Show)
-                continue;
-        }
+        // The submesh rules of the region query (V1 / V2 foreign triangles, V6 region light, V7 never nearer) apply to a
+        // block outside the current mask; a block of the current mask (drawn here only while the guest has not loaded
+        // it, or waits for its COLI) is shown whole, as the original shows it.
+        const bool region_applies = vis_->submesh_rules(b);
         // V7 (far_world/region_vis.h "never nearer than the original"): while a near cluster of this layer is nearer
         // to the mask point than its d_own, a plain submesh holding such a cluster is drawn as its other pieces;
         // every other submesh, and the whole layer otherwise, exactly as before.
         const ::far_world::NearLayer* nl = rl.near_layer.get();
         const std::size_t split_first =
             nl != nullptr ? std::min<std::size_t>(nl->split_first, rl.materials.size()) : rl.materials.size();
-        bool split = false;
-        if (nl != nullptr && region_applies && g_near_rule && fw_.has_mask_point &&
-            ::far_world::near_hides(nl->near_all, fw_.mask_point))
-            split = ::far_world::near_withheld(nl->clusters, nl->near_groups, nl->near_order, fw_.mask_point,
-                                               &fw_.cluster_hidden);
+        const bool split = nl != nullptr && region_applies && vis_->land_near(*nl, &fw_.cluster_hidden);
         // FW-T1 (far_world/patterns.h): the layer's submeshes matched against the guest's ADB list as 0x8004FC8C matches
         // the world's materials (once per list epoch).
         if (!fw_.adbs.empty() && rl.patterns_epoch != fw_.adb_epoch) {
             std::vector<std::string> names;
             names.reserve(rl.world_textures.size());
             for (const std::string& t : rl.world_textures)
-                names.push_back(t.empty() ? t : world_cache_->dictionary_name(t));
+                names.push_back(t.empty() ? t : scene_->dictionary_name(t));
             const std::vector<int> match = ::far_world::match_world_patterns(names, fw_.adbs);
             rl.patterns.assign(rl.materials.size(), -1);
             for (std::size_t j = 0; j < rl.materials.size(); ++j) {
@@ -773,23 +773,23 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
             const ::far_world::BlockInfo& b;
             const render::Recipe& r;
             float cutoff;
-            bool prelit, modulate, second_uv, colocated, region_applies, patterned;
+            bool prelit, modulate, second_uv, layer_withheld, region_applies, patterned;
             GEKKO_ALWAYS_INLINE void operator()(std::size_t j, bool near_withheld) const {
                 const ::far_world::DrawMaterial& dm = rl.materials[j];
-                bool withheld = colocated || near_withheld;
-                if (region_applies && dm.region_group != 0u && dm.region_group < rl.region_groups.size() &&
-                    ::far_world::region_hides(rl.region_groups[dm.region_group], d.fw_.eye_regions)) {
-                    ++d.fw_.region_hidden;
-                    if (g_region_mode != RegionMode::Show)
-                        return;
-                    withheld = true;
-                }
-                // V6: glare standing in no region is the light of its own block's region only.
-                if (region_applies && (dm.placeless || b.light_only)) {
-                    ++d.fw_.placeless_hidden;
-                    if (g_region_mode != RegionMode::Show)
-                        return;
-                    withheld = true;
+                bool withheld = layer_withheld || near_withheld;
+                if (region_applies) {
+                    // V1 / V2: triangles in the region of a block they are never shown with; V6: glare standing in no
+                    // region (or a light-only block) is the light of its own block's region only.
+                    const ::far_world::RegionRule sr = d.vis_->land_submesh(rl, dm, b);
+                    if (sr != ::far_world::RegionRule::Shown) {
+                        if (sr == ::far_world::RegionRule::Foreign)
+                            ++d.fw_.region_hidden;
+                        else
+                            ++d.fw_.placeless_hidden;
+                        if (g_region_mode != RegionMode::Show)
+                            return;
+                        withheld = true;
+                    }
                 }
                 render::Material m;
                 m.combine = render::Combine::OneStage;
@@ -844,8 +844,10 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                 ++d.fw_.draws;
             }
         };
-        const SubmeshDraw draw_submesh{
-            *this, c, rl, b, r, cutoff, prelit, modulate, second_uv, colocated || spaced, region_applies, patterned};
+        const SubmeshDraw draw_submesh{*this,    c,         rl,
+                                       b,        r,         cutoff,
+                                       prelit,   modulate,  second_uv,
+                                       candidate.rule != ::far_world::RegionRule::Shown, region_applies, patterned};
         if (!split) {
             for (std::size_t j = 0; j < split_first; ++j)
                 draw_submesh(j, false);
@@ -874,85 +876,45 @@ void RwDriver::far_world_draw_layer(Cpu& c, int layer) {
                 }
             }
         }
-        world_cache_->note_drawn(b, stats_.frames);
         ++fw_.blocks;
     }
 }
 
 void RwDriver::far_world_frame(Cpu& c) {
-    if (!world_cache_)
+    if (!scene_)
         return;
-    ::far_world::FrameInput input;
-    input.frame = stats_.frames;
-    const u32 tbm = c.mem_read32(kBlockManageRegistry);
-    const u32 bdt = tbm != 0u ? c.mem_read32(tbm + kTbmBdt) : 0u;
-    if (tbm != 0u && bdt != 0u) {
-        const u32 count = std::min<u32>(c.mem_read32(bdt + kBdtCount), static_cast<u32>(::far_world::kMaxBlocks));
-        char name[kBdtNameBytes + 1u] = {};
-        for (u32 i = 0; i < kBdtNameBytes; ++i) {
-            name[i] = static_cast<char>(c.mem_read8(bdt + kBdtName + i));
-            if (name[i] == '\0')
-                break;
-        }
-        if (tbm != fw_.tbm || bdt != fw_.bdt || count != fw_.records || fw_.stage != name) {
-            fw_.override_tap = false;  // the owner's hook reports the new TBlockManage from its next build
-            fw_.forced_out.reset();
-            fw_.region_gate_ready = false;  // a new stage: no gate until its masks are read
-            fw_.point_tap = false;
-            fw_.has_mask_point = false;
-            fw_.tbm = tbm;
-            fw_.bdt = bdt;
-            fw_.records = count;
-            fw_.stage = name;
-            fw_.boxes.clear();
-            for (u32 r = 0; r < count; ++r) {
-                const u32 rec = bdt + kBdtRecords + kBdtRecordStride * r;
-                ::far_world::Box box;
-                for (u32 k = 0; k < 3u; ++k) {
-                    box.lo[k] = read_f32(c, rec + 4u + 4u * k);
-                    box.hi[k] = read_f32(c, rec + 0x10u + 4u * k);
-                }
-                fw_.boxes.push_back({static_cast<int>(c.mem_read32(rec)), box});
-            }
-        }
-        input.has_stage = !fw_.stage.empty();
-        input.stage = fw_.stage;
-        input.records = fw_.boxes;
-        input.stage_ready = c.mem_read8(tbm + kTbmReadyLatch) != 0u;
-    } else {
-        fw_.tbm = fw_.bdt = fw_.records = 0u;
-        fw_.stage.clear();
-    }
+    far_world_sync_stage(c);
     if (!fw_.masks_read)
         far_world_read_guest(c);
-    input.current_mask = fw_.current_mask;
-    input.either_mask = fw_.either_mask;
-    input.guest_drawn = fw_.guest_drawn;
-    input.cameras = fw_.cameras;
-    // Misses: blocks in a view this frame that the cache does not hold yet (and the guest does not draw).
-    for (const ::far_world::BlockInfo& b : world_cache_->blocks()) {
-        if (b.state == ::far_world::BlockState::Resident || b.state == ::far_world::BlockState::NoArchive || b.id < 0 ||
-            b.id >= ::far_world::kMaxBlocks || fw_.guest_drawn.test(static_cast<std::size_t>(b.id)))
-            continue;
-        const ::far_world::Box& box = b.has_bounds ? b.bounds : b.region;
-        const float centre[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]),
-                                 0.5f * (box.lo[2] + box.hi[2])};
-        const float radius = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
-                                              (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
-                                              (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
-        for (const ::far_world::Camera& cam : fw_.cameras)
-            if (::far_world::sphere_in_view(cam, centre, radius, 1.1f, nullptr)) {
-                ++fw_.misses;
-                break;
-            }
-    }
-    world_cache_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
-    world_cache_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks, fw_.colocated_hidden,
-                                    fw_.placeless_hidden, fw_.near_split, fw_.near_hidden, fw_.space_hidden);
-    world_cache_->update(input);
+    // Land pop-in telemetry: blocks in a view this frame that the scene does not hold yet and the guest does not draw.
+    // Once the scene is complete (before the stage's first land layer) every block is built: 0 by construction.
+    if (!scene_->ready())
+        for (const ::far_world::BlockInfo& b : scene_->blocks()) {
+            if (b.state == ::far_world::BlockState::Resident || b.state == ::far_world::BlockState::NoArchive ||
+                b.id < 0 || b.id >= ::far_world::kMaxBlocks || fw_.guest_drawn.test(static_cast<std::size_t>(b.id)))
+                continue;
+            const ::far_world::Box& box = b.has_bounds ? b.bounds : b.region;
+            const float centre[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]),
+                                     0.5f * (box.lo[2] + box.hi[2])};
+            const float radius = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
+                                                  (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
+                                                  (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
+            for (const ::far_world::Camera& cam : fw_.cameras)
+                if (::far_world::sphere_in_view(cam, centre, radius, 1.1f, nullptr)) {
+                    ++fw_.misses;
+                    break;
+                }
+        }
+    // Layers of a pass that never found a synchronised camera this frame (pending at the frame's end): the scene's
+    // blocks of those layers were not drawn this frame (land pop-in telemetry).
+    for (u32 p = fw_.pending; p != 0u; p &= p - 1u)
+        ++fw_.lost_layers;
+    scene_->note_frame_draws(fw_.blocks, fw_.draws, fw_.misses);
+    scene_->note_region_frame(fw_.region_hidden, fw_.forced_out_blocks, fw_.colocated_hidden, fw_.placeless_hidden,
+                              fw_.near_split, fw_.near_hidden, fw_.space_hidden);
     {
         std::lock_guard<std::mutex> lock(fw_text_mutex_);
-        fw_text_ = world_cache_->summary();
+        fw_text_ = scene_->summary();
     }
     fw_.cameras.clear();
     fw_.blocks = fw_.draws = fw_.misses = 0u;
@@ -967,13 +929,13 @@ void RwDriver::far_world_frame(Cpu& c) {
 }
 
 void RwDriver::far_world_shutdown() {
-    if (!world_cache_)
+    if (!scene_)
         return;
     gekko::far_world_hook::land_layer_drawn = nullptr;
     gekko::far_world_hook::mask_overrides = nullptr;
     gekko::far_world_hook::mask_point = nullptr;
     gekko::far_world_hook::point_land_shown = nullptr;
-    world_cache_->stop(true);
+    scene_->stop(true);
 }
 
 std::string RwDriver::far_world_hud_text() const {
@@ -982,28 +944,28 @@ std::string RwDriver::far_world_hud_text() const {
 }
 
 std::string RwDriver::far_world_report() const {
-    if (!world_cache_)
+    if (!scene_)
         return {};
-    const ::far_world::Telemetry& t = world_cache_->telemetry();
-    char line[1600];
+    const ::far_world::Telemetry& t = scene_->telemetry();
+    char line[1800];
     std::snprintf(line, sizeof(line),
-                  "[far-world] %s\n[far-world] stages %llu; loads %llu (failures %llu), evictions %llu, worker time "
-                  "%.1f ms; draws %llu, misses %llu; textures %llu (names not found %llu); peak resident %.2f MiB; "
-                  "collision %s, %zu triangles, %.2f MiB (game-thread wait %.1f ms); layer hooks %llu, layers drawn "
-                  "%llu, deferred %llu\n[far-world] region rule: resident foreign triangles %llu, submesh draws "
+                  "[far-world] %s\n[far-world] stage scenes %llu; jobs %llu (failures %llu), worker time %.1f ms, "
+                  "game-thread wait %.1f ms; draws %llu, land not ready (in view, not built, not drawn by the guest) "
+                  "%llu block-frames, layers lost (no synchronised camera) %llu; textures %llu (names not found %llu); "
+                  "peak resident %.2f MiB; collision %s, %zu triangles, %.2f MiB; layer hooks %llu, layers drawn %llu, "
+                  "deferred %llu\n[far-world] region rule: resident foreign triangles %llu, submesh draws "
                   "withheld %llu, force-out block draws withheld %llu, co-located block-layer draws withheld %llu, "
                   "placeless glare draws withheld %llu\n[far-world] V7 never nearer: resident near triangles %llu, "
                   "plain submeshes drawn as pieces %llu, near pieces withheld %llu\n",
-                  world_cache_->summary().c_str(), static_cast<unsigned long long>(t.stages),
+                  scene_->summary().c_str(), static_cast<unsigned long long>(t.stages),
                   static_cast<unsigned long long>(t.loads_done), static_cast<unsigned long long>(t.load_failures),
-                  static_cast<unsigned long long>(t.evictions), t.load_ms_total,
-                  static_cast<unsigned long long>(t.draws_total), static_cast<unsigned long long>(t.misses_total),
+                  t.load_ms_total, t.wait_ms_total, static_cast<unsigned long long>(t.draws_total),
+                  static_cast<unsigned long long>(t.misses_total), static_cast<unsigned long long>(fw_.lost_layers),
                   static_cast<unsigned long long>(t.textures), static_cast<unsigned long long>(t.textures_missing),
                   static_cast<double>(t.peak_bytes) / 1048576.0, t.collision_ready ? "published" : "not published",
                   t.collision_triangles, static_cast<double>(t.collision_bytes) / 1048576.0,
-                  static_cast<double>(t.collision_wait_us) / 1000.0, static_cast<unsigned long long>(fw_.hooks),
-                  static_cast<unsigned long long>(fw_.layers_drawn), static_cast<unsigned long long>(fw_.deferred),
-                  static_cast<unsigned long long>(t.foreign_triangles),
+                  static_cast<unsigned long long>(fw_.hooks), static_cast<unsigned long long>(fw_.layers_drawn),
+                  static_cast<unsigned long long>(fw_.deferred), static_cast<unsigned long long>(t.foreign_triangles),
                   static_cast<unsigned long long>(t.region_hidden_total),
                   static_cast<unsigned long long>(t.forced_out_total),
                   static_cast<unsigned long long>(t.colocated_hidden_total),
@@ -1011,6 +973,35 @@ std::string RwDriver::far_world_report() const {
                   static_cast<unsigned long long>(t.near_triangles),
                   static_cast<unsigned long long>(t.near_split_layers_total),
                   static_cast<unsigned long long>(t.near_hidden_total));
+    // The per-stage record (docs/visibility-layer/W1_NOTES.md): every scene built in this run.
+    std::string scenes;
+    std::size_t max_bytes = 0;
+    std::string max_stage;
+    for (const ::far_world::SceneRecord& r : scene_->records()) {
+        char row[400];
+        std::snprintf(row, sizeof(row),
+                      "[far-world] scene %s: blocks %u/%u (failed %u), layers %llu, triangles %llu, textures %llu "
+                      "(missing %llu); MiB total %.2f geometry %.2f textures %.2f collision %.2f; build %.1f ms, "
+                      "game-thread wait %.1f ms, worker %.1f ms (%u workers); kept over %llu restart(s)\n",
+                      r.stage.c_str(), r.blocks_built, r.blocks_with_archive, r.blocks_failed,
+                      static_cast<unsigned long long>(r.layers), static_cast<unsigned long long>(r.triangles),
+                      static_cast<unsigned long long>(r.textures), static_cast<unsigned long long>(r.textures_missing),
+                      static_cast<double>(r.total_bytes) / 1048576.0, static_cast<double>(r.geometry_bytes) / 1048576.0,
+                      static_cast<double>(r.texture_bytes) / 1048576.0,
+                      static_cast<double>(r.collision_bytes) / 1048576.0, r.build_ms, r.wait_ms, r.worker_ms, r.workers,
+                      static_cast<unsigned long long>(r.reuses));
+        scenes += row;
+        if (r.total_bytes > max_bytes) {
+            max_bytes = r.total_bytes;
+            max_stage = r.stage;
+        }
+    }
+    if (!scene_->records().empty()) {
+        char row[200];
+        std::snprintf(row, sizeof(row), "[far-world] scenes built %zu, largest %.2f MiB (%s)\n", scene_->records().size(),
+                      static_cast<double>(max_bytes) / 1048576.0, max_stage.c_str());
+        scenes += row;
+    }
     std::size_t usable = 0;
     for (const FarWorldFrame::AdbFrames& f : fw_.adb_frames)
         usable += f.usable ? 1u : 0u;
@@ -1030,7 +1021,7 @@ std::string RwDriver::far_world_report() const {
     std::snprintf(voids, sizeof(voids),
                   "[far-world] V10a void: weight %.3f; additive layer draws scaled beyond the guest far plane %llu" "\n",
                   static_cast<double>(e5_.void_weight()), static_cast<unsigned long long>(fw_.void_scaled_layers));
-    return std::string(line) + patterns + duals + spaces + voids;
+    return std::string(line) + scenes + patterns + duals + spaces + voids;
 }
 
 }  // namespace gekko::scaffold

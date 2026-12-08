@@ -10,7 +10,7 @@
 // the ground plane (x, z; y is up).
 //
 // Determinism: the set is published whole, once per stage, at a game-visible point (the first presented frame after
-// TBlockManage's "current area fully resident" latch, +0x979; world_cache.h), and never evicted until the stage
+// TBlockManage's "current area fully resident" latch, +0x979; stage_scene.h), and never evicted until the stage
 // changes, so a query gives the same answer in every run with the same inputs. Before that point ready() is false and
 // every query misses.
 //

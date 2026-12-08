@@ -54,7 +54,7 @@
 #include "far_world/backdrop_class.h"
 #include "far_world/region_vis.h"
 #include "far_world/spaces.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 
 namespace fs = std::filesystem;
 namespace assets = shadow::assets;
@@ -689,13 +689,13 @@ int main(int argc, char** argv) {
             }
             if (backdrop_only && block >= 0 && block < far_world::kRegionBlocks)
                 backdrop_blocks.set(static_cast<std::size_t>(block));
-            // V8b: as world_cache.cpp integrate_geometry: the non-backdrop layers' nearest own boxes.
+            // V8b: as stage_scene.cpp integrate_geometry: the non-backdrop layers' nearest own boxes.
             for (int layer = 0; layer < far_world::kLayerCount; ++layer)
                 if (geometry.layers[static_cast<std::size_t>(layer)] &&
                     classes[static_cast<std::size_t>(layer)] != far_world::LayerClass::Backdrop)
                     own_used[block] |= geometry.layers[static_cast<std::size_t>(layer)]->own_used;
             {
-                // V6's light-only block (world_cache.cpp integrate_geometry) and the oracle's layers.
+                // V6's light-only block (stage_scene.cpp integrate_geometry) and the oracle's layers.
                 bool any = false, other = false;
                 for (int layer = 0; layer < far_world::kLayerCount; ++layer) {
                     if (!geometry.layers[static_cast<std::size_t>(layer)])

@@ -1,4 +1,4 @@
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 
 #include <algorithm>
 #include <cctype>
@@ -39,12 +39,8 @@ constexpr std::uint32_t kWorldPrelit = 0x08u;
 constexpr std::uint32_t kWorldNormals = 0x10u;
 constexpr std::uint32_t kWorldTextured = 0x04u;
 constexpr std::uint32_t kWorldTextured2 = 0x80u;
-// A cached block's eviction and admission hysteresis: a load may push out a resident block only when it is wanted
-// this many times more (no load / evict ping-pong between two blocks of nearly equal priority).
-constexpr double kAdmissionRatio = 1.25;
-// Priority of the guest's own blocks (either mask) and of stage-wide blocks: always first.
-constexpr double kGuestPriority = 1.0e12;
-// Frames without a TBlockManage before the cache lets its stage go (menus, a stage's teardown and rebuild).
+// Frames without a TBlockManage before the scene lets its stage go (menus, a stage's teardown). A restart or a
+// checkpoint continue destroys and rebuilds TBlockManage with the same BDT inside this window: the scene is kept.
 constexpr std::uint64_t kStageGraceFrames = 120;
 // (A region spanning at least kStageWideShare of the stage's BDT extent on both ground axes is stage-wide:
 // far_world/region_vis.h.)
@@ -447,6 +443,41 @@ std::string texcm_archive_path(const std::string& stage) {
     return stage + "/" + stage + "_texCM.one";
 }
 
+std::string dat_archive_path(const std::string& stage) { return stage + "/" + stage + "_dat.one"; }
+
+unsigned default_workers() noexcept {
+    const unsigned hw = std::thread::hardware_concurrency();
+    return std::clamp(hw / 2u, 2u, 4u);
+}
+
+bool parse_stage_bdt(const ArchiveBytes& dat_one, std::vector<std::pair<int, Box>>* records) {
+    const assets::ByteView view{dat_one.data, dat_one.size};
+    assets::OneArchive one;
+    std::string error;
+    if (!assets::parse_one_archive(view, &one, &error))
+        return false;
+    for (const assets::OneMember& m : one.members) {
+        if (m.name.find("BDT") == std::string::npos)
+            continue;
+        std::vector<std::uint8_t> bdt;
+        if (!assets::read_one_member(view, one, m, &bdt, &error) || bdt.size() < 0x44u)
+            return false;
+        // SetBDT 0x8003AB90 swaps the count and every record {+0, +4 x3, +0x10 x3, +0x1C}, then clamps the count to 168.
+        const std::uint32_t count = std::min<std::uint32_t>(assets::load_le32(bdt.data() + 0x40), 168u);
+        for (std::uint32_t r = 0; r < count && 0x44u + 0x20u * (r + 1u) <= bdt.size(); ++r) {
+            const std::uint8_t* p = bdt.data() + 0x44u + 0x20u * r;
+            Box box;
+            for (int k = 0; k < 3; ++k) {
+                box.lo[k] = assets::load_le_float(p + 4 + 4 * k);
+                box.hi[k] = assets::load_le_float(p + 0x10 + 4 * k);
+            }
+            records->push_back({static_cast<int>(assets::load_le32(p)), box});
+        }
+        return true;
+    }
+    return false;
+}
+
 std::size_t mesh_bytes(const assets::MeshData& mesh) noexcept {
     return mesh.positions.size() * sizeof(float) + mesh.normals.size() * sizeof(float) + mesh.colours.size() +
            mesh.uv0.size() * sizeof(float) + mesh.uv1.size() * sizeof(float) +
@@ -608,22 +639,21 @@ bool sphere_in_view(const Camera& camera, const float centre[3], float radius, f
     return true;
 }
 
-// ---- the cache --------------------------------------------------------------------------------------------------------
+// ---- the scene --------------------------------------------------------------------------------------------------------
 
-WorldCache::WorldCache(Options options, Sources sources, GpuSink sink)
+StageScene::StageScene(Options options, Sources sources, GpuSink sink)
     : options_(options), sources_(std::move(sources)), sink_(std::move(sink)) {
-    budget_.set_budget(Pool::Geometry, options_.geometry_budget);
-    const unsigned n = std::max(1u, options_.workers);
+    const unsigned n = options_.workers != 0u ? std::min(options_.workers, 16u) : default_workers();
     for (unsigned i = 0; i < n; ++i)
         workers_.emplace_back([this] { worker_main(); });
 }
 
-WorldCache::~WorldCache() {
+StageScene::~StageScene() {
     stop(false);
     release_all();
 }
 
-void WorldCache::stop(bool keep_gpu_handles) {
+void StageScene::stop(bool keep_gpu_handles) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
@@ -634,13 +664,20 @@ void WorldCache::stop(bool keep_gpu_handles) {
         if (t.joinable())
             t.join();
     workers_.clear();
+    {
+        // Nothing runs any more: every job of the build is either integrated, dropped from the queue or in results_.
+        std::lock_guard<std::mutex> lock(mutex_);
+        results_.clear();
+        running_ = 0;
+    }
+    jobs_left_ = 0;
     if (keep_gpu_handles)
         sink_ = GpuSink{};  // the renderer is going away with every handle: nothing is given back one by one
 }
 
-void WorldCache::worker_main() {
+void StageScene::worker_main() {
 #if defined(_WIN32)
-    // Loads must not take time from the game thread: the workers run below it.
+    // The build must not take time from the game thread while it runs ahead of the barrier: the workers run below it.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     for (;;) {
@@ -768,11 +805,8 @@ void WorldCache::worker_main() {
     }
 }
 
-void WorldCache::submit(Job job) {
-    if (job.kind == JobKind::Geometry)
-        ++geometry_in_flight_;
-    else
-        ++other_in_flight_;
+void StageScene::submit(Job job) {
+    ++jobs_left_;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         jobs_.push_back(std::move(job));
@@ -780,71 +814,70 @@ void WorldCache::submit(Job job) {
     work_cv_.notify_one();
 }
 
-BlockInfo* WorldCache::block_by_id(int id) noexcept {
+BlockInfo* StageScene::block_by_id(int id) noexcept {
     for (BlockInfo& b : blocks_)
         if (b.id == id)
             return &b;
     return nullptr;
 }
 
-void WorldCache::release_all() {
+void StageScene::release_all() {
     set_active_collision(nullptr);
     for (BlockInfo& b : blocks_)
         if (b.state == BlockState::Resident)
-            evict(b);
+            release_block(b);
     for (auto& [name, t] : textures_) {
         if (t.handle != 0u && sink_.release_texture)
             sink_.release_texture(t.handle);
-        budget_.release(Pool::Textures, t.bytes);
+        memory_.release(Pool::Textures, t.bytes);
     }
     textures_.clear();
-    textures_ready_ = false;
-    for (auto& r : waiting_for_textures_)
-        budget_.release(Pool::Staging, r->staging_bytes);
-    waiting_for_textures_.clear();
     if (collision_charged_ != 0u)
-        budget_.release(Pool::Collision, collision_charged_);
+        memory_.release(Pool::Collision, collision_charged_);
     collision_charged_ = 0u;
     for (const BlockCollision& part : collision_parts_)
-        budget_.release(Pool::Staging, part.bytes());
+        memory_.release(Pool::Staging, part.bytes());
     collision_parts_.clear();
     collision_.reset();
-    collision_jobs_left_ = 0;
     blocks_.clear();
     records_.clear();
     regions_.reset();
     spaces_.reset();
     spaces_ready_ = false;
+    void_ready_ = false;
+    void_flags_.fill(0u);
     stage_.clear();
     {
-        // Results of the old stage that are still queued are dropped by their epoch when they arrive.
+        // Results of the old stage that are still queued or arrive later are dropped by their epoch.
         std::lock_guard<std::mutex> lock(mutex_);
         jobs_.clear();
+        results_.clear();
     }
     ++epoch_;
-    geometry_in_flight_ = 0;
-    other_in_flight_ = 0;
-    last_camera_positions_.clear();
-    travel_.clear();
+    jobs_left_ = 0;
+    ready_ = false;
     refresh_telemetry();
 }
 
-void WorldCache::evict(BlockInfo& block) {
+void StageScene::release_block(BlockInfo& block) {
     for (ResidentLayer& layer : block.layers) {
         if (layer.mesh != 0u && sink_.release_mesh)
             sink_.release_mesh(layer.mesh);
         layer = ResidentLayer{};
     }
-    budget_.release(Pool::Geometry, block.bytes);
+    memory_.release(Pool::Geometry, block.bytes);
     block.bytes = 0;
     block.state = BlockState::Absent;
 }
 
-void WorldCache::inventory(const FrameInput& input) {
+void StageScene::inventory(const FrameInput& input) {
     stage_ = input.stage;
     records_ = input.records;
     regions_ = std::make_shared<const RegionMap>(build_region_map(records_));
     ++telemetry_.stages;
+    build_start_ = std::chrono::steady_clock::now();
+    build_worker_ms_ = 0.0;
+    ready_ = false;
     const float inf = std::numeric_limits<float>::infinity();
     Box extent{{inf, inf, inf}, {-inf, -inf, -inf}};
     std::map<int, std::vector<Box>> by_block;
@@ -872,51 +905,41 @@ void WorldCache::inventory(const FrameInput& input) {
         b.stage_wide = sx > 0.0f && sz > 0.0f && (b.region.hi[0] - b.region.lo[0]) >= kStageWideShare * sx &&
                        (b.region.hi[2] - b.region.lo[2]) >= kStageWideShare * sz;
         // The guest's exists gate (0x801E2A28, the baked name list that equals the disc): a block whose archive is
-        // not there is an empty resident slot for the guest (03 5.5) - nothing to cache.
-        b.state = sources_.exists && sources_.exists(b.archive) ? BlockState::Absent : BlockState::NoArchive;
+        // not there is an empty resident slot for the guest (03 5.5) - nothing to build.
+        b.state = sources_.exists && sources_.exists(b.archive) ? BlockState::Queued : BlockState::NoArchive;
         blocks_.push_back(std::move(b));
     }
-    // V10a: the void classifier first (the game thread waits for it at the stage fog's first run, which comes after the
-    // stage's loading), then the stage's textures, then every block's collision (published whole), then geometry by
-    // priority.
+    // The whole stage's build, queued at once. The long single jobs first (the V10a classifier parses every block's
+    // land, the V8 space map every block's collision), so they run beside the per-block jobs; then the stage's texture
+    // dictionary, every block's layer worlds, every block's collision.
     {
         Job job{JobKind::Void, -1, fog_file_path(stage_), epoch_};
         job.records = records_;
         for (const BlockInfo& b : blocks_)
             if (b.state != BlockState::NoArchive)
                 job.archives.push_back({b.id, b.archive});
-        void_job_ = true;
-        void_ready_ = false;
-        void_flags_.fill(0u);
         submit(std::move(job));
     }
-    // V8b: the space map (spaces.h; `path` carries the stage name), waited for at the first draw of the stage.
-    spaces_.reset();
-    spaces_ready_ = false;
-    spaces_job_ = false;
     if (options_.spaces) {
-        Job job{JobKind::Spaces, -1, stage_, epoch_};
+        Job job{JobKind::Spaces, -1, stage_, epoch_};  // `path` carries the stage name
         job.records = records_;
         for (const BlockInfo& b : blocks_)
             if (b.state != BlockState::NoArchive)
                 job.archives.push_back({b.id, b.archive});
-        spaces_job_ = true;
         submit(std::move(job));
     }
     const std::string texcm = texcm_archive_path(stage_);
     if (sources_.exists && sources_.exists(texcm))
         submit(Job{JobKind::Textures, -1, texcm, epoch_});
-    else
-        textures_ready_ = true;  // no dictionary: materials draw untextured
-    for (const BlockInfo& b : blocks_) {
-        if (b.state == BlockState::NoArchive)
-            continue;
-        submit(Job{JobKind::Collision, b.id, b.archive, epoch_});
-        ++collision_jobs_left_;
-    }
+    for (const BlockInfo& b : blocks_)
+        if (b.state != BlockState::NoArchive)
+            submit(Job{JobKind::Geometry, b.id, b.archive, epoch_, b.boxes, regions_});
+    for (const BlockInfo& b : blocks_)
+        if (b.state != BlockState::NoArchive)
+            submit(Job{JobKind::Collision, b.id, b.archive, epoch_});
 }
 
-bool WorldCache::find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const {
+bool StageScene::find_texture(const std::string& name, std::uint32_t* handle, bool* has_alpha) const {
     const auto found = textures_.find(upper(name));
     if (found == textures_.end() || found->second.handle == 0u)
         return false;
@@ -925,12 +948,12 @@ bool WorldCache::find_texture(const std::string& name, std::uint32_t* handle, bo
     return true;
 }
 
-const std::string& WorldCache::dictionary_name(const std::string& name) const {
+const std::string& StageScene::dictionary_name(const std::string& name) const {
     const auto found = textures_.find(upper(name));
     return found != textures_.end() ? found->second.name : name;
 }
 
-void WorldCache::integrate_textures(Result& result) {
+void StageScene::integrate_textures(Result& result) {
     TextureSet& set = *result.textures;
     for (const assets::TextureRecord& record : set.records) {
         const std::string key = upper(record.name);
@@ -942,14 +965,13 @@ void WorldCache::integrate_textures(Result& result) {
         t.name = record.name;
         // The decoded RGBA8 image with its generated mip chain (4/3 of level 0).
         t.bytes = std::size_t{record.width} * record.height * 4u * 4u / 3u;
-        budget_.charge(Pool::Textures, t.bytes);
+        memory_.charge(Pool::Textures, t.bytes);
         textures_[key] = t;
         ++telemetry_.textures;
     }
-    textures_ready_ = true;
 }
 
-void WorldCache::integrate_geometry(Result& result) {
+void StageScene::integrate_geometry(Result& result) {
     BlockGeometry& g = *result.geometry;
     BlockInfo* block = block_by_id(g.block);
     if (block == nullptr || block->state != BlockState::Queued)
@@ -958,6 +980,7 @@ void WorldCache::integrate_geometry(Result& result) {
     Box bounds{{inf, inf, inf}, {-inf, -inf, -inf}};
     bool any = false;
     std::size_t bytes = 0;
+    block->triangles = 0;
     block->foreign_triangles = 0;
     block->near_triangles = 0;
     block->scene_foreign.reset();
@@ -967,28 +990,28 @@ void WorldCache::integrate_geometry(Result& result) {
     block->space_code = 0u;
     block->space_coded = false;
     {
-        bool any = false, other = false;
+        bool any_layer = false, other = false;
         for (int layer = 0; layer < kLayerCount; ++layer) {
             if (!g.layers[static_cast<std::size_t>(layer)])
                 continue;
-            any = true;
+            any_layer = true;
             other = other || (layer != kLayerG && layer != kLayerG + 1);
         }
-        block->light_only = any && !other;
+        block->light_only = any_layer && !other;
     }
-    // The layer classes are decided once per stage, at the block's first load (the worker classified the geometry
-    // against the block's BDT boxes; a reload of the same disc data gives the same answer and is not taken).
-    if (!block->classified) {
-        block->layer_class = g.classes;
-        block->backdrop_only = true;
+    // The layer classes, decided when the scene is built (the worker classified the geometry against the block's BDT
+    // boxes).
+    block->layer_class = g.classes;
+    block->backdrop_only = true;
+    {
         bool any_layer = false;
         for (const LayerClass c : g.classes) {
             any_layer = any_layer || c != LayerClass::Absent;
             block->backdrop_only = block->backdrop_only && (c == LayerClass::Absent || c == LayerClass::Backdrop);
         }
         block->backdrop_only = block->backdrop_only && any_layer;
-        block->classified = true;
     }
+    block->classified = true;
     for (int layer = 0; layer < kLayerCount; ++layer) {
         std::unique_ptr<LayerGeometry>& lg = g.layers[static_cast<std::size_t>(layer)];
         if (!lg)
@@ -1004,6 +1027,7 @@ void WorldCache::integrate_geometry(Result& result) {
         rl.centre[1] = lg->mesh.bounds.y;
         rl.centre[2] = lg->mesh.bounds.z;
         rl.radius = lg->mesh.bounds.radius;
+        rl.triangles = static_cast<std::uint32_t>(std::min(lg->base_index_count, lg->mesh.indices.size()) / 3u);
         for (const SubmeshMaterial& sm : lg->materials) {
             DrawMaterial dm;
             for (int k = 0; k < 4; ++k)
@@ -1076,6 +1100,7 @@ void WorldCache::integrate_geometry(Result& result) {
             rl.near_layer = std::move(nl);
         }
         block->near_triangles += lg->near_triangles;
+        block->triangles += rl.triangles;
         // V5: the block's scene geometry (not its region backdrops) - its foreign sets, and its bounds without glare.
         const LayerClass lc = block->layer_class[static_cast<std::size_t>(layer)];
         // V8b: where the geometry the region rules govern lies (a region backdrop is drawn only with its block current).
@@ -1109,49 +1134,36 @@ void WorldCache::integrate_geometry(Result& result) {
         block->has_bounds = true;
     }
     block->bytes = bytes;
-    block->measured_bytes = bytes;
     block->state = BlockState::Resident;
-    block->loaded_frame = frame_;
-    ++block->loads;
-    budget_.charge(Pool::Geometry, bytes);
+    memory_.charge(Pool::Geometry, bytes);
     ++telemetry_.loads_done;
 }
 
-void WorldCache::integrate(Result& result) {
-    budget_.release(Pool::Staging, result.staging_bytes);
+void StageScene::integrate(Result& result) {
+    memory_.release(Pool::Staging, result.staging_bytes);
     telemetry_.load_ms_total += result.ms;
-    if (result.job.kind == JobKind::Geometry) {
-        if (geometry_in_flight_ != 0u)
-            --geometry_in_flight_;
-    } else if (other_in_flight_ != 0u) {
-        --other_in_flight_;
-    }
-    if (result.job.epoch != epoch_)
-        return;  // a job of a stage the cache has left
+    build_worker_ms_ += result.ms;
     if (!result.ok) {
         ++telemetry_.load_failures;
-        if (!result.error.empty())
-            std::fprintf(stderr, "[far-world] %s: %s\n", result.job.path.c_str(), result.error.c_str());
+        std::fprintf(stderr, "[far-world] stage scene %s: %s\n", result.job.path.c_str(),
+                     result.error.empty() ? "failed" : result.error.c_str());
         if (result.job.kind == JobKind::Geometry) {
             if (BlockInfo* b = block_by_id(result.job.block))
                 b->state = BlockState::Failed;
-        } else if (result.job.kind == JobKind::Collision) {
-            if (collision_jobs_left_ != 0u)
-                --collision_jobs_left_;
-        } else {
-            textures_ready_ = true;  // untextured rather than never drawn
+        } else if (result.job.kind == JobKind::Void) {
+            void_ready_ = true;  // no flags: every zone a limit zone
+        } else if (result.job.kind == JobKind::Spaces) {
+            spaces_ready_ = true;  // no map: no V8 rule
         }
-        return;
+        return;  // a failed texture dictionary: materials draw untextured; a failed collision block: no part
     }
     switch (result.job.kind) {
     case JobKind::Textures:
         integrate_textures(result);
         break;
     case JobKind::Collision:
-        if (collision_jobs_left_ != 0u)
-            --collision_jobs_left_;
         if (!result.collision->indices.empty()) {
-            budget_.charge(Pool::Staging, result.collision->bytes());
+            memory_.charge(Pool::Staging, result.collision->bytes());
             collision_parts_.push_back(std::move(*result.collision));
         }
         break;
@@ -1159,7 +1171,6 @@ void WorldCache::integrate(Result& result) {
         integrate_geometry(result);
         break;
     case JobKind::Spaces:
-        spaces_job_ = false;
         spaces_ready_ = true;
         spaces_ = std::move(result.spaces);
         if (spaces_ && (spaces_in_use(*spaces_) || !spaces_->notes.empty()))
@@ -1167,7 +1178,6 @@ void WorldCache::integrate(Result& result) {
                          result.ms);
         break;
     case JobKind::Void:
-        void_job_ = false;
         void_ready_ = true;
         for (unsigned i = 0; i < kVoidFogEntries; ++i) {
             const VoidVerdict& v = (*result.verdicts)[i];
@@ -1184,238 +1194,166 @@ void WorldCache::integrate(Result& result) {
     }
 }
 
-bool WorldCache::void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags) {
-    if (stage_.empty() || upper(stage) != upper(stage_))
-        return false;
-    // Wait for the job as publish_collision waits (results integrated in arrival order; geometry that arrives before the
-    // textures is kept for later, as there).
-    while (void_job_ && !void_ready_) {
-        std::unique_ptr<Result> r;
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            done_cv_.wait(lock, [this] { return !results_.empty(); });
-            r = std::move(results_.front());
-            results_.pop_front();
+void StageScene::complete() {
+    if (ready_ || !has_stage())
+        return;
+    // The barrier: every job of this stage's build (the game thread waits; the workers run on).
+    const auto wait_start = std::chrono::steady_clock::now();
+    std::vector<std::unique_ptr<Result>> done;
+    done.reserve(jobs_left_);
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (jobs_left_ != 0u) {
+            done_cv_.wait(lock, [this] { return !results_.empty() || stopping_; });
+            if (stopping_ && results_.empty())
+                break;
+            while (!results_.empty()) {
+                std::unique_ptr<Result> r = std::move(results_.front());
+                results_.pop_front();
+                if (r->job.epoch != epoch_)
+                    continue;  // a job of a stage the scene has left
+                done.push_back(std::move(r));
+                if (jobs_left_ != 0u)
+                    --jobs_left_;
+            }
         }
-        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
-        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
-            waiting_for_textures_.push_back(std::move(r));
-            continue;
+    }
+    const double wait_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_start).count();
+    // Integration in a fixed order, whatever order the workers finished in: the classifier and the space map, the
+    // texture dictionary (materials resolve against it), the blocks' layer worlds in ascending id (the renderer's
+    // handles are then the same in every run), their collision parts in ascending id.
+    const auto rank = [](JobKind k) {
+        switch (k) {
+        case JobKind::Void: return 0;
+        case JobKind::Spaces: return 1;
+        case JobKind::Textures: return 2;
+        case JobKind::Geometry: return 3;
+        case JobKind::Collision: return 4;
         }
+        return 5;
+    };
+    std::stable_sort(done.begin(), done.end(), [&](const std::unique_ptr<Result>& a, const std::unique_ptr<Result>& b) {
+        const int ra = rank(a->job.kind), rb = rank(b->job.kind);
+        return ra != rb ? ra < rb : a->job.block < b->job.block;
+    });
+    for (std::unique_ptr<Result>& r : done) {
+        memory_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
         integrate(*r);
     }
+    ready_ = true;
+    if (!void_ready_)
+        void_ready_ = true;  // (no classifier result: every zone a limit zone)
+    if (!spaces_ready_ && options_.spaces)
+        spaces_ready_ = true;
+    telemetry_.wait_ms_total += wait_ms;
+    refresh_telemetry();
+
+    SceneRecord rec;
+    rec.stage = stage_;
+    rec.workers = static_cast<unsigned>(workers_.size());
+    rec.build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - build_start_).count();
+    rec.wait_ms = wait_ms;
+    rec.worker_ms = build_worker_ms_;
+    for (const BlockInfo& b : blocks_) {
+        ++rec.blocks;
+        rec.blocks_with_archive += b.state != BlockState::NoArchive ? 1u : 0u;
+        rec.blocks_built += b.state == BlockState::Resident ? 1u : 0u;
+        rec.blocks_failed += b.state == BlockState::Failed ? 1u : 0u;
+        rec.triangles += b.triangles;
+        for (const ResidentLayer& l : b.layers)
+            if (l.mesh != 0u) {
+                ++rec.layers;
+                rec.submeshes += l.materials.size();
+            }
+    }
+    rec.textures = textures_.size();
+    rec.textures_missing = telemetry_.textures_missing;
+    rec.geometry_bytes = memory_.stats(Pool::Geometry).bytes;
+    rec.texture_bytes = memory_.stats(Pool::Textures).bytes;
+    std::size_t staged = 0;
+    for (const BlockCollision& part : collision_parts_)
+        staged += part.bytes();
+    rec.collision_bytes = collision_ ? collision_->bytes() : staged;
+    rec.total_bytes = rec.geometry_bytes + rec.texture_bytes + rec.collision_bytes;
+    std::fprintf(stderr,
+                 "[far-world] stage scene %s: %u/%u blocks built (%u failed, %u without archive), %llu layer worlds, "
+                 "%llu triangles, %llu textures (%llu names not found); memory %.2f MiB (geometry %.2f, textures %.2f, "
+                 "collision %.2f); build %.1f ms wall, game-thread wait %.1f ms, worker time %.1f ms on %u workers\n",
+                 rec.stage.c_str(), rec.blocks_built, rec.blocks_with_archive, rec.blocks_failed,
+                 rec.blocks - rec.blocks_with_archive, static_cast<unsigned long long>(rec.layers),
+                 static_cast<unsigned long long>(rec.triangles), static_cast<unsigned long long>(rec.textures),
+                 static_cast<unsigned long long>(rec.textures_missing), static_cast<double>(rec.total_bytes) / 1048576.0,
+                 static_cast<double>(rec.geometry_bytes) / 1048576.0, static_cast<double>(rec.texture_bytes) / 1048576.0,
+                 static_cast<double>(rec.collision_bytes) / 1048576.0, rec.build_ms, rec.wait_ms, rec.worker_ms,
+                 rec.workers);
+    scene_records_.push_back(std::move(rec));
+}
+
+bool StageScene::void_zones(const std::string& stage, std::array<std::uint8_t, kVoidFogEntries>* flags) {
+    if (stage_.empty() || upper(stage) != upper(stage_))
+        return false;
+    complete();
     if (!void_ready_)
         return false;
     *flags = void_flags_;
     return true;
 }
 
-const SpaceMap* WorldCache::spaces(const std::string& stage) {
+const SpaceMap* StageScene::spaces(const std::string& stage) {
     if (stage_.empty() || (stage != stage_ && upper(stage) != upper(stage_)))
         return nullptr;
-    if (spaces_ready_ || !spaces_job_)
-        return spaces_ready_ ? spaces_.get() : nullptr;
-    // Wait for the job as void_zones waits (results integrated in arrival order).
-    while (spaces_job_ && !spaces_ready_) {
-        std::unique_ptr<Result> r;
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            done_cv_.wait(lock, [this] { return !results_.empty(); });
-            r = std::move(results_.front());
-            results_.pop_front();
-        }
-        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
-        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
-            waiting_for_textures_.push_back(std::move(r));
-            continue;
-        }
-        integrate(*r);
-    }
+    complete();
     return spaces_ready_ ? spaces_.get() : nullptr;
 }
 
-void WorldCache::publish_collision() {
-    // The publication point (world_collision.h "Determinism"): the game thread waits here for any collision job still
-    // running, so the published set never depends on how fast the workers were.
-    const auto start = std::chrono::steady_clock::now();
-    while (collision_jobs_left_ != 0u) {
-        std::unique_ptr<Result> r;
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            done_cv_.wait(lock, [this] { return !results_.empty(); });
-            r = std::move(results_.front());
-            results_.pop_front();
-        }
-        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
-        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
-            waiting_for_textures_.push_back(std::move(r));
-            continue;
-        }
-        integrate(*r);
-    }
-    telemetry_.collision_wait_us +=
-        static_cast<std::uint64_t>(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+void StageScene::publish_collision() {
+    // The publication point (world_collision.h "Determinism"): the scene is complete (every collision part parsed),
+    // the parts in ascending block order.
+    complete();
     std::size_t staged = 0;
     for (const BlockCollision& part : collision_parts_)
         staged += part.bytes();
-    budget_.release(Pool::Staging, staged);
+    memory_.release(Pool::Staging, staged);
+    std::stable_sort(collision_parts_.begin(), collision_parts_.end(),
+                     [](const BlockCollision& a, const BlockCollision& b) { return a.block < b.block; });
     collision_ = std::make_unique<WorldCollision>(std::move(collision_parts_));
     collision_parts_.clear();
     collision_charged_ = collision_->bytes();
-    budget_.charge(Pool::Collision, collision_charged_);
+    memory_.charge(Pool::Collision, collision_charged_);
     set_active_collision(collision_.get());
 }
 
-void WorldCache::compute_priorities(const FrameInput& input) {
-    // Travel direction per camera slot: the step since the last frame, kept while the camera stands.
-    if (last_camera_positions_.size() != input.cameras.size()) {
-        last_camera_positions_.assign(input.cameras.size(), {0, 0, 0});
-        travel_.assign(input.cameras.size(), {0, 0, 0});
-        for (std::size_t i = 0; i < input.cameras.size(); ++i)
-            for (int k = 0; k < 3; ++k)
-                last_camera_positions_[i][static_cast<std::size_t>(k)] = input.cameras[i].position[k];
-    }
-    for (std::size_t i = 0; i < input.cameras.size(); ++i) {
-        float step[3];
-        float len = 0.0f;
-        for (int k = 0; k < 3; ++k) {
-            step[k] = input.cameras[i].position[k] - last_camera_positions_[i][static_cast<std::size_t>(k)];
-            len += step[k] * step[k];
-            last_camera_positions_[i][static_cast<std::size_t>(k)] = input.cameras[i].position[k];
-        }
-        len = std::sqrt(len);
-        if (len > 1e-3f)
-            for (int k = 0; k < 3; ++k)
-                travel_[i][static_cast<std::size_t>(k)] = step[k] / len;
-    }
-    for (BlockInfo& b : blocks_) {
-        if (b.id >= 0 && b.id < kMaxBlocks && (input.either_mask.test(static_cast<std::size_t>(b.id)) || b.stage_wide)) {
-            b.priority = kGuestPriority;
-            continue;
-        }
-        if (input.cameras.empty())
-            continue;  // no view this frame: keep the last priorities
-        const Box& box = b.has_bounds ? b.bounds : b.region;
-        const float c[3] = {0.5f * (box.lo[0] + box.hi[0]), 0.5f * (box.lo[1] + box.hi[1]), 0.5f * (box.lo[2] + box.hi[2])};
-        const float r = 0.5f * std::sqrt((box.hi[0] - box.lo[0]) * (box.hi[0] - box.lo[0]) +
-                                         (box.hi[1] - box.lo[1]) * (box.hi[1] - box.lo[1]) +
-                                         (box.hi[2] - box.lo[2]) * (box.hi[2] - box.lo[2]));
-        double best = 0.0;
-        for (std::size_t i = 0; i < input.cameras.size(); ++i) {
-            const Camera& cam = input.cameras[i];
-            const float v[3] = {c[0] - cam.position[0], c[1] - cam.position[1], c[2] - cam.position[2]};
-            const float d = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-            // Screen size: the bounds' projected radius in pixels (inside the bounds: as large as it gets).
-            const double size = d <= r ? 1.0e6 : static_cast<double>(r) * cam.pixel_focal / (d - r);
-            double facing = 0.0, travel = 0.0;
-            if (d > 1e-3f) {
-                facing = (v[0] * cam.forward[0] + v[1] * cam.forward[1] + v[2] * cam.forward[2]) / d;
-                travel = (v[0] * travel_[i][0] + v[1] * travel_[i][1] + v[2] * travel_[i][2]) / d;
-            }
-            const double weight = 1.0 + 0.5 * std::max(0.0, facing) + 0.5 * std::max(0.0, travel);
-            best = std::max(best, size * weight);
-        }
-        b.priority = best;
-    }
-}
-
-void WorldCache::schedule_loads(const FrameInput& input) {
-    (void)input;
-    // Over budget (a smaller budget set live, or textures grew): the least wanted blocks go first.
-    if (const std::size_t over = budget_.over(Pool::Geometry); over != 0u) {
-        std::vector<EvictionCandidate> candidates;
-        for (const BlockInfo& b : blocks_)
-            if (b.state == BlockState::Resident)
-                candidates.push_back({b.id, b.priority, b.last_drawn, b.bytes, b.priority >= kGuestPriority});
-        for (const int id : MemoryBudget::choose_victims(std::move(candidates), over))
-            if (BlockInfo* b = block_by_id(id)) {
-                evict(*b);
-                ++b->evictions;
-                budget_.note_eviction(Pool::Geometry);
-                ++telemetry_.evictions;
-            }
-    }
-    while (geometry_in_flight_ < std::max(1u, options_.max_in_flight)) {
-        BlockInfo* best = nullptr;
-        for (BlockInfo& b : blocks_)
-            if (b.state == BlockState::Absent && (best == nullptr || b.priority > best->priority))
-                best = &b;
-        if (best == nullptr)
-            break;
-        // An estimate before the first load: the archive's members expand to roughly the mesh bytes (03 census).
-        const std::size_t estimate = best->measured_bytes != 0u ? best->measured_bytes : std::size_t{256} << 10;
-        if (!budget_.fits(Pool::Geometry, estimate)) {
-            std::vector<EvictionCandidate> candidates;
-            for (const BlockInfo& b : blocks_)
-                if (b.state == BlockState::Resident && b.priority * kAdmissionRatio < best->priority)
-                    candidates.push_back({b.id, b.priority, b.last_drawn, b.bytes, b.priority >= kGuestPriority});
-            const std::size_t budget = budget_.budget(Pool::Geometry);
-            const std::size_t need = budget_.stats(Pool::Geometry).bytes + estimate - budget;
-            std::size_t freeable = 0;
-            for (const EvictionCandidate& c : candidates)
-                if (!c.protected_)
-                    freeable += c.bytes;
-            if (freeable < need)
-                break;  // nothing less wanted holds enough: the rest waits until priorities change
-            for (const int id : MemoryBudget::choose_victims(std::move(candidates), need))
-                if (BlockInfo* b = block_by_id(id)) {
-                    evict(*b);
-                    ++b->evictions;
-                    budget_.note_eviction(Pool::Geometry);
-                    ++telemetry_.evictions;
-                }
-        }
-        best->state = BlockState::Queued;
-        submit(Job{JobKind::Geometry, best->id, best->archive, epoch_, best->boxes, regions_});
-    }
-}
-
-void WorldCache::update(const FrameInput& input) {
+void StageScene::update(const FrameInput& input) {
     frame_ = input.frame;
     if (!input.has_stage) {
         if (has_stage() && ++frames_without_stage_ > kStageGraceFrames)
-            release_all();
+            release_all();  // the stage was left
     } else {
+        if (has_stage() && frames_without_stage_ != 0u && input.stage == stage_ &&
+            input.records.size() == records_.size() && !scene_records_.empty() && scene_records_.back().stage == stage_)
+            ++scene_records_.back().reuses;  // the same stage's BDT again (restart / continue): the scene is kept
         frames_without_stage_ = 0;
         if (input.stage != stage_ || input.records.size() != records_.size()) {
             release_all();
             inventory(input);
         }
     }
-    // Finished jobs, in the order they finished.
-    for (;;) {
-        std::unique_ptr<Result> r;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (results_.empty())
-                break;
-            r = std::move(results_.front());
-            results_.pop_front();
-        }
-        budget_.charge(Pool::Staging, r->staging_bytes);  // released by integrate()
-        if (r->job.kind == JobKind::Geometry && r->job.epoch == epoch_ && !textures_ready_) {
-            waiting_for_textures_.push_back(std::move(r));  // materials need the stage's texture handles
-            continue;
-        }
-        integrate(*r);
-    }
-    if (textures_ready_ && !waiting_for_textures_.empty()) {
-        for (auto& r : waiting_for_textures_)
-            integrate(*r);
-        waiting_for_textures_.clear();
-    }
     if (!has_stage()) {
         refresh_telemetry();
         return;
     }
-    if (!collision_ && input.stage_ready)
-        publish_collision();
-    compute_priorities(input);
-    schedule_loads(input);
+    // The guest's first area is resident: the stage starts at the latest now (0x801773CC waits for +0x979). The scene
+    // is complete before it (normally already, at the first land layer drawn), and the collision is published.
+    if (input.stage_ready) {
+        complete();
+        if (!collision_)
+            publish_collision();
+    }
     refresh_telemetry();
 }
 
-void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept {
+void StageScene::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std::uint64_t misses) noexcept {
     telemetry_.drawn_blocks_frame = blocks;
     telemetry_.draws_frame = draws;
     telemetry_.draws_total += draws;
@@ -1423,7 +1361,7 @@ void WorldCache::note_frame_draws(std::uint64_t blocks, std::uint64_t draws, std
     telemetry_.misses_total += misses;
 }
 
-void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated,
+void StageScene::note_region_frame(std::uint64_t hidden, std::uint64_t forced_out, std::uint64_t colocated,
                                    std::uint64_t placeless, std::uint64_t near_split, std::uint64_t near_hidden,
                                    std::uint64_t space_hidden) noexcept {
     telemetry_.space_hidden_total += space_hidden;
@@ -1437,16 +1375,16 @@ void WorldCache::note_region_frame(std::uint64_t hidden, std::uint64_t forced_ou
     telemetry_.forced_out_total += forced_out;
 }
 
-void WorldCache::refresh_telemetry() {
+void StageScene::refresh_telemetry() {
     Telemetry& t = telemetry_;
     t.stage = stage_;
-    t.geometry_bytes = budget_.stats(Pool::Geometry).bytes;
-    t.texture_bytes = budget_.stats(Pool::Textures).bytes;
-    t.collision_bytes = budget_.stats(Pool::Collision).bytes;
-    t.staging_bytes = budget_.stats(Pool::Staging).bytes;
-    t.resident_bytes = budget_.total_bytes();
-    t.peak_bytes = budget_.total_peak();
-    t.geometry_budget = budget_.budget(Pool::Geometry);
+    t.scene_ready = ready_;
+    t.geometry_bytes = memory_.stats(Pool::Geometry).bytes;
+    t.texture_bytes = memory_.stats(Pool::Textures).bytes;
+    t.collision_bytes = memory_.stats(Pool::Collision).bytes;
+    t.staging_bytes = memory_.stats(Pool::Staging).bytes;
+    t.resident_bytes = memory_.total_bytes();
+    t.peak_bytes = memory_.total_peak();
     t.blocks = static_cast<unsigned>(blocks_.size());
     t.blocks_with_archive = 0;
     t.blocks_resident = 0;
@@ -1460,23 +1398,21 @@ void WorldCache::refresh_telemetry() {
             t.near_triangles += b.near_triangles;
         }
     }
-    t.loads_in_flight = geometry_in_flight_ + other_in_flight_;
+    t.jobs_in_flight = jobs_left_;
     t.collision_ready = collision_ != nullptr;
     t.collision_triangles = collision_ ? collision_->triangle_count() : 0u;
 }
 
-std::string WorldCache::summary() const {
+std::string StageScene::summary() const {
     const Telemetry& t = telemetry_;
     char line[256];
     std::snprintf(line, sizeof(line),
-                  "Far World %s %.1f MiB (geo %.1f/%.0f tex %.1f coll %.1f) blocks %u/%u drawn %llu load %u evict "
-                  "%llu miss %llu",
-                  t.stage.empty() ? "-" : t.stage.c_str(), static_cast<double>(t.resident_bytes) / 1048576.0,
-                  static_cast<double>(t.geometry_bytes) / 1048576.0,
-                  static_cast<double>(t.geometry_budget) / 1048576.0, static_cast<double>(t.texture_bytes) / 1048576.0,
-                  static_cast<double>(t.collision_bytes) / 1048576.0, t.blocks_resident, t.blocks_with_archive,
-                  static_cast<unsigned long long>(t.drawn_blocks_frame), t.loads_in_flight,
-                  static_cast<unsigned long long>(t.evictions), static_cast<unsigned long long>(t.misses_frame));
+                  "Stage Scene %s %s %.1f MiB (geo %.1f tex %.1f coll %.1f) blocks %u/%u drawn %llu jobs %u miss %llu",
+                  t.stage.empty() ? "-" : t.stage.c_str(), t.scene_ready ? "ready" : "building",
+                  static_cast<double>(t.resident_bytes) / 1048576.0, static_cast<double>(t.geometry_bytes) / 1048576.0,
+                  static_cast<double>(t.texture_bytes) / 1048576.0, static_cast<double>(t.collision_bytes) / 1048576.0,
+                  t.blocks_resident, t.blocks_with_archive, static_cast<unsigned long long>(t.drawn_blocks_frame),
+                  t.jobs_in_flight, static_cast<unsigned long long>(t.misses_frame));
     return line;
 }
 

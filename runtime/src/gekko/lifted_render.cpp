@@ -3,7 +3,7 @@
 #include "far_world/far_world.h"
 #include "gekko/asset_mount.h"
 #include "gekko/ds_asyncio.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 #include "gekko/native_effect_update.h"
 #include "gekko/native_rw_world.h"
 #include "gekko/native_rw_device_state.h"
@@ -689,12 +689,11 @@ void LiftedRender::set_draw_distance(float range_scale) noexcept {
 void LiftedRender::set_far_world_cache(const FarWorldSettings& settings, assets::AssetSystem* assets_system) {
     if (!impl_->driver || !settings.enabled)
         return;
-    // Diagnostics: SHADOW_FAR_WORLD_CACHE=0 leaves the world cache out of a Far World run (A/B of the cache alone).
+    // Diagnostics: SHADOW_FAR_WORLD_CACHE=0 leaves the Stage Scene out of a Far World run (A/B of the scene alone).
     if (const char* cache = std::getenv("SHADOW_FAR_WORLD_CACHE"); cache != nullptr && cache[0] == '0')
         return;
     scaffold::RwDriver::FarWorldConfig config;
     config.enabled = true;
-    config.geometry_budget = static_cast<std::size_t>(settings.geometry_budget_bytes);
     config.workers = settings.workers;
     std::function<bool(const std::string&)> exists;
     std::function<bool(const std::string&, ::far_world::ArchiveBytes*)> read;

@@ -28,7 +28,7 @@
 #include "far_world/backdrop_class.h"
 #include "far_world/region_vis.h"
 #include "far_world/void_zones.h"
-#include "far_world/world_cache.h"
+#include "far_world/stage_scene.h"
 
 namespace fs = std::filesystem;
 namespace assets = shadow::assets;

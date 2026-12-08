@@ -30,6 +30,11 @@ reverse-engineering record `H:\ShadowTheHedgehogDiskGC_Extract\distance-streamin
 
 ### 2.1 World cache (landscape) - `runtime/src/far_world/world_cache.*`
 
+**Superseded (r15 W1, 2026-12-07):** the cache's priority / budget / eviction streaming is replaced by the Stage Scene
+(`runtime/src/far_world/stage_scene.*`: the whole stage built in the loading screen, complete before its first draw,
+no eviction) and the region rules by the Visibility Service's region query (`visibility_service.*`).
+`docs/visibility-layer/W1_NOTES.md`. The text below is the W-A design as it was.
+
 - **Inventory at stage load:** from the stage's BDT boxes and block archive list (03 `block_archives.tsv`,
   `bdt_boxes.tsv`) every block's archive, bounds and size.
 - **Native residency:** blocks are read through the native ONE layer (already production, `GEKKO_NATIVE_ONE`) on
