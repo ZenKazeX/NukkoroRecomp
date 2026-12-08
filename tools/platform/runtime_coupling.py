@@ -14,8 +14,10 @@ by the API it goes through:
                  array's declaration line says so; the file installs its rows as owners)
   owner-call     serve_owner(ADDR): native code enters another native owner (never the guest body)
   observer       observe* / observer: native code watches the entry, the original body still runs
-  guest-call     call_guest* / guest_call / a local call(kNAME or 0xADDR): native code calls the SDK function (a native -> SDK
-                 dependency). Only frontier (platform) rows are looked at, so a guest_call of RW core is not counted
+  guest-call     call_guest* / guest_call / a local call(kNAME or 0xADDR) / a guest port's call, `p.call(L::fn::kNAME,
+                 {...})` or `p.call_f(...)` (landdisp/guest_port.h: "a guest call (r3.. = args)"): native code calls
+                 the SDK function (a native -> SDK dependency). Only frontier (platform) rows are looked at, so a
+                 guest_call of RW core is not counted
   lowered-site   a site table row {0xADDR, 0xWORD, "kind"}: an instruction INSIDE the SDK body that native code
                  serves (the SDK body itself still runs around it)
   probe          a measurement probe table row (diagnostics)
@@ -51,7 +53,10 @@ RULES = [
     ("owner-call", re.compile(r"\bserve_owner\s*\(")),
     # native code transfers control into the SDK body (the guest OS scheduler, a yield): a native -> SDK dependency
     ("dispatch-to-sdk", re.compile(r"\bleave_to_dispatcher\s*\(")),
-    ("guest-call", re.compile(r"\bcall_guest\w*\s*\(|\bguest_call\s*\(|(?<![\w.>])call\s*\(\s*(?:c\s*,\s*)?(?:k[A-Z]\w*|0x[0-9A-Fa-f]{8})")),
+    # the last alternative: a guest port's member call with a named entry constant (landdisp's P::call / P::call_f run
+    # the guest function at that address: CpuPort::call is gekko::guest_call)
+    ("guest-call", re.compile(r"\bcall_guest\w*\s*\(|\bguest_call\s*\(|(?<![\w.>])call\s*\(\s*(?:c\s*,\s*)?(?:k[A-Z]\w*|0x[0-9A-Fa-f]{8})"
+                              r"|(?<=\w)\.call(?:_f)?\s*\(\s*(?:[A-Za-z_]\w*::)*k[A-Z]\w*")),
     ("observer", re.compile(r"\bobserve\w*\s*\(|\bobserver\b|^\s*\{\s*0x[0-9A-Fa-f]{8}u?\s*,\s*\"[a-z][a-z_-]*\"\s*\}")),
     ("lowered-site", re.compile(r"^\s*\{\s*0x[0-9A-Fa-f]{8}u?\s*,\s*0x[0-9A-Fa-f]{8}u?\s*,\s*\"[a-z_0-9]+\"")),
     ("probe", re.compile(r"^\s*\{\s*\"r\d+\"\s*,\s*\"[a-z_0-9]+\"\s*,\s*0x[0-9A-Fa-f]{8}u?|\badd_probe\s*\(")),
