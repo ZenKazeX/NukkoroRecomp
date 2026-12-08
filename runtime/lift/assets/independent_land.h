@@ -2,19 +2,19 @@
 
 // Platform-independent land sectors drawn natively (distance-streaming-re r4-04 target T1).
 //
-// The disc stores almost every land world with GameCube prepared vertex data (sector extension chunk 0x510): the
-// reader 0x804662B0 turns it into the sector's resource entry and the lifted renderer imports that entry
+// The disc stores almost every land world with vertex data prepared for the original machine (sector extension chunk
+// 0x510): the world reader turns it into the sector's resource entry and the lifted renderer imports that entry
 // (import_prepared_mesh). A world stored as plain RenderWare (the .RP2 members; on this disc stg0403 block 68 only,
-// r4-04 noprep census) carries no prepared data: the original GC driver builds the drawable data when the sector is
-// first drawn - node 0x80464FF4 finds repEntry (sector +0x34) empty, its instance callback 0x80464F60 calls the
-// instancer 0x8046E518, which allocates a resource entry (0x804818C8, evictable, rebuilt on eviction or a mesh serial
-// change) and writes GX vertex arrays (the sector's arrays one to one, in the default vertex format 0x805E2748 set by
-// 0x80463FFC: F32 positions / normals / UVs, RGBA8 colours) and one indexed display list per mesh of the mesh header
-// (GX_TRIANGLESTRIP 0x98 when the world flag 0x1 is set, else GX_TRIANGLES 0x90; each vertex names the mesh's index
-// into every array).
+// r4-04 noprep census) carries no prepared data: the original driver builds the drawable data when the sector is
+// first drawn - its sector node finds repEntry (sector +0x34) empty and calls the instancer, which allocates a
+// resource entry (evictable, rebuilt on eviction or a mesh serial change) and writes vertex arrays (the sector's
+// arrays one to one, in the default vertex format: F32 positions / normals / UVs, RGBA8 colours) and one indexed
+// primitive list per mesh of the mesh header (triangle strips when the world flag 0x1 is set, else triangle lists;
+// each vertex names the mesh's index into every array). The original functions by address, the format words and the
+// evidence: docs/distance-streaming/landdisp/INDEPENDENT_LAND.md.
 //
 // Here the same sector becomes a native mesh from the arrays the game's world reader left in guest memory, read once
-// per sector lifetime, without the GC resource arena, its LRU eviction or the big-endian display-list encoding. The
+// per sector lifetime, without the original resource arena, its LRU eviction or the big-endian index-list encoding. The
 // mesh is the one the prepared-data importer would make of the instancer's output: one vertex per distinct index in
 // first-reference order (meshes in mesh-header order, strip vertices in list order), triangles from strips with the
 // one strip convention (append_strip_triangles), submesh j = mesh j with material j. Normals are not imported: the
@@ -30,8 +30,9 @@
 
 namespace shadow::assets {
 
-// RpWorld / RpWorldSector / RpMeshHeader words the instancer 0x8046E518 reads (VERIFIED: ghidra decomp 8046E518.c,
-// 8046E308.c, 80464FF4.c; offsets from the start of each object).
+// RpWorld / RpWorldSector / RpMeshHeader words the instancer reads (VERIFIED against the decompiled instancer, its
+// helper and the sector node: docs/distance-streaming/landdisp/INDEPENDENT_LAND.md; offsets from the start of each
+// object).
 namespace independent_layout {
 constexpr std::uint32_t kWorldFlags = 0x08;       // RpWorld flags: 0x1 tristrip, 0x4 / 0x80 textured, 0x8 prelit
 constexpr std::uint32_t kWorldUvSets = 0x20;      // s32 number of UV sets (read when flags & 0x84)
@@ -42,7 +43,7 @@ constexpr std::uint32_t kSectorRepEntry = 0x34;   // RwResEntry*: 0 for a plain-
 constexpr std::uint32_t kSectorMesh = 0x78;       // RpMeshHeader*
 constexpr std::uint32_t kSectorVertexCount = 0x82;  // u16
 constexpr std::uint32_t kMeshHeaderCount = 0x04;  // u16
-constexpr std::uint32_t kMeshHeaderSerial = 0x06;  // u16: a change makes the original rebuild (0x80464FF4)
+constexpr std::uint32_t kMeshHeaderSerial = 0x06;  // u16: a change makes the original rebuild (the sector node)
 constexpr std::uint32_t kMeshFirst = 0x10;        // RpMesh[count]: {RxVertexIndex* indices, u32 count, material*}
 constexpr std::uint32_t kMeshStride = 12;
 constexpr std::uint32_t kMeshIndices = 0x00;

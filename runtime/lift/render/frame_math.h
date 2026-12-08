@@ -316,12 +316,13 @@ inline float canvas_depth_scale(bool far_world, float near_plane, float far_plan
 }
 
 // The shaders' fog word (fog_enabled in shaders/*.hlsl) of a draw fogged as `fog` says and blended into its target
-// with destination factor `dst`: 0 no fog; 1 GX linear fog (kFogGx); 2 the capped fog toward the fog colour, its
-// share scaled by the colour's alpha byte; 3 the same toward black (an additive draw: destination factor One).
+// with destination factor `dst`: 0 no fog; 1 the original's linear fog (kFogLinear); 2 the capped fog toward the fog
+// colour, its share scaled by the colour's alpha byte; 3 the same toward black (an additive draw: destination factor
+// One).
 inline std::uint32_t fog_word(const Recipe& fog, Blend dst) {
     if (!fog.fog)
         return 0u;
-    if (fog.fog_mode == kFogGx)
+    if (fog.fog_mode == kFogLinear)
         return 1u;
     return dst == Blend::One ? 3u : 2u;
 }

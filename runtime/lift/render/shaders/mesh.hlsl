@@ -62,7 +62,7 @@ cbuffer Draw : register(b2)
     uint fog_colour;           // RGBA8, R in the lowest byte
     uint fog_enabled;
     float dissolve;            // the fade-in: share of pixels hidden (0 = all drawn)
-    float void_start;          // Far World V10a: the original GX fog curve (start .. far) and its share of the factor
+    float void_start;          // Far World V10a: the original's fog curve (start .. far) and its share of the factor
     float void_end;
     float void_weight;
     float void_pad;
@@ -189,7 +189,7 @@ float3 fogged(float3 rgb, float depth)
     precise float3 fog = float3(fog_colour & 0xFF, (fog_colour >> 8) & 0xFF, (fog_colour >> 16) & 0xFF) / 255.0;
     precise float f = saturate((depth - fog_start) / max(fog_end - fog_start, 1e-6));
     // Far World / erratum E5 (frame_math.h fog_word): 2 = the share capped by the colour's alpha byte, 3 = the same
-    // toward black (an additive draw). 1 (GX) leaves both as they are.
+    // toward black (an additive draw). 1 (the original's linear fog) leaves both as they are.
     if (fog_enabled >= 2)
     {
         f = f * (float(fog_colour >> 24) / 255.0);

@@ -15,7 +15,7 @@ decision of 2026-11-28). Scratch: `H:\ShadowTheHedgehogDiskGC_Extract\far-world-
   Haze look (ds-fog policy hooks, `far_world/haze.h` HazePolicy): `SHADOW_FAR_HAZE_CAP`, `SHADOW_FAR_HAZE_BLACK_CAP`,
   `SHADOW_FAR_HAZE_START_MAX` (unset: the values below).
 - Off (default): every new path is behind `far_world_` / `e5_on_` / `fog_e5_` (driver) or `packet.far_world`
-  (renderer); the only always-run additions are `fog_word()` (returns the old 0 / 1 for `fog_mode == kFogGx`) and an
+  (renderer); the only always-run additions are `fog_word()` (returns the old 0 / 1 for `fog_mode == kFogLinear`) and an
   atomic store of the output height in `LiftedRender::set_output_aspect`.
 
 ## 2. Design as built

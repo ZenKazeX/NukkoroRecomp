@@ -63,19 +63,19 @@ struct Recipe {
     float fog_end = 1.0f;
     Float4 fog_colour{0, 0, 0, 1};
     float alpha_cutoff = 0.0f;  // a texel at or below this alpha is not drawn; 0 = everything is drawn
-    // How the fog is applied (frame_math.h fog_word). kFogGx: GX's linear fog toward fog_colour (the original; the
+    // How the fog is applied (frame_math.h fog_word). kFogLinear: the original's linear fog toward fog_colour (the
     // only mode without Far World / erratum E5). kFogCapped: the fog share is scaled by fog_colour.w (E5: 1; the Far
     // World haze: its cap), and a draw whose destination factor is One fogs toward black (it scales what it adds)
     // instead of adding the fog colour (docs/far-world/WC_NOTES.md).
     std::uint8_t fog_mode = 0;
-    // Far World V10a (docs/far-world/REGION_VIS.md 4e): the share of the original GX fog curve in a fogged draw. The fog
+    // Far World V10a (docs/far-world/REGION_VIS.md 4e): the share of the original's fog curve in a fogged draw. The fog
     // factor is void_weight x saturate((d - void_start) / (void_end - void_start)) + (1 - void_weight) x the factor
     // above (fog_mode's); 0 (every draw without Far World, and outside black-void zones) leaves the factor as it is.
     float void_weight = 0.0f;
     float void_start = 0.0f;
     float void_end = 1.0f;
 };
-inline constexpr std::uint8_t kFogGx = 0;
+inline constexpr std::uint8_t kFogLinear = 0;
 inline constexpr std::uint8_t kFogCapped = 1;
 
 struct Sampler {
