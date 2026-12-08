@@ -4,6 +4,9 @@
 
 ---
 
+> [!CAUTION]
+> **0.0.6 has several known bugs, and a hotfix will fix them soon.** Until then, **[0.0.5](https://github.com/ZenKazeX/NukkoroRecomp/releases/tag/v0.0.5) is the recommended version**. The [0.0.6 release](https://github.com/ZenKazeX/NukkoroRecomp/releases/tag/v0.0.6) lists the problems found so far.
+
 A static recompilation of **Shadow the Hedgehog** (GameCube, PAL) for PC, made with GekkoForge and built from your own
 copy of the game. It is still under development, so expect bugs and unfinished features.
 
