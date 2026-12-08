@@ -7,6 +7,10 @@
 A static recompilation of **Shadow the Hedgehog** (GameCube, PAL) for PC, made with GekkoForge and built from your own
 copy of the game. It is still under development, so expect bugs and unfinished features.
 
+> **New in 0.0.6: DirectX 11 support!** The game now runs on **DirectX 11 as well as DirectX 12**, with the same picture
+> (the original-picture checks match pixel for pixel on both). If your graphics card or driver has trouble with DirectX 12, you now have a second choice. Pick it in
+> *Settings > Display > Renderer*; the [Renderer tutorial](docs/RENDERER_TUTORIAL.md) shows how.
+
 ## Screenshots
 
 <p align="center">
@@ -128,7 +132,7 @@ the window does the same.
 The Options screen is the game's own. Everything a PC adds - the window and full screen, resolution, picture shape,
 frame rate and V-Sync, volumes, spoken language and subtitles, rumble, camera inversion, controller buttons, keyboard
 and mouse, autosave - is in the *Settings* program (`Settings.exe` in the install folder, *Settings* in the
-Start menu). The [Settings tutorial](docs/SETTINGS_TUTORIAL.md) walks through every page with pictures, and the
+Start menu). To switch between DirectX 12 and DirectX 11, see the [Renderer tutorial](docs/RENDERER_TUTORIAL.md). The [Settings tutorial](docs/SETTINGS_TUTORIAL.md) walks through every page with pictures, and the
 [Settings guide](docs/SETTINGS_GUIDE.md) explains every page and every setting. The game reads the
 settings when it starts, so a change takes effect the next time you start it. The
 program writes `display.cfg`, `options.cfg`, `pad.cfg` and `controls.cfg` in the install folder;

@@ -6,6 +6,7 @@ Options screen is still there; this program has everything a PC adds.
 
 Follow the red numbers in each picture. Every click is a click with the left mouse button. The
 [Settings guide](SETTINGS_GUIDE.md) has the same settings in tables, with the names of the files they are kept in.
+To switch between DirectX 12 and DirectX 11, see the [Renderer tutorial](RENDERER_TUTORIAL.md).
 
 ## Contents
 
