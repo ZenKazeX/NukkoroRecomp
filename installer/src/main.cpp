@@ -8,6 +8,11 @@
 // <install folder>), it shows installer/uninstall, styled by installer/web and the art pack, and runs Uninstall.ps1.
 // It first copies itself and those files into a new folder in Temp and runs from there, so the game folder can be
 // removed completely; that copy deletes its folder after it closes.
+//
+// It is also "Check for updates": started with --update <install folder> (the Start menu shortcut runs Uninstall.exe
+// so), it shows installer/update and runs Update.ps1 (installed beside the game), which asks GitHub for the latest
+// release, downloads and verifies its Setup.exe, and starts it with the install folder and the disc folder chosen. This
+// window then closes, so the setup can replace Uninstall.exe. It runs from the game folder (no copy in Temp).
 #include <windows.h>
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -49,6 +54,7 @@ constexpr wchar_t WebHost[] = L"web.nukkoro.local";  // the uninstaller's pages 
 constexpr wchar_t PageUrl[] = L"https://setup.nukkoro.local/index.html";
 constexpr wchar_t SetupTitle[] = L"Shadow the Hedgehog Setup";
 constexpr wchar_t UninstallTitle[] = L"Shadow the Hedgehog Uninstall";
+constexpr wchar_t UpdateTitle[] = L"Shadow the Hedgehog - Check for updates";
 const wchar_t* Title = SetupTitle;
 constexpr wchar_t GameExe[] = L"ShadowTheHedgehog.exe";
 
@@ -204,6 +210,23 @@ std::wstring UninstallCommand(const fs::path& files, const fs::path& target, con
                         QuoteArgument((files / L"Uninstall.ps1").wstring()) + L" -InstallPath " + QuoteArgument(target.wstring());
     for (const auto& argument : arguments) line += L" " + QuoteArgument(argument);
     return line;
+}
+
+// Update.ps1 on the install folder (the update check, its download and the start of the new setup).
+std::wstring UpdateCommand(const fs::path& script, const fs::path& target, const std::vector<std::wstring>& arguments) {
+    std::wstring line = L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+                        QuoteArgument(script.wstring()) + L" -InstallPath " + QuoteArgument(target.wstring()) + L" -Json";
+    for (const auto& argument : arguments) line += L" " + QuoteArgument(argument);
+    return line;
+}
+
+// A Job object that ends every process in it when it is closed or terminated.
+HANDLE NewKillJob() {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    return job;
 }
 
 // ---- music ----------------------------------------------------------------------------------
@@ -373,6 +396,12 @@ public:
     bool uninstallRunning = false;
     bool uninstalled = false;  // finished: the clean-up may take what was left of the uninstaller in the game folder
 
+    // Check for updates: the install folder and its Update.ps1. The download streams like the uninstall (and uses
+    // uninstallRunning); it runs in installJob, so closing the window stops it.
+    bool update = false;
+    fs::path updateTarget;
+    fs::path updateScript;
+
     // Self-test: hidden window, scripted pages, snapshots into selftestDir.
     bool selftest = false;
     fs::path selftestDir;
@@ -436,9 +465,10 @@ public:
     }
 
     // prereqs / defaults / check-disc / check-target, on a worker thread.
-    void RunBackend(const std::wstring& id, const std::vector<std::wstring>& arguments) {
+    void RunBackend(const std::wstring& id, const std::vector<std::wstring>& arguments) { RunCapture(id, PowerShellLine(installer, arguments)); }
+    // Runs a command line on a worker thread; its last line of output (JSON) is the answer to request `id`.
+    void RunCapture(const std::wstring& id, const std::wstring& line) {
         const HWND target = window;
-        const std::wstring line = PowerShellLine(installer, arguments);
         const fs::path directory = installer;
         std::thread([target, id, line, directory] {
             auto* result = new BackendResult{id};
@@ -474,10 +504,7 @@ public:
         if (installRunning) { Reply(id, L"\"error\":\"An installation is already running.\""); return; }
         if (fields.size() != 6) { Reply(id, L"\"error\":\"Bad install request.\""); return; }
         if (installJob) { CloseHandle(installJob); installJob = nullptr; }
-        installJob = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(installJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        installJob = NewKillJob();
         // fields[4]: the Japanese disc folder or "-" (none); fields[5]: the spoken language, "0" Japanese, "1" English, "-" unchanged.
         // The backend gets "none" for both: powershell.exe -File ends with exit code 2 and no output when an argument is a
         // lone "-", so the install never started without a Japanese disc.
@@ -550,14 +577,19 @@ public:
         if (data.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz,") != std::wstring::npos) { Reply(id, L"\"error\":\"Bad uninstall request.\""); return; }
         std::vector<std::wstring> arguments{L"-Yes", L"-Json"};
         if (!data.empty()) { arguments.push_back(L"-RemoveData"); arguments.push_back(data); }
-        PROCESS_INFORMATION process{};
-        HANDLE readPipe = nullptr;
-        if (!StartPiped(UninstallCommand(installer, uninstallTarget, arguments), installer, nullptr, process, readPipe)) {
+        if (!StartStream(UninstallCommand(installer, uninstallTarget, arguments), nullptr)) {
             Reply(id, L"\"error\":\"Could not start the uninstall.\"");
             return;
         }
-        uninstallRunning = true;
         Reply(id, L"\"started\":true");
+    }
+    // Runs a command line whose output lines are forwarded to the page as they come (UninstallLine), then its exit
+    // code (UninstallExit): the uninstall, and the update's download.
+    bool StartStream(const std::wstring& line, HANDLE job) {
+        PROCESS_INFORMATION process{};
+        HANDLE readPipe = nullptr;
+        if (!StartPiped(line, installer, job, process, readPipe)) return false;
+        uninstallRunning = true;
         const HWND target = window;
         std::thread([target, process, readPipe] {
             std::string pending;
@@ -580,43 +612,56 @@ public:
             CloseHandle(process.hProcess); CloseHandle(process.hThread); CloseHandle(readPipe);
             PostMessageW(target, UninstallExitMessage, code, 0);
         }).detach();
+        return true;
     }
     void UninstallLine(std::wstring* text) {
         std::wstring line = *text;
         delete text;
+        const std::wstring kind = update ? L"update" : L"uninstall";
         while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
-        if (LooksLikeJson(line)) Post(L"{\"type\":\"uninstall\",\"event\":" + line + L"}");
-        else if (!line.empty()) Post(L"{\"type\":\"uninstall\",\"event\":{\"type\":\"log\",\"text\":" + JsonString(line + L"\n") + L"}}");
+        if (LooksLikeJson(line)) Post(L"{\"type\":\"" + kind + L"\",\"event\":" + line + L"}");
+        else if (!line.empty()) Post(L"{\"type\":\"" + kind + L"\",\"event\":{\"type\":\"log\",\"text\":" + JsonString(line + L"\n") + L"}}");
     }
     void UninstallExit(DWORD code) {
         uninstallRunning = false;
-        if (code == 0) uninstalled = true;
-        Post(L"{\"type\":\"uninstall-exit\",\"code\":" + std::to_wstring(code) + L"}");
+        if (code == 0 && uninstall) uninstalled = true;
+        Post(L"{\"type\":\"" + std::wstring(update ? L"update" : L"uninstall") + L"-exit\",\"code\":" + std::to_wstring(code) + L"}");
+    }
+
+    // Check for updates. Every command runs Update.ps1 with fixed arguments: the page passes no address, file or folder.
+    void UpdateMessage(const std::wstring& command, const std::wstring& id, const std::wstring& payload) {
+        if (command == L"ping") {
+            Reply(id, std::wstring(L"\"native\":true,\"version\":2,\"mode\":\"update\",\"art\":") + (artPresent ? L"true" : L"false") +
+                      L",\"selftest\":" + (selftest ? L"true" : L"false") + L",\"target\":" + JsonString(updateTarget.wstring()));
+        } else if (command == L"update-check" || command == L"update-run") {
+            if (uninstallRunning) { Reply(id, L"\"error\":\"The download is still running.\""); return; }
+            RunCapture(id, UpdateCommand(updateScript, updateTarget, {command == L"update-check" ? L"-Check" : L"-Run"}));
+        } else if (command == L"update-download") {
+            // payload: "verified", or "unverified" once the player accepted a file GitHub gives no checksum for.
+            if (uninstallRunning) { Reply(id, L"\"error\":\"The download is already running.\""); return; }
+            if (payload != L"verified" && payload != L"unverified") { Reply(id, L"\"error\":\"Bad download request.\""); return; }
+            if (installJob) CloseHandle(installJob);
+            installJob = NewKillJob();
+            std::vector<std::wstring> arguments{L"-Download"};
+            if (payload == L"unverified") arguments.push_back(L"-AllowUnverified");
+            if (!StartStream(UpdateCommand(updateScript, updateTarget, arguments), installJob)) { Reply(id, L"\"error\":\"Could not start the download.\""); return; }
+            Reply(id, L"\"started\":true");
+        } else if (command == L"open-url") {
+            // The release page GitHub's answer named (the page shows it as "What's new").
+            if (payload.rfind(L"https://github.com/ZenKazeX/NukkoroRecomp/", 0) != 0) { Reply(id, L"\"error\":\"Link not allowed.\""); return; }
+            ShellExecuteW(window, L"open", payload.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            Reply(id, L"\"ok\":true");
+        } else if (selftest && command == L"selftest-snapshot" && !payload.empty() && payload.size() <= 40 &&
+                   payload.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789-") == std::wstring::npos) {
+            Snapshot(id, payload);
+        } else if (selftest && command == L"selftest-done") {
+            WriteText(selftestDir / "selftest.json", Utf8(payload));
+            exitCode = payload.find(L"\"passed\":true") != std::wstring::npos ? 0 : 1;
+            PostMessageW(window, CloseWindowMessage, 0, 0);
+        }
     }
     // The uninstall plan (Uninstall.ps1 -Plan), on a worker thread, answered like a backend request.
-    void RunPlan(const std::wstring& id) {
-        const HWND target = window;
-        const std::wstring line = UninstallCommand(installer, uninstallTarget, {L"-Plan"});
-        const fs::path directory = installer;
-        std::thread([target, id, line, directory] {
-            auto* result = new BackendResult{id};
-            PROCESS_INFORMATION process{};
-            HANDLE readPipe = nullptr;
-            if (StartPiped(line, directory, nullptr, process, readPipe)) {
-                std::string bytes;
-                char buffer[4096];
-                DWORD read = 0;
-                while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read) bytes.append(buffer, read);
-                WaitForSingleObject(process.hProcess, INFINITE);
-                GetExitCodeProcess(process.hProcess, &result->exitCode);
-                CloseHandle(process.hProcess); CloseHandle(process.hThread); CloseHandle(readPipe);
-                result->output = Wide(bytes);
-            } else {
-                result->output = L"Could not start PowerShell.";
-            }
-            if (!PostMessageW(target, BackendDoneMessage, 0, reinterpret_cast<LPARAM>(result))) delete result;
-        }).detach();
-    }
+    void RunPlan(const std::wstring& id) { RunCapture(id, UninstallCommand(installer, uninstallTarget, {L"-Plan"})); }
     // The uninstaller's commands: the plan, the uninstall, the install folder (to see what was kept), and closing.
     void UninstallMessage(const std::wstring& command, const std::wstring& id, const std::wstring& payload) {
         if (command == L"ping") {
@@ -683,8 +728,8 @@ public:
         CoTaskMemFree(raw);
         if (message.size() > 65536) return;
         if (message == L"close") {
-            if (uninstallRunning) return;  // the page waits for the end; this is only a guard
-            CancelInstall();
+            if (uninstallRunning && !update) return;  // the page waits for the end of an uninstall; this is only a guard
+            CancelInstall();  // the install, or the update's download
             PostMessageW(window, CloseWindowMessage, 0, 0);
             return;
         }
@@ -696,11 +741,17 @@ public:
         const auto id = message.substr(first + 1, second - first - 1);
         const auto payload = message.substr(second + 1);
         if (id.empty() || id.size() > 9 || id.find_first_not_of(L"0123456789") != std::wstring::npos) return;
+        if (update) { UpdateMessage(command, id, payload); return; }
         if (uninstall) { UninstallMessage(command, id, payload); return; }
 
         if (command == L"ping") {
+            // preset: --target / --disc given to a setup that is not a self-test (Check for updates starts the new
+            // version's setup so): the page starts with them filled in.
+            std::wstring preset;
+            if (!selftest && (!selftestTarget.empty() || !selftestDisc.empty()))
+                preset = L",\"preset\":{\"target\":" + JsonString(selftestTarget) + L",\"disc\":" + JsonString(selftestDisc) + L"}";
             Reply(id, std::wstring(L"\"native\":true,\"version\":2,\"art\":") + (artPresent ? L"true" : L"false") +
-                      L",\"selftest\":" + (selftest ? L"true" : L"false"));
+                      L",\"selftest\":" + (selftest ? L"true" : L"false") + preset);
         } else if (command == L"music") {
             MusicCommand(id, payload);
         } else if (command == L"folder" || command == L"disc-folder" || command == L"jpdisc-folder") {
@@ -803,11 +854,11 @@ public:
                         }
                         ComPtr<ICoreWebView2_3> mapping;
                         if (FAILED(webview.As(&mapping)) ||
-                            FAILED(mapping->SetVirtualHostNameToFolderMapping(PageHost, (installer / (uninstall ? "uninstall" : "web")).c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY))) {
+                            FAILED(mapping->SetVirtualHostNameToFolderMapping(PageHost, (installer / (update ? "update" : uninstall ? "uninstall" : "web")).c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY))) {
                             Fail(E_FAIL, L"Map the setup pages"); return S_OK;
                         }
                         // The setup's styles and fonts (a font is a cross-origin request: allowed, for these static files only).
-                        if (uninstall) mapping->SetVirtualHostNameToFolderMapping(WebHost, (installer / "web").c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
+                        if (uninstall || update) mapping->SetVirtualHostNameToFolderMapping(WebHost, (installer / "web").c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
                         // The optional art pack: images the page may embed, nothing else.
                         if (artPresent) mapping->SetVirtualHostNameToFolderMapping(ArtHost, (installer / "art").c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
                         ComPtr<ICoreWebView2Settings> settings;
@@ -901,6 +952,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     SetupHost host;
 
     // --installer-dir <dir>; --selftest <out dir> --disc <dir> [--jpdisc <dir>] --target <dir> [--install]
+    // Without --selftest, --target and --disc are the folders the page starts with (an update from Check for updates).
     // The uninstaller: --uninstall <install folder> (or this program named Uninstall.exe, in that folder), and the copy
     // in Temp it starts: --from-temp <its folder>, --installer-dir <its files>.
     int argc = 0;
@@ -918,13 +970,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         else if (argument == L"--install") { host.selftestInstall = true; selftestArguments += L" --install"; }
         else if (argument == L"--uninstall" && hasValue) { host.uninstall = true; host.uninstallTarget = argv[++i]; }
         else if (argument == L"--from-temp" && hasValue) fromTemp = argv[++i];
+        else if (argument == L"--update" && hasValue) { host.update = true; host.updateTarget = argv[++i]; }
     }
     LocalFree(argv);
     std::vector<wchar_t> self(32768);
     const fs::path selfPath(std::wstring(self.data(), GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()))));
-    if (!host.uninstall && _wcsicmp(selfPath.stem().c_str(), L"Uninstall") == 0) { host.uninstall = true; host.uninstallTarget = selfPath.parent_path(); }
+    if (host.update) host.uninstall = false;
+    else if (!host.uninstall && _wcsicmp(selfPath.stem().c_str(), L"Uninstall") == 0) { host.uninstall = true; host.uninstallTarget = selfPath.parent_path(); }
 
-    if (host.uninstall) {
+    if (host.update) {
+        Title = UpdateTitle;
+        SetCurrentProcessExplicitAppUserModelID(L"Nukkoro.ShadowRecompiled.Update");
+        std::error_code error;
+        host.updateTarget = fs::absolute(host.updateTarget, error);
+        // Its files: the installed layout (<install>\uninstall\web, update, art; Update.ps1 and Updater.psm1 beside the
+        // game), or a source tree's installer folder (web, update, art, Update.ps1, Updater.psm1).
+        if (host.installer.empty()) host.installer = host.updateTarget / "uninstall";
+        host.updateScript = fs::is_regular_file(host.installer / "Update.ps1", error) ? host.installer / "Update.ps1" : host.updateTarget / "Update.ps1";
+        if (!fs::is_regular_file(host.installer / "update" / "index.html", error) || !fs::is_regular_file(host.installer / "web" / "setup.css", error) ||
+            !fs::is_regular_file(host.updateScript, error) || !fs::is_regular_file(host.updateScript.parent_path() / "Updater.psm1", error)) {
+            MessageBoxW(nullptr, L"The update check's files are missing. Download the newest setup from the game's release page instead:\n\n"
+                                 L"https://github.com/ZenKazeX/NukkoroRecomp/releases", Title, MB_OK | MB_ICONERROR);
+            CoUninitialize();
+            return 2;
+        }
+    } else if (host.uninstall) {
         Title = UninstallTitle;
         SetCurrentProcessExplicitAppUserModelID(L"Nukkoro.ShadowRecompiled.Uninstall");
         std::error_code error;
@@ -990,7 +1060,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     WNDCLASSEXW windowClass{sizeof(windowClass)};
     windowClass.hInstance = instance;
     windowClass.lpfnWndProc = WindowProcedure;
-    windowClass.lpszClassName = host.uninstall ? L"NukkoroUninstallWindow" : L"NukkoroSetupWindow";
+    windowClass.lpszClassName = host.update ? L"NukkoroUpdateWindow" : host.uninstall ? L"NukkoroUninstallWindow" : L"NukkoroSetupWindow";
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED));
     if (!windowClass.hIcon) windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);

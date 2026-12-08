@@ -76,7 +76,7 @@ constexpr int kPictureW = 668, kPictureH = 578;  // the controller pictures, at 
 
 constexpr int kFirstRow = 100, kFirstLive = 200;
 enum : int { kThreshold = 300, kThresholdValue, kSwapSticks, kStyle };
-enum : int { kTabs = 400, kRestore, kSave, kClose, kStatus, kInfo, kTextSize, kColours, kPageTitle };
+enum : int { kTabs = 400, kRestore, kSave, kClose, kStatus, kInfo, kTextSize, kColours, kPageTitle, kUpdates };
 constexpr int kFirstField = 1000, kFirstBind = 2000;
 constexpr DWORD kDrawn = CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;  // drop-down lists drawn by tools/ui (ui::draw_item)
 constexpr UINT_PTR kPollTimer = 1;
@@ -166,6 +166,7 @@ struct App {
     int dpi = 96;
     int page = kDisplay;
     std::filesystem::path folder;
+    bool updater = false;  // Check for updates is installed beside this program (the setup's Uninstall.exe --update)
     std::array<std::vector<HWND>, kPageCount> page_controls;
     int building = -1;  // the page make() adds controls to; -1: always shown
 
@@ -1444,15 +1445,21 @@ void build_bar(HWND sizes, HWND themes) {
     const int b = g.bottom, left = 22, avail = g.page_w - 44;
     HWND status = make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, left, b + 10, avail, 22, kStatus);
     HWND info = make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, left, b + 34, avail, 34, kInfo, g.caption);
-    HWND buttons[] = {make(L"BUTTON", "Restore defaults"_w, BS_PUSHBUTTON | WS_TABSTOP, left, b, 176, 34, kRestore),
-                      make(L"BUTTON", "Save"_w, BS_DEFPUSHBUTTON | WS_TABSTOP, left, b, 120, 34, kSave),
-                      make(L"BUTTON", "Close"_w, BS_PUSHBUTTON | WS_TABSTOP, left, b, 118, 34, kClose)};
+    // Check for updates first, when the setup installed it (g.updater does not change while the program runs, so a
+    // relayout makes the same controls in the same order).
+    std::vector<HWND> buttons;
+    if (g.updater) buttons.push_back(make(L"BUTTON", "Check for updates"_w, BS_PUSHBUTTON | WS_TABSTOP, left, b, 176, 34, kUpdates));
+    const std::size_t first_own = buttons.size();
+    buttons.push_back(make(L"BUTTON", "Restore defaults"_w, BS_PUSHBUTTON | WS_TABSTOP, left, b, 176, 34, kRestore));
+    buttons.push_back(make(L"BUTTON", "Save"_w, BS_DEFPUSHBUTTON | WS_TABSTOP, left, b, 120, 34, kSave));
+    buttons.push_back(make(L"BUTTON", "Close"_w, BS_PUSHBUTTON | WS_TABSTOP, left, b, 118, 34, kClose));
     if (!g.relayout) {
-        ui::set_icon(buttons[0], 0xE777 /*restore*/);
-        ui::set_icon(buttons[1], 0xE74E /*save*/);
-        ui::set_primary(buttons[1]);
+        if (g.updater) ui::set_icon(buttons[0], 0xE895 /*sync*/);
+        ui::set_icon(buttons[first_own], 0xE777 /*restore*/);
+        ui::set_icon(buttons[first_own + 1], 0xE74E /*save*/);
+        ui::set_primary(buttons[first_own + 1]);
     }
-    int widths[std::size(buttons)] = {};
+    std::vector<int> widths(buttons.size());
     int all = 0;
     for (std::size_t i = 0; i < std::size(buttons); ++i) {
         widths[i] = std::min(avail, std::max(96, units(ui::button_width(buttons[i])) + 2));
@@ -1722,6 +1729,25 @@ bool confirm_close() {
     const int answer = MessageBoxW(g.window, "Save your changes before closing?"_w.c_str(), kTitle.c_str(), MB_YESNOCANCEL | MB_ICONQUESTION);
     if (answer == IDCANCEL) return false;
     return answer == IDNO || save();
+}
+
+// Check for updates: the setup's update window (Uninstall.exe --update <this folder>). An update replaces this
+// program, so it closes once the window has started (asking about unsaved changes first).
+void start_updater() {
+    if (!confirm_close()) return;
+    std::wstring folder = g.folder.wstring();
+    while (folder.size() > 3 && (folder.back() == L'\\' || folder.back() == L'/')) folder.pop_back();
+    std::wstring command = L"\"" + (g.folder / L"Uninstall.exe").wstring() + L"\" --update \"" + folder + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process)) {
+        show_message("Check for updates could not be started. Use Check for updates in the Start menu instead."_w);
+        return;
+    }
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    DestroyWindow(g.window);
 }
 
 // ---- zoom and theme ---------------------------------------------------------------------------------------------
@@ -2105,6 +2131,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             save();
         } else if (id == kClose || id == IDCANCEL) {
             if (confirm_close()) DestroyWindow(hwnd);
+        } else if (id == kUpdates) {
+            start_updater();
         }
         return 0;
     }
@@ -2232,6 +2260,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         for (int i = 1; i + 1 < argc; ++i)
             if (std::wstring(argv[i]) == L"--folder") g.folder = argv[i + 1];
         LocalFree(argv);
+    }
+    {
+        std::error_code error;
+        g.updater = std::filesystem::is_regular_file(g.folder / L"Uninstall.exe", error) && std::filesystem::is_regular_file(g.folder / L"Update.ps1", error) &&
+                    std::filesystem::is_regular_file(g.folder / L"uninstall" / L"update" / L"index.html", error);
     }
     g.look = ui::load_appearance(g.folder);
     g.look.text_size = ui::step_text_size(g.look.text_size, 0);

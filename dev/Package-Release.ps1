@@ -4,7 +4,8 @@
     that contain no game code.
 
 .DESCRIPTION
-    1. git archive of -Ref (the package every player gets; installer/revision.txt carries the commit).
+    1. git archive of -Ref (the package every player gets; installer/revision.txt carries the commit), plus
+       installer/version.txt with -Version (what the install records and Check for updates compares).
     2. The package is unpacked into a staging folder and configured with the release preset and NO main.dol
        (-DSHADOW_RECOMP_DOL= -DSHADOW_PREBUILT_EXPORT=ON; CMake refuses the export with a main.dol), so no game input
        exists in that tree. The targets CMakeLists.txt lists in SHADOW_PREBUILT_LIBRARIES and SHADOW_PREBUILT_PROGRAMS
@@ -51,6 +52,15 @@ function Invoke-Native([string]$what, [string]$file, [string[]]$arguments) {
 $commit = (git -C $repo rev-parse "$Ref^{commit}").Trim()
 $base = Join-Path $OutDir "$prefix-source.zip"
 Invoke-Native "Source package at $commit" 'git' @('-C', $repo, 'archive', '--format=zip', "--prefix=$prefix/", '-o', $base, $commit)
+# The package's version, in installer/version.txt: the install records it (install-info.json, the Installed apps
+# entry) and "Check for updates" compares it with the latest release's tag (vX.Y.Z).
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { Write-Warning "-Version $Version is not X.Y.Z: Check for updates cannot compare it with a release tag" }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::Open($base, 'Update')
+try {
+    $writer = New-Object IO.StreamWriter($archive.CreateEntry("$prefix/installer/version.txt").Open(), (New-Object Text.UTF8Encoding $false))
+    try { $writer.Write("$Version`n") } finally { $writer.Dispose() }
+} finally { $archive.Dispose() }
 if ($NoPrebuilt) {
     Move-Item -LiteralPath $base -Destination $zip -Force
     Write-Host "Package: $zip (no prebuilt parts)"

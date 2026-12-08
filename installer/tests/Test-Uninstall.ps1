@@ -183,6 +183,7 @@ if ($setupProgram) {
     Check (Test-Path (Join-Path $r 'Uninstall.exe')) 'install: Uninstall.exe copied in'
     Check (Test-Path (Join-Path $r 'uninstall\uninstall\index.html')) 'install: the uninstall pages copied in'
     Check (Test-Path (Join-Path $r 'uninstall\web\setup.css')) 'install: the setup''s styles copied in'
+    Check (Test-Path (Join-Path $r 'uninstall\update\index.html')) 'install: the Check for updates page copied in'
 } else { Write-Host 'skip no NukkoroSetup.exe built: the window''s files are not copied' }
 $entry = Register-InstalledApp $r
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$entry"
@@ -191,8 +192,14 @@ try {
     $props = Get-ItemProperty -LiteralPath $key
     Check ($props.InstallLocation -eq $r -and $props.DisplayName -eq 'Shadow the Hedgehog') 'install: the entry names the game and its folder'
     Check ($props.UninstallString -like "*$(if ($setupProgram) { 'Uninstall.exe' } else { 'Uninstall.cmd' })*") 'install: Uninstall opens the right uninstaller'
-    $list = @(Files $r) + @($copied | ForEach-Object { Entry $r $_ })
-    $m = [ordered]@{ schema = 1; product = 'Shadow the Hedgehog'; files = @($list); shortcuts = @(); shortcut_folders = @(); apps_entry = $entry }
+    # Check for updates: its script and module (recorded like the install records them) and its Start menu shortcut.
+    foreach ($name in 'Update.ps1', 'Updater.psm1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\$name") -Destination $r }
+    $menu = Join-Path $base 'window-menu\Shadow the Hedgehog'
+    New-Item -ItemType Directory -Force -Path $menu | Out-Null
+    $updates = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Check for updates.lnk'))
+    $updates.TargetPath = Join-Path $r 'Uninstall.exe'; $updates.Arguments = "--update `"$r`""; $updates.Save()
+    $list = @(Files $r) + @($copied | ForEach-Object { Entry $r $_ }) + @('Update.ps1', 'Updater.psm1' | ForEach-Object { Entry $r $_ })
+    $m = [ordered]@{ schema = 1; product = 'Shadow the Hedgehog'; files = @($list); shortcuts = @($updates.FullName); shortcut_folders = @($menu); apps_entry = $entry }
     [System.IO.File]::WriteAllText((Join-Path $r 'install-manifest.json'), ($m | ConvertTo-Json -Depth 4))
     $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $r 'Uninstall.ps1') -Plan | Select-Object -Last 1 | ConvertFrom-Json
     Check ($plan.apps_entry -eq $true) 'plan: sees its Installed apps entry'
@@ -201,6 +208,8 @@ try {
     Check (-not (Test-Path -LiteralPath $key)) 'uninstall: the Installed apps entry is gone'
     Check (-not (Test-Path (Join-Path $r 'uninstall')) -and -not (Test-Path (Join-Path $r 'Uninstall.exe'))) 'uninstall: the window''s files are gone'
     Check (Test-Path (Join-Path $r 'save-data\card.gci')) 'uninstall: the saves stay'
+    Check (-not (Test-Path (Join-Path $r 'Update.ps1')) -and -not (Test-Path (Join-Path $r 'Updater.psm1'))) 'uninstall: Check for updates'' files are gone'
+    Check (-not (Test-Path -LiteralPath $updates.FullName) -and -not (Test-Path -LiteralPath $menu)) 'uninstall: the Check for updates shortcut and its Start menu folder are gone'
 } finally {
     if ($entry -match '^NukkoroShadowTheHedgehog_[0-9a-f]{8}$' -and (Test-Path -LiteralPath $key)) { Remove-Item -LiteralPath $key -Recurse -Force }
 }

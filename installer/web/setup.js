@@ -233,6 +233,7 @@ function renderWelcome() {
   content.innerHTML = `
     <h1>Welcome</h1>
     <p class="description">This builds Shadow the Hedgehog for PC from your own PAL disc (GUPP8P) and installs it. It is a static recompilation and still a work in progress.</p>
+    ${state.updating ? `<p class="hint">Updating the game in ${escapeText(state.target.path)}. Your saves, settings and mods are kept.</p>` : ''}
     <p class="hint">Dolphin: game › Properties › Filesystem › right-click the disc › Extract Entire Disc.</p>
     <label class="field-label" for="disc-path">Extracted disc folder</label>
     <div class="folder-row"><input id="disc-path" spellcheck="false" placeholder="Choose the folder Dolphin extracted the disc into" value="${escapeText(state.disc.path)}">
@@ -600,8 +601,16 @@ async function selftest() {
   try { info = await native.request('ping'); } catch { /* opened outside the host: art and checks stay off */ }
   loadArt(info.art);
   fit();
+  // Started by Check for updates: the install folder (and the disc folder it was installed from) come filled in.
+  const preset = info.preset || {};
+  state.updating = !!preset.target;
+  if (preset.target) state.target.path = preset.target;
+  if (preset.disc) state.disc.path = preset.disc;
   render();
-  try { state.target.path = (await native.backend('defaults')).target; } catch { state.target.path = ''; }
+  if (!preset.target) {
+    try { state.target.path = (await native.backend('defaults')).target; } catch { state.target.path = ''; }
+  }
+  if (preset.disc) checkDisc(0);
   checkPrereqs();
   if (info.selftest || new URLSearchParams(location.search).has('selftest')) selftest();
 })();

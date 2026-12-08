@@ -1,5 +1,6 @@
 // The downloadable installer: one .exe that unpacks the release package it carries and opens the setup window.
 // Usage: NukkoroRecomp-<version>-Setup.exe [--extract-dir <dir>] [--extract-only] [any setup window arguments]
+// (Check for updates starts it with --target <install folder> [--disc <disc folder>]: the setup window starts with them.)
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -103,7 +104,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetProcessDPIAware();
     // A folder with a plain path: the game's build tools run inside it, and a user name may hold any characters.
     fs::path target = fs::path(env(L"PUBLIC")) / L"NukkoroRecomp" / NUKKORO_VERSION;
-    bool extract_only = false;
+    bool extract_only = false, selftest = false;
     std::wstring forwarded;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -111,7 +112,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::wstring argument = argv[i];
         if (argument == L"--extract-dir" && i + 1 < argc) target = argv[++i];
         else if (argument == L"--extract-only") extract_only = true;
-        else forwarded += L" " + quoted(argument);
+        else {
+            if (argument == L"--selftest") selftest = true;
+            forwarded += L" " + quoted(argument);
+        }
     }
     LocalFree(argv);
 
@@ -148,7 +152,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, target.c_str(), &si, &pi))
         return fail(L"Could not open the setup window.");
     DWORD code = 0;
-    if (!forwarded.empty()) {  // a self-test: its result is ours
+    if (selftest) {  // a self-test: its result is ours
         WaitForSingleObject(pi.hProcess, INFINITE);
         GetExitCodeProcess(pi.hProcess, &code);
     }

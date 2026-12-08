@@ -3,6 +3,8 @@
 # so the caller decides how to wait (a WinForms timer, or a console loop).
 
 Set-StrictMode -Version 2.0
+# The updater's logic (also installed beside the game): its check for running programs is the setup's too.
+Import-Module (Join-Path $PSScriptRoot 'Updater.psm1') -Force
 
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:Shards = 48
@@ -555,18 +557,11 @@ function Test-InstallFolder([string]$path, [string]$discRoot, [double]$assetByte
 
     $r.Existing = Test-Path -LiteralPath (Join-Path $full $script:GameExe) -PathType Leaf
     # An update replaces these programs: one that is running cannot be replaced (the copy step would fail much later).
-    foreach ($program in $script:InstalledPrograms) {
-        $file = Join-Path $full $program
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
-        # A running program: Windows lets its file be opened for writing (the open below succeeds) and refuses only
-        # the write itself, so the processes are asked by name and path.
-        $name = [System.IO.Path]::GetFileNameWithoutExtension($program)
-        $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -ieq $file } catch { $false } })
-        if ($running.Count) { $r.Message = "$program is running from this folder. Close it, then check again."; return $r }
-        try { [System.IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Dispose() }
-        catch [System.IO.IOException] { $r.Message = "$program is running from this folder. Close it, then check again."; return $r }
-        catch { $r.Message = "Cannot write to $program in this folder: $($_.Exception.Message)"; return $r }
-    }
+    # Uninstall.exe too: the update check runs as it (Updater.psm1 Find-RunningProgram).
+    $running = Find-RunningProgram $full (@($script:InstalledPrograms) + @($script:UninstallExe))
+    if ($running -and -not $running.Running) { $r.Message = "Cannot write to $($running.Program) in this folder: $($running.Message)"; return $r }
+    if ($running -and $running.Program -eq $script:UninstallExe) { $r.Message = 'The uninstaller or the update check of this folder is open. Close it, then check again.'; return $r }
+    if ($running) { $r.Message = "$($running.Program) is running from this folder. Close it, then check again."; return $r }
     $r.NeededBytes = $assetBytes + 150MB
     if ($r.Existing -and (Test-Path -LiteralPath (Join-Path $full 'files'))) { $r.NeededBytes = 150MB }
 
@@ -795,6 +790,19 @@ function Get-PrebuiltUsed {
 
 # ---- finishing touches --------------------------------------------------------
 
+# The version of this package ("0.0.6"), or '' in a clone. dev/Package-Release.ps1 writes it into installer/version.txt;
+# a package without that file is recognised by its folder (the setup exe unpacks into %PUBLIC%\NukkoroRecomp\<version>).
+function Get-PackageVersion {
+    $stamp = Join-Path $PSScriptRoot 'version.txt'
+    if (Test-Path -LiteralPath $stamp -PathType Leaf) {
+        $text = (Get-Content -LiteralPath $stamp -Raw).Trim()
+        if (ConvertTo-UpdateVersion $text) { return $text.TrimStart('v', 'V') }
+    }
+    $leaf = Split-Path -Leaf $script:RepoRoot
+    if (ConvertTo-UpdateVersion $leaf) { return $leaf.TrimStart('v', 'V') }
+    return ''
+}
+
 # The source revision this build came from. Git's stderr must not stop the install, so this function does not use Stop.
 function Get-SourceRevision {
     $result = [ordered]@{ commit = 'unknown'; modified_files = $null }
@@ -828,8 +836,13 @@ function Get-BuildConfiguration {
 }
 
 function Write-InstallInfo([string]$target, $disc, $japanese = $null) {
+    # version: what "Check for updates" compares with the latest release. disc_folder (and the Japanese one): chosen
+    # in advance when the update's setup opens.
     $info = [ordered]@{
         installed = (Get-Date).ToString('s')
+        version = Get-PackageVersion
+        disc_folder = $disc.Root
+        japanese_disc_folder = $(if ($japanese -and $japanese.Given -and $japanese.Ok) { $japanese.Root } else { $null })
         disc_game_id = $disc.GameId
         disc_main_dol_sha1 = $disc.Sha1
         japanese_voices = $(if ($japanese -and $japanese.Given -and $japanese.Ok) {
@@ -981,6 +994,17 @@ function New-GameShortcuts([string]$target, [bool]$desktop, [bool]$startMenu,
         $link.Description = 'Removes the game. Your saves, settings and mods are kept unless you choose otherwise.'
         $link.Save()
         $made += $link.FullName
+        # Check for updates: the same window in its update mode, when this setup could copy it in.
+        if ((Test-Path -LiteralPath $window -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $target 'Update.ps1') -PathType Leaf)) {
+            $link = $shell.CreateShortcut((Join-Path $startMenuDir 'Check for updates.lnk'))
+            $link.TargetPath = $window
+            $link.Arguments = '--update ' + (ConvertTo-QuotedArgument $target)
+            $link.IconLocation = "$window,0"
+            $link.WorkingDirectory = $target
+            $link.Description = 'Finds out whether a newer version of the game is out, and installs it. Your saves, settings and mods are kept.'
+            $link.Save()
+            $made += $link.FullName
+        }
     }
     return $made
 }
@@ -992,6 +1016,7 @@ function New-GameShortcuts([string]$target, [bool]$desktop, [bool]$startMenu,
 # folder of the game. Returns the files it put there (for the install record), or none when there is no setup program
 # to copy (a console install from a source tree that never built it): the Start menu then offers Uninstall.cmd.
 $script:UninstallExe = 'Uninstall.exe'
+$script:UpdaterFiles = @('Update.ps1', 'Updater.psm1')
 function Find-SetupProgram {
     foreach ($candidate in @((Join-Path $script:RepoRoot 'NukkoroSetup.exe'), (Join-Path $script:RepoRoot '.build\setup\Release\NukkoroSetup.exe'))) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
@@ -1005,7 +1030,7 @@ function Copy-Uninstaller([string]$target) {
     # An earlier install's copy goes first (only when it is one: its own page is in it).
     if (Test-Path -LiteralPath (Join-Path $pages 'uninstall\index.html') -PathType Leaf) { Remove-Item -LiteralPath $pages -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $pages | Out-Null
-    foreach ($name in 'web', 'uninstall', 'art') {
+    foreach ($name in 'web', 'uninstall', 'update', 'art') {
         $source = Join-Path $PSScriptRoot $name
         if (-not (Test-Path -LiteralPath $source -PathType Container)) { continue }
         Copy-Item -LiteralPath $source -Destination (Join-Path $pages $name) -Recurse -Force
@@ -1039,8 +1064,9 @@ function Register-InstalledApp([string]$target) {
             QuietUninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'Uninstall.ps1')`" -Yes"
             URLInfoAbout = 'https://github.com/ZenKazeX/NukkoroRecomp'
         }
-        # The version of the package this setup came from (its folder: %PUBLIC%\NukkoroRecomp\<version>).
-        if ((Split-Path -Leaf $script:RepoRoot) -match '^\d+\.\d+\.\d+') { $values.DisplayVersion = Split-Path -Leaf $script:RepoRoot }
+        # The version of the package this setup came from.
+        $version = Get-PackageVersion
+        if ($version) { $values.DisplayVersion = $version }
         foreach ($entry in $values.GetEnumerator()) { New-ItemProperty -LiteralPath $key.PSPath -Name $entry.Key -Value $entry.Value -PropertyType String -Force | Out-Null }
         $kilobytes = [Math]::Floor([double](Get-FolderSize $root) / 1024.0)
         if ($kilobytes -gt [int]::MaxValue) { $kilobytes = [int]::MaxValue }
@@ -1190,7 +1216,9 @@ function Invoke-GameInstall($disc, [string]$targetPath, [string]$python, [int]$j
         }
         Write-InstallInfo $targetPath $disc $japanese
         foreach ($name in @('Uninstall.ps1', 'Uninstall.cmd')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $targetPath -Force }
-        $uninstallerFiles = @(Copy-Uninstaller $targetPath)
+        # Check for updates (Update.ps1 and its module): recorded, so the uninstaller removes them with the game.
+        foreach ($name in $script:UpdaterFiles) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $targetPath -Force }
+        $uninstallerFiles = @(Copy-Uninstaller $targetPath) + @($script:UpdaterFiles)
         if ($uninstallerFiles.Count) { & $OnEvent @{ type = 'log'; text = "Uninstaller: $(Join-Path $targetPath $script:UninstallExe)`n" } }
         foreach ($old in @(Remove-RetiredItems $targetPath $desktop)) { & $OnEvent @{ type = 'log'; text = "Removed (renamed in this version): $old`n" } }
         $shortcuts = @(New-GameShortcuts $targetPath $desktop $startMenu $desktopDir $startMenuDir)
@@ -1216,5 +1244,5 @@ Export-ModuleMember -Function Initialize-BuildQos, Set-BuildFullSpeed, Get-Pytho
     Set-SpokenLanguage, Get-FolderSize, Test-InstallFolder, Get-InstallJobs, Get-PrebuiltFolder,
     Get-BuildSteps, Get-InstallSteps, Start-Step, Test-StepSucceeded, Stop-Step, Read-LogTail, Get-StepFailureCause, New-BuildProgress,
     Update-BuildProgress, Get-PrebuiltUsed, Write-InstallInfo, Write-InstallManifest,
-    Get-SourceRevision, Get-BuildConfiguration, Remove-RetiredItems, New-GameShortcuts, Find-SetupProgram, Copy-Uninstaller, Register-InstalledApp,
+    Get-SourceRevision, Get-PackageVersion, Get-BuildConfiguration, Remove-RetiredItems, New-GameShortcuts, Find-SetupProgram, Copy-Uninstaller, Register-InstalledApp,
     Invoke-GameInstall

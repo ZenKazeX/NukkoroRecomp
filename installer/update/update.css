@@ -1,0 +1,15 @@
+/* The Check for updates page: the setup's look (installer/web/setup.css, loaded first), plus the few things only this
+   page has. Coordinates are the setup's 1265 x 648 design stage. */
+
+/* Two steps instead of five. */
+.step[data-step="1"] { top: 14px; } .step[data-step="2"] { top: 70px; }
+
+/* The release notes: plain text, scrolled when long. */
+.notes { margin-top: 10px; max-height: 190px; overflow: auto; padding: 8px 12px; background: #0b0809d9; border: 1px solid #3f2723;
+  border-radius: 3px; font-size: 14px; line-height: 20px; color: #d6cbc6; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.notes-title { margin-top: 14px; font-size: 15px; color: var(--text-strong); }
+.path { color: var(--text-strong); word-break: break-all; }
+.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+.card .link { margin-left: 4px; }
+.versions { margin-top: 10px; font-size: 16px; line-height: 24px; }
+.versions span { color: var(--text-strong); font-variant-numeric: tabular-nums; }
