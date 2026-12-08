@@ -153,9 +153,25 @@ the game) come from the folder named by `SHADOW_PRIVATE_TEST_DATA`. Tests that n
 
 ```
 cmake --preset tests -DSHADOW_RECOMP_DOL=<disc>/sys/main.dol -DSHADOW_PRIVATE_TEST_DATA=<folder>
-cmake --build .build/tests --config Release --target ALL_BUILD ShadowTheHedgehogReference
+cmake --build .build/tests --config Release
 ctest --test-dir .build/tests -C Release -j 4
 ```
+
+The default build of a tests tree makes every program the suite starts, the reference runner
+(`ShadowTheHedgehogReference`) included; no target has to be named.
+
+The tests' Python needs the packages of `tools/difftest/requirements.txt` (the disassembler `capstone`, which the
+host-stack tests use). The configuration checks them and stops, naming the missing one and this command:
+
+```
+python -m pip install -r tools/difftest/requirements.txt
+```
+
+Use the interpreter the configuration uses (`-DPython3_EXECUTABLE=<python.exe>` selects it).
+
+`native_runtime_ratchet` measures the game image, not the tests tree: build the `release` preset first and give its
+link map with `-DSHADOW_NATIVE_RATCHET_MAP=<repository>/.build/release/bin/Release/ShadowTheHedgehog.map`. Without it
+the test fails and says so.
 
 `shipping-tests` runs the same suite against the Shipping configuration. Tests of code Shipping does not compile (the
 older renderer, the removed loader modes) cannot build or pass there; docs/RELEASE_VALIDATION.md lists them.

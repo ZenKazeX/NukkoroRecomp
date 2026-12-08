@@ -25,6 +25,25 @@
 #      f1c_counter_width_probe (canary phase B3) and canary phase B2 are RETIRED (native time, 2026-10-06): see below.
 #      No test here is regression-pending any more (f1c_host_stack_game in difftest_f1c_game.cmake neither).
 
+# The host-stack tests (run_f1c_stack.py, census_f1c.py) disassemble the linked drivers with a Python package the
+# standard library does not have (tools/difftest/requirements.txt). A configuration whose Python lacks it stops here
+# with what to install: three tests failing later with a traceback are not a usable message. (The PE headers are
+# read by tools/difftest/pe_text.py, standard library only.)
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${SHADOW_DIFFTEST_TOOL}/check_requirements.py"
+                        "${SHADOW_DIFFTEST_TOOL}/requirements.txt"
+                RESULT_VARIABLE shadow_f1c_requirements_result
+                OUTPUT_VARIABLE shadow_f1c_requirements_output
+                ERROR_VARIABLE shadow_f1c_requirements_output
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT shadow_f1c_requirements_result EQUAL 0)
+    message(FATAL_ERROR
+        "The regression tests need Python packages that ${Python3_EXECUTABLE} does not have:\n"
+        "${shadow_f1c_requirements_output}\n"
+        "Install them for that interpreter and configure again:\n"
+        "  \"${Python3_EXECUTABLE}\" -m pip install -r \"${SHADOW_DIFFTEST_TOOL}/requirements.txt\"\n"
+        "(docs/BUILDING.md, \"Regression tests\")")
+endif()
+
 set(SHADOW_F1C_DIR "${CMAKE_CURRENT_BINARY_DIR}/Testing/difftest-f1c")
 # Results live outside the generated directory: gen_f1c.py recreates ${SHADOW_F1C_DIR} on every regeneration.
 set(SHADOW_F1C_RESULTS "${CMAKE_CURRENT_BINARY_DIR}/Testing/difftest-f1c-results")

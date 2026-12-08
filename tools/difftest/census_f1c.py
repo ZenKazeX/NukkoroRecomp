@@ -39,7 +39,7 @@ def demangle_plain(name: str) -> str:
 
 def census(exe: Path, map_path: Path, fixture: dict) -> dict:
     import capstone
-    import pefile
+    from pe_text import text_section
 
     symbols = {}
     generated = []
@@ -66,10 +66,9 @@ def census(exe: Path, map_path: Path, fixture: dict) -> dict:
         else:
             fn_kind[address] = "public"
 
-    pe = pefile.PE(str(exe), fast_load=True)
-    text = [s for s in pe.sections if s.Name.rstrip(b"\0") == b".text"][0]
-    base = pe.OPTIONAL_HEADER.ImageBase + text.VirtualAddress
-    data = text.get_data()
+    text = text_section(exe)
+    base = text.image_base + text.virtual_address
+    data = text.data
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
 
     def returns_through_epilogue(address: int, depth: int = 0) -> bool:

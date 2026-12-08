@@ -50,6 +50,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import census_f1c  # noqa: E402
+import pe_text  # noqa: E402
 
 PRODUCTION_RESERVE = 16 * 1024 * 1024
 COMMIT_SLACK = 8 * 1024
@@ -278,10 +279,8 @@ def main() -> int:
             results.append(f.result())
 
     symbols = load_map(args.map)
-    import pefile
-    pe = pefile.PE(str(args.driver), fast_load=True)
-    text = [s for s in pe.sections if s.Name.rstrip(b"\0") == b".text"][0]
-    exe_text = (text.get_data(), text.VirtualAddress)
+    text = pe_text.text_section(args.driver)
+    exe_text = (text.data, text.virtual_address)
 
     meta = {s["name"]: s for s in fixture["shapes"]}
     verdicts = []

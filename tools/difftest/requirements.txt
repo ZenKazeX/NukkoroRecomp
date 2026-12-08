@@ -1,0 +1,6 @@
+# Python packages the regression tests import (docs/BUILDING.md, "Regression tests").
+# The tests tree's configuration checks them (tools/difftest/check_requirements.py) and stops with this file's name
+# when one is missing:  python -m pip install -r tools/difftest/requirements.txt
+#
+# capstone: the x86-64 disassembler of the F1c host-stack tests (tools/difftest/census_f1c.py, run_f1c_stack.py).
+capstone>=5.0,<6
